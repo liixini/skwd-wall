@@ -1,49 +1,55 @@
 {
-  "version": "1.0.0-beta.29",
+  "version": "1.0.1",
   "hasModel": true,
   "hasDrawingModel": true,
+  "hasDrawingLightModel": true,
   "hasPlasma": true,
   "binaries": {
     "wall": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-wall-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-be6NpvtmgTzT1jFUZ5aGFvPt9b04V5UChGX3IBsve7c=",
-      "version": "1.0.0-beta.29"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-wall-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-te+S2Z3EcYJat2vAjcuvSDV9msj/QQn/riimbkmbo5U=",
+      "version": "1.0.1"
     },
     "deck": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-deck-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-IEY8xfM1Jh2FWXdu8hbCzrPJwge8ydp8ViNZyjTV2L8=",
-      "version": "1.0.0-beta.29"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-deck-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-w97jno+LfONrEFF6PCHjs0PTsOMtxXwpzuqhUacQcmw=",
+      "version": "1.0.1"
     },
     "paper": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-paper-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-FOwK6x+BkfPu5MYcULaUnJY2k6mF3K+6wPPPpJjfd+w=",
-      "version": "1.0.0-beta.29"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-paper-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-UbwYKz2ifBJ10cMgsW6fLOgj6KTu3Y9LZMiuGd126gQ=",
+      "version": "1.0.1"
     },
     "lens": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-lens-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-pUnlBrg9GsEE3eoj36MLbo0vzUjtPHiAfgaPloyCF10=",
-      "version": "1.0.0-beta.29"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-lens-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-YXKjEnggNFn66R+yoXGiixi338jTMrUWpb1oWjOKE+Y=",
+      "version": "1.0.1"
     },
     "model": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-model-nixos-x86_64-1.0.0-beta.29.tar.gz",
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-model-nixos-x86_64-1.0.1.tar.gz",
       "hash": "sha256-s9en+M1rb2KPQz3/T7MVexO4+ZxvZqZetZEfEJVlZSU=",
       "version": "1.0.0"
     },
     "plasma": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-plasma-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-6+YkzyXW0UmRVh7xr6KxtO/abkDuRVrVW+vjQWMyYDU=",
-      "version": "1.0.0-beta.29"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-plasma-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-d7muDa6M4YEynR+ZeJVq7HukBAeOAMDQmEoJRao+oWk=",
+      "version": "1.0.1"
     },
     "drawing": {
-      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-drawing-nixos-x86_64-1.0.0-beta.29.tar.gz",
-      "hash": "sha256-8lXQheFLoEDPTo58PMflZeSI24exN2C69DtTOkpL3vc=",
-      "version": "1.0.0"
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-drawing-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-wNCuxUOhEo34fMN3vHPYgoGrPW1RdQyLheotpaMxj38=",
+      "version": "2.0.2"
+    },
+    "drawing-light": {
+      "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-drawing-light-nixos-x86_64-1.0.1.tar.gz",
+      "hash": "sha256-WXeOgdUedaGsQQWwPDKqb/3GKxzeVsjjQKhyF0fuq6c=",
+      "version": "1.0.1"
     }
   },
   "steamworks": {
-    "version": "1.0.0-beta.29",
-    "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.0-beta.29/skwd-deck-steamworks-1.0.0_beta.29-1-x86_64.pkg.tar.zst",
-    "hash": "sha256-Ky0SInBHvsMDMt/7bLCcyyftBOwadJ2Jc98mWNpJ8CU=",
-    "size": 452407
+    "version": "1.0.1",
+    "url": "https://github.com/liixini/skwd-wall/releases/download/v1.0.1/skwd-deck-steamworks-1.0.1-1-x86_64.pkg.tar.zst",
+    "hash": "sha256-bdAlRVO9pc1XyLtum95m9SQgF2dYfxqL0MRsww0BbyQ=",
+    "size": 458482
   }
 }

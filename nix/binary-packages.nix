@@ -1,7 +1,10 @@
 { pkgs, release }:
 let
   graphicsRuntime = with pkgs; [ libglvnd libxkbcommon vulkan-loader wayland ];
-  names = { wall = "skwd-wall-v2"; deck = "skwd-deck"; paper = "skwd-paper"; lens = "skwd-lens"; model = "skwd-lens-model"; drawing = "skwd-drawing-model"; plasma = "skwd-paper-plasma"; };
+  names = { wall = "skwd-wall-v2"; deck = "skwd-deck"; paper = "skwd-paper"; lens = "skwd-lens"; model = "skwd-lens-model"; drawing = "skwd-drawing-model"; "drawing-light" = "skwd-drawing-model-light"; plasma = "skwd-paper-plasma"; };
+  drawingComponents = [ "drawing" "drawing-light" ];
+  ffmpegUsers = [ "wall" "deck" ];
+  drawingDirectory = component: if component == "drawing-light" then "drawing-light" else "drawing";
   components = pkgs.lib.mapAttrs (component: source: pkgs.stdenvNoCC.mkDerivation {
     pname = names.${component};
     version = source.version;
@@ -11,19 +14,19 @@ let
       alsa-lib dav1d libdrm libpulseaudio libva-minimal libyuv shaderc
       stdenv.cc.cc.lib zlib
     ] ++ graphicsRuntime
-      ++ pkgs.lib.optional (component == "wall") pkgs.fontconfig.lib
-      ++ pkgs.lib.optionals (component == "plasma") [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative ]
-      ++ pkgs.lib.optional (component == "deck") components.paper;
+      ++ pkgs.lib.optional (builtins.elem component [ "wall" "paper" ]) pkgs.fontconfig.lib
+      ++ pkgs.lib.optionals (component == "plasma") [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.wayland ]
+      ++ pkgs.lib.optional (builtins.elem component ffmpegUsers) components.paper;
     runtimeDependencies = pkgs.lib.optionals (builtins.elem component [ "wall" "deck" "paper" ]) graphicsRuntime
-      ++ pkgs.lib.optional (component == "drawing") pkgs.vulkan-loader
-      ++ pkgs.lib.optional (component == "wall") pkgs.fontconfig.lib;
+      ++ pkgs.lib.optional (builtins.elem component drawingComponents) pkgs.vulkan-loader
+      ++ pkgs.lib.optional (builtins.elem component [ "wall" "paper" ]) pkgs.fontconfig.lib;
     preFixup = ''
       while IFS= read -r -d "" file; do
         if isELF "$file"; then
           patchelf --remove-rpath "$file"
         fi
       done < <(find "$out" -type f -print0)
-    '' + pkgs.lib.optionalString (component == "deck") ''
+    '' + pkgs.lib.optionalString (builtins.elem component ffmpegUsers) ''
       addAutoPatchelfSearchPath ${components.paper}/lib/skwd-paper
     '';
     doInstallCheck = builtins.hasAttr component executables;
@@ -39,7 +42,7 @@ let
     dontWrapQtApps = true;
     propagatedBuildInputs = pkgs.lib.optional (component == "plasma") components.paper
       ++ pkgs.lib.optional (component == "lens") components.model
-      ++ pkgs.lib.optional (component == "drawing") components.model;
+      ++ pkgs.lib.optional (builtins.elem component drawingComponents) components.model;
     unpackPhase = ''
       export HOME="$TMPDIR/skwd-home"
       mkdir -p "$HOME"
@@ -53,10 +56,10 @@ let
       mkdir -p "$out"
       cp -a package/usr/. "$out/"
       chmod -R u+w "$out"
-      ${pkgs.lib.optionalString (component == "drawing") ''
-        pack="$out/share/skwd-deck/models/drawing/pack.json"
+      ${pkgs.lib.optionalString (builtins.elem component drawingComponents) ''
+        pack="$out/share/skwd-deck/models/${drawingDirectory component}/pack.json"
         jq --arg runtime ${components.model}/share/skwd-lens/models/semantic/runtime/libonnxruntime.so.1.27.0 \
-          '.runtime = $runtime' "$pack" > "$pack.next"
+          '${if component == "drawing-light" then ".runtime = $runtime | .device = \"cpu\"" else ".runtime = $runtime"}' "$pack" > "$pack.next"
         mv "$pack.next" "$pack"
       ''}
       ${pkgs.lib.optionalString (component == "plasma") ''
@@ -68,6 +71,9 @@ let
       ''}
       runHook postInstall
     '';
+    passthru = pkgs.lib.optionalAttrs (builtins.elem component drawingComponents) {
+      drawingModelDirectory = drawingDirectory component;
+    };
     meta.platforms = [ "x86_64-linux" ];
   }) release.binaries;
   executables = { wall = "skwd-wall-v2"; deck = "skwd-walld"; paper = "skwd-paper-v2"; lens = "skwd-lens"; };
@@ -96,6 +102,8 @@ in components // {
   skwd-lens-model = components.model;
 } // pkgs.lib.optionalAttrs (release.hasDrawingModel or false) {
   skwd-drawing-model = components.drawing;
+} // pkgs.lib.optionalAttrs (release.hasDrawingLightModel or false) {
+  skwd-drawing-model-light = components."drawing-light";
 } // pkgs.lib.optionalAttrs release.hasPlasma {
   skwd-paper-plasma = components.plasma;
 }
