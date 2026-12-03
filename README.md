@@ -30,6 +30,14 @@
 > Join us on [Discord](https://discord.gg/cgxy8EEVmz) if you want to be part of the steering the direction of the beta, report bugs or just chat :)
 >
 > Known issues: The drawing transition has issues with some videos, on NixOS & symlinks.
+>
+> Currently I am very busy with work and life in general, but aim to have the next version out before Christmas.
+> Sneak peak of the new functionality (subject-aware transitions, animated Wallpaper Engine previews and a new view mode):
+> 
+
+https://github.com/user-attachments/assets/e1cf3ac7-558e-4124-8228-2ec876c15f8a
+
+
 
 ### A video is a thousand pictures, so many videos are priceless - Ancient proverb (probably)
 
