@@ -340,7 +340,16 @@ skwd-wall-v2
 <Details>
 <Summary>Debian-based</Summary>
 
-Debian-based is currently WIP. Most is set up, but I haven't tested a full end-to-end installation.
+Debian binaries (.deb) are now part of the build, but I am in the progress of setting up a repository for easy updates.
+
+</Details>
+
+### Void Linux
+
+<Details>
+<Summary>Void Linux</Summary>
+
+[SirOtter0 is maintaining a separate port of Skwd-wall v2 for Void Linux](https://github.com/SirOtter0/skwd-void-repo/blob/main/docs/INSTALLATION.md)
 
 </Details>
 
