@@ -15,6 +15,7 @@
 ![Ubuntu](https://img.shields.io/badge/Ubuntu-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)
 ![Pop!_OS](https://img.shields.io/badge/Pop!__OS-48B9C7?style=for-the-badge&logo=popos&logoColor=white)
 ![Linux Mint](https://img.shields.io/badge/Linux_Mint-86BE43?style=for-the-badge&logo=linuxmint&logoColor=white)
+![Void Linux](https://img.shields.io/badge/Void%20Linux-478061?style=for-the-badge&logo=voidlinux&logoColor=white)
 
 ![Niri](https://img.shields.io/badge/Niri-4B83CD?style=for-the-badge&logo=niri&logoColor=white)
 ![Hyprland](https://img.shields.io/badge/Hyprland-58E1FF?style=for-the-badge&logo=hyprland&logoColor=black)
@@ -26,6 +27,9 @@
 
 
 > [!IMPORTANT]
+> There is now a wiki! https://wiki.liixini.com/
+> It opened 5/12 so it is very rough, but it is active work in progress to better document the extremely vast functionality of Skwd-wall.
+>
 > Skwd-wall v2 beta is here! It is fully functional and extremely performant - but in beta due to me still adding large features. Keep tuned!
 > Join us on [Discord](https://discord.gg/cgxy8EEVmz) if you want to be part of the steering the direction of the beta, report bugs or just chat :)
 >
