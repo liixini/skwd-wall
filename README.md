@@ -38,7 +38,7 @@
 </div>
 
 > [!IMPORTANT]
-> Version 1.0.1 dropping tomorrow 21/12, ran out of time this weekend :) Why 1.0.1 and not 1.0.0? Because of AUR versioning.
+> Version 1.0.1 releasing 26/12 if all goes well
 >
 > There is now a wiki! https://wiki.liixini.com/
 > It opened 5/12 so it is very rough, but it is active work in progress to better document the extremely vast functionality of Skwd-wall.
