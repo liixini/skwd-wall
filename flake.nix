@@ -10,7 +10,11 @@
   };
 
   outputs =
-    { self, nixpkgs, home-manager }:
+    {
+      self,
+      nixpkgs,
+      home-manager,
+    }:
     let
       release = builtins.fromJSON (builtins.readFile ./nix/release.json);
       forAllSystems = nixpkgs.lib.genAttrs [ "x86_64-linux" ];
