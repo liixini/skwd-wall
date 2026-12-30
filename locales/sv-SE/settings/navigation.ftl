@@ -57,13 +57,9 @@ settings-tab-note-displays = Se vad varje skärm visar, ändra placering eller s
 settings-tab-note-sources = Välj var nya bakgrundsbilder kan hittas och laddas ner.
 settings-tab-note-automation = Kör scheman och kommandon kring bakgrundsbyten.
 settings-tab-note-theme = Välj hur bakgrundsbildens färger används i resten av skrivbordet.
-settings-studio-preview = Förhandsgranska layout
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Sök inställningar
-settings-studio-title = Forma { $mode }
-settings-studio-intro = Välj en layoutfamilj och justera sedan hela layouten eller enskilda kort.
-settings-studio-back = < Inställningar
 settings-control-enabled = Aktiverad
 settings-control-disabled = Inaktiverad
 settings-control-confirm = Bekräfta { $label }
@@ -115,14 +111,12 @@ settings-place-bar = Fält och sökning
 settings-place-wallpapers = Bakgrunder
 settings-place-keybinds = Kortkommandon
 settings-place-system = System
-settings-place-note-home = Varje inställning är en sökning bort. Ändringar sparas medan du gör dem.
 settings-place-note-bar = Filterfältet ovanför väljaren och hur bakgrundssökningen startar.
 settings-place-note-wallpapers = Vad varje skärm visar och hur den spelar, låter och vilar.
 settings-place-note-colours = Var färgen kommer ifrån, hur den ser ut och vart den tar vägen, uppifrån och ned.
 settings-place-note-library = Dina mappar, vem som ser vilka av dem och filerna Skwd sparar.
 settings-place-note-automation = Saker som händer utan dig: rotation, scheman, start och dina egna kommandon.
 settings-place-note-system = Väljarens prestanda, batteri, språk och hjälp.
-settings-place-index-home = Sök i allt, eller börja från det du använder mest.
 settings-place-index-layout = Hur väljaren är formad, var den sitter och hur den öppnas.
 settings-place-index-bar = Välj filter, sökalternativ, semantiska modeller och vilka paneler som stannar synliga.
 settings-place-index-library = Platser, profiler, miniatyrer, cacheminnen och återställning.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } och { $fourth }
         [many] { $first }, { $second }, { $third } med flera
     }
+settings-studio-open = Öppna Layout

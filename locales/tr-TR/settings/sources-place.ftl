@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam istemcisi
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = skwd-deck-steamworks ve çalışan Steam gerekir
 settings-sources-method-steamcmd-hint = steamcmd ve tek seferlik giriş gerekir
+settings-sources-we-assets-missing = Bulunamadı, sahneler efektsiz oynatılır
 settings-sources-unsplash-hint = unsplash.com/developers üzerinden ücretsiz
 settings-sources-pexels-hint = pexels.com/api üzerinden ücretsiz
 settings-sources-bing-hint = Ana sayfanın son 8 görseli

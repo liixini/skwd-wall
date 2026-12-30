@@ -52,6 +52,8 @@ settings-general-include-we-label = شامل Wallpaper Engine
 settings-general-include-we-desc = اجازه دادن به موارد Wallpaper Engine در مجموعهٔ تصادفی.
 settings-general-favourites-only-label = فقط برگزیده‌ها
 settings-general-favourites-only-desc = مجموعهٔ تصادفی را به کاغذدیواری‌های برگزیده محدود کنید.
+settings-general-no-repeat-label = بدون تکرار
+settings-general-no-repeat-desc = انتخاب‌های تصادفی پیش از تکرار هر کاغذدیواری، کل مجموعه را طی می‌کنند.
 
 settings-general-apply-picker-monitor-label = اعمال فقط روی نمایشگر انتخابگر
 settings-general-apply-picker-monitor-desc = کاغذدیواری را روی نمایشگری اعمال کنید که انتخابگر در آن باز شده است. «انتخاب نمایشگرها» همچنان می‌تواند نمایشگرهای دیگر را هدف بگیرد.

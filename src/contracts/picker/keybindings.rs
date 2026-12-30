@@ -16,16 +16,18 @@ pub enum KeyBindingGroup {
     Folders,
     Navigation,
     Downloads,
+    LayoutStudio,
 }
 
 impl KeyBindingGroup {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Wallpaper,
         Self::Panels,
         Self::Filters,
         Self::Folders,
         Self::Navigation,
         Self::Downloads,
+        Self::LayoutStudio,
     ];
 
     pub const fn title_key(self) -> &'static str {
@@ -36,6 +38,7 @@ impl KeyBindingGroup {
             Self::Folders => "settings-keybinds-folders-card",
             Self::Navigation => "settings-keybinds-navigation-card",
             Self::Downloads => "settings-keybinds-downloads-card",
+            Self::LayoutStudio => "settings-keybinds-layout-studio-card",
         }
     }
 
@@ -47,11 +50,12 @@ impl KeyBindingGroup {
             Self::Folders => "settings-keybinds-folders-card-desc",
             Self::Navigation => "settings-keybinds-navigation-card-desc",
             Self::Downloads => "settings-keybinds-downloads-card-desc",
+            Self::LayoutStudio => "settings-keybinds-layout-studio-card-desc",
         }
     }
 }
 
-pub const KEY_BINDINGS: [KeyBindingDescriptor; 48] = [
+pub const KEY_BINDINGS: [KeyBindingDescriptor; 50] = [
     KeyBindingDescriptor {
         action: InputAction::Select,
         path: skwd_config::keys::keybind::SELECT,
@@ -111,6 +115,12 @@ pub const KEY_BINDINGS: [KeyBindingDescriptor; 48] = [
         path: skwd_config::keys::keybind::WIDGETS,
         title_key: "keybind-widgets",
         group: KeyBindingGroup::Wallpaper,
+    },
+    KeyBindingDescriptor {
+        action: InputAction::LayoutStudio,
+        path: skwd_config::keys::keybind::LAYOUT_STUDIO,
+        title_key: "keybind-layout-studio",
+        group: KeyBindingGroup::LayoutStudio,
     },
     KeyBindingDescriptor {
         action: InputAction::SceneProperties,
@@ -242,6 +252,12 @@ pub const KEY_BINDINGS: [KeyBindingDescriptor; 48] = [
         action: InputAction::JumpLast,
         path: skwd_config::keys::keybind::JUMP_LAST,
         title_key: "keybind-jump-last",
+        group: KeyBindingGroup::Navigation,
+    },
+    KeyBindingDescriptor {
+        action: InputAction::Peek,
+        path: skwd_config::keys::keybind::PEEK,
+        title_key: "keybind-peek",
         group: KeyBindingGroup::Navigation,
     },
     KeyBindingDescriptor {

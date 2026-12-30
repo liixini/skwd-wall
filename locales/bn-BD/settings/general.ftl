@@ -47,6 +47,8 @@ settings-general-include-we-label = Wallpaper Engine অন্তর্ভুক
 settings-general-include-we-desc = এলোমেলো পুলে Wallpaper Engine আইটেম রাখে।
 settings-general-favourites-only-label = শুধু পছন্দের
 settings-general-favourites-only-desc = এলোমেলো পুল পছন্দের ওয়ালপেপারে সীমিত রাখে।
+settings-general-no-repeat-label = পুনরাবৃত্তি নয়
+settings-general-no-repeat-desc = কোনো ওয়ালপেপার পুনরায় আসার আগে এলোমেলো বাছাই পুরো পুল ঘুরে আসে।
 
 settings-general-apply-picker-monitor-label = শুধু পিকারের মনিটরে প্রয়োগ করুন
 settings-general-apply-picker-monitor-desc = এই পিকার যে মনিটরে খুলেছে সেখানে ওয়ালপেপার প্রয়োগ করে। “ডিসপ্লে বেছে নিন” দিয়ে তবুও অন্য মনিটর লক্ষ্য করা যায়।

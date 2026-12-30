@@ -1,5 +1,4 @@
-#[allow(clippy::module_inception)]
-mod audio_panel;
+mod panel;
 mod tests;
 
-pub use audio_panel::*;
+pub use panel::*;

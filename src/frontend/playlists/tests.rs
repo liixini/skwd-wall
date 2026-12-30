@@ -100,3 +100,22 @@ fn folder_toggles_roundtrip() {
     assert_eq!(source, "color:blue folder:/w/anime");
     assert_eq!(toggle_folder_clause("folder:/w/anime", "/w/anime"), "all");
 }
+
+#[test]
+fn help_button_fits_label() {
+    use crate::frontend::ui::{
+        FOLIO_BUTTON_INSET, TYPE_SMALL, UI_FONT, folio_action_width, legible_type_scale,
+        measured_line_width,
+    };
+    use crate::i18n::Catalog;
+
+    for tag in ["en-US", "ar-SA", "ja-JP"] {
+        let label = Catalog::for_locale(tag).format("playlists-filter-help", None);
+        for scale in [1.0, 1.5] {
+            let shaped =
+                measured_line_width(&label, TYPE_SMALL * legible_type_scale(scale), UI_FONT);
+            let width = folio_action_width(&label, scale);
+            assert!(width >= shaped + FOLIO_BUTTON_INSET * scale, "{tag} {scale}");
+        }
+    }
+}

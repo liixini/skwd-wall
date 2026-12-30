@@ -77,3 +77,11 @@ settings-app-themes-reconnect-desc = 先备份当前文件，再应用你的映�
 
 settings-app-themes-custom-output-status = 现有的 Skwd 自定义输出为此应用设置配色
 settings-app-themes-custom-switch = 选择下方的托管主题以切换，或保持现状以继续使用自定义输出。
+settings-app-themes-potential-conflict = 可能存在外部配色设置
+settings-app-themes-review-action = 查看更改
+settings-app-themes-confirm-desc = Skwd 会先保存当前配色设置，再应用自身配色。
+settings-app-themes-keep = 保留当前设置
+settings-app-themes-confirm = 使用 Skwd 配色
+settings-app-themes-confirm-title = 在 { $app } 中使用 Skwd 配色？
+settings-app-themes-found-line = 在第 { $line } 行发现 { $marker }。
+settings-app-themes-current-scheme = 当前 KDE 配色方案：{ $scheme }。

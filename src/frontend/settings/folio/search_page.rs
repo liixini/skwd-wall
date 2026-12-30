@@ -1,12 +1,12 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, scrollable, text, text_input};
+use iced::widget::{scrollable, text};
 use iced::{Alignment, Color, Element, Length, Task};
 
 use crate::app::Message;
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::calm::{self, Piece, tint};
 use crate::frontend::ui::{
-    UI_FONT, box_style, label, legible_type_scale, logical_padding, row, start,
+    UI_FONT, box_style, column, container, label, legible_type_scale, logical_padding, row, start,
 };
 use crate::i18n::tr;
 
@@ -27,7 +27,6 @@ const NOTE_FOUND: &str = "settings-search-note-found";
 const NOTE_TOP: &str = "settings-search-note-top";
 const OPEN: &str = "settings-search-open";
 const MATCHED: &str = "settings-search-matched";
-const DEPENDS: &str = "settings-search-depends";
 const KEY_DOWN: &str = "↓";
 const KEY_SPACE: &str = "settings-search-key-space";
 const KEY_ENTER: &str = "settings-search-key-enter";
@@ -37,8 +36,6 @@ const IN_RESULTS: &str = "settings-search-hint-results";
 const TOGGLES: &str = "settings-search-hint-toggle";
 const OPENS: &str = "settings-search-hint-open";
 const CLEARS: &str = "settings-search-hint-clear";
-const SEARCH_GLYPH: &str = "⌕";
-const CLEAR_GLYPH: &str = "×";
 const ROW_ID_PREFIX: &str = "settings-search-row:";
 
 pub(super) const SUGGESTIONS: [&str; 6] = [
@@ -74,34 +71,6 @@ const PAGE: PageMetrics = PageMetrics {
     why_pad: [0.0, 5.0],
     title_share: 0.6,
     suggest_gap: 7.0,
-};
-
-struct FieldMetrics {
-    height: f32,
-    pad_start: f32,
-    pad_end: f32,
-    gap: f32,
-    glyph: f32,
-    input: f32,
-    clear: f32,
-    clear_scale: f32,
-    rule: f32,
-    fill: f32,
-    placeholder: f32,
-}
-
-const FIELD: FieldMetrics = FieldMetrics {
-    height: 32.0,
-    pad_start: 8.0,
-    pad_end: 4.0,
-    gap: 7.0,
-    glyph: 15.0,
-    input: 12.0,
-    clear: 24.0,
-    clear_scale: 0.8,
-    rule: 0.28,
-    fill: 0.58,
-    placeholder: 0.48,
 };
 
 struct KeyMetrics {
@@ -201,20 +170,12 @@ fn plain_button<'a>(caption: &str, message: Message, paint: Paint<'a>) -> Elemen
 }
 
 pub(super) fn page<'a>(found: Found<'a>, paint: Paint<'a>) -> Element<'a, Message> {
-    let head = row![
-        heading(found, paint),
-        sections::close_button(paint),
-        crate::frontend::ui::folio_icon_action(
-            crate::frontend::ui::EYE_CLOSED,
-            Message::Stash,
-            paint.scale,
-            paint.palette
-        ),
-    ]
-    .spacing(paint.size(SURFACE.head_spacing))
-    .align_y(Alignment::Start);
-    let head = column![head, sections::rule(paint, SURFACE.head_rule)]
-        .spacing(paint.size(SURFACE.head_gap));
+    let head =
+        row![heading(found, paint), sections::close_button(paint), sections::hide_button(paint),]
+            .spacing(paint.size(SURFACE.head_spacing))
+            .align_y(Alignment::Start);
+    let gap = sections::head_gap(&title_of(found.query.trim()), 1.0, paint);
+    let head = column![head, sections::rule(paint, SURFACE.head_rule)].spacing(gap);
     let rows = found
         .results
         .iter()
@@ -235,7 +196,8 @@ pub(super) fn page<'a>(found: Found<'a>, paint: Paint<'a>) -> Element<'a, Messag
         .style(crate::frontend::ui::outline_scroll(paint.palette.outline))
         .width(Length::Fill)
         .height(Length::Fill);
-    let [top, right, bottom, left] = SURFACE.padding.map(|px| paint.size(px));
+    let [top, right, bottom, left] =
+        super::upright::padding(paint.portrait).map(|px| paint.size(px));
     column![head, container(scroll).height(Length::Fill)]
         .spacing(paint.size(SURFACE.gap))
         .padding(logical_padding(top, right, bottom, left))
@@ -250,11 +212,7 @@ fn result_row<'a>(
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
     let plane = if selected { paint.open_plane() } else { paint.surface() };
-    let open = Message::Settings(SettingsMsg::OpenSearchResult(
-        result.tab.clone(),
-        result.section,
-        result.row,
-    ));
+    let open = Message::Settings(result.open());
     let line = row![
         name(result, selected, query, plane, paint),
         container(say(result, plane, paint)).width(Length::Fill).align_x(start()),
@@ -279,17 +237,19 @@ fn name<'a>(
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
     let palette = paint.palette;
-    let crumb = label(
+    let spot = if result.studio.is_some() && !result.section_title.is_empty() {
         format!(
             "{}{SUMMARY_JOINER}{}",
             crate::frontend::ui::sentence_case(&result.tab_label),
             result.section_title
-        ),
-        PAGE.crumb,
-        paint.scale,
-        paint.muted(plane, PAGE.crumb_alpha),
-    )
-    .wrapping(Wrapping::WordOrGlyph);
+        )
+    } else if result.studio.is_some() {
+        crate::frontend::ui::sentence_case(&result.tab_label)
+    } else {
+        result.tab_label.clone()
+    };
+    let crumb = label(spot, PAGE.crumb, paint.scale, paint.muted(plane, PAGE.crumb_alpha))
+        .wrapping(Wrapping::WordOrGlyph);
     let mut trail = vec![Element::from(crumb)];
     if result.elsewhere {
         let terms = query.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -340,9 +300,6 @@ fn plain<'a>(
 }
 
 fn described(result: &SettingsSearchResult) -> Option<&str> {
-    if result.wake.is_some() {
-        return None;
-    }
     let words = match &result.setting {
         Some(row) => [row.hint(), row.desc.as_str()].into_iter().find(|words| !words.is_empty()),
         None => Some(result.desc.as_str()),
@@ -361,9 +318,6 @@ fn quiet<'a>(copy: &str, plane: Color, paint: Paint<'a>) -> Element<'a, Message>
 }
 
 pub(super) fn own_words(result: &SettingsSearchResult) -> String {
-    if let Some(wake) = &result.wake {
-        return crate::i18n::tr_args!(DEPENDS, setting => wake.as_str());
-    }
     let Some(row) = &result.setting else {
         return result.desc.clone();
     };
@@ -478,43 +432,16 @@ fn action<'a>(
 }
 
 pub(super) fn field<'a>(query: &'a str, scale: f32, palette: &'a Palette) -> Element<'a, Message> {
-    let (ink, accent) = (palette.surface_text, palette.primary);
-    let fill = crate::frontend::components::with_alpha(Color::BLACK, FIELD.fill);
-    let edge = tint(palette.background, ink, FIELD.rule);
-    let placeholder = tint(palette.background, ink, FIELD.placeholder);
-    let input = text_input(tr("settings-nav-search"), query)
-        .id(settings_search_input_id())
-        .font(UI_FONT)
-        .on_input(|value| Message::Settings(SettingsMsg::SearchInput(value)))
-        .on_submit(Message::Settings(SettingsMsg::Key(SettingsKey::Activate)))
-        .size(FIELD.input * legible_type_scale(scale))
-        .padding(0.0)
-        .width(Length::Fill)
-        .style(move |_, _| {
-            let mut style = crate::frontend::ui::workbench_input_style(ink, accent);
-            style.background = Color::TRANSPARENT.into();
-            style.border.width = 0.0;
-            style.placeholder = placeholder;
-            style
-        });
-    let clear = crate::frontend::ui::folio_action(
-        CLEAR_GLYPH,
-        false,
-        Some(Message::Settings(SettingsMsg::SearchClose)),
-        Length::Fixed(FIELD.clear * scale),
-        scale * FIELD.clear_scale,
+    calm::search_field(calm::SearchSpec {
+        query,
+        placeholder: tr("settings-nav-search"),
+        id: settings_search_input_id(),
+        input: |value| Message::Settings(SettingsMsg::SearchInput(value)),
+        submit: Some(Message::Settings(SettingsMsg::Key(SettingsKey::Activate))),
+        clear: Message::Settings(SettingsMsg::SearchClose),
+        scale,
         palette,
-    );
-    let line = row![label(SEARCH_GLYPH, FIELD.glyph, scale, accent), input, clear]
-        .spacing(FIELD.gap * scale)
-        .align_y(Alignment::Center);
-    container(line)
-        .padding(logical_padding(0.0, FIELD.pad_end * scale, 0.0, FIELD.pad_start * scale))
-        .height(Length::Fixed(FIELD.height * scale))
-        .center_y(Length::Fixed(FIELD.height * scale))
-        .width(Length::Fill)
-        .style(move |_| box_style(fill, edge))
-        .into()
+    })
 }
 
 fn chip<'a>(caption: &'a str, scale: f32, palette: &Palette) -> Element<'a, Message> {

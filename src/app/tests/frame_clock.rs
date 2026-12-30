@@ -10,6 +10,26 @@ fn first_surface_seeds_dimensions() {
 }
 
 #[test]
+fn open_fade_repaints_bar() {
+    let mut app = test_app();
+    app.scene.viewport = (1280.0, 720.0);
+    app.scene.begin_open_fade();
+    let mut now = Instant::now();
+    tick_frames(&mut app, &mut now, 1);
+    assert!(!app.scene.open_fade_settled());
+
+    for _ in 0..120 {
+        let repaints = app.chrome.bar.cache.repaints();
+        tick_frames(&mut app, &mut now, 1);
+        if app.scene.open_fade_settled() {
+            assert_eq!(app.chrome.bar.cache.repaints(), repaints + 1);
+            return;
+        }
+    }
+    panic!("open fade did not settle");
+}
+
+#[test]
 fn frame_before_surface_noop() {
     let mut app = test_app();
     assert_eq!(app.scene.viewport, (0.0, 0.0));
@@ -225,6 +245,8 @@ fn browser_hover_fade_releases() {
             hex_shape: crate::frontend::scene::layout::HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         },
     );
 
@@ -387,4 +409,156 @@ fn dwell_gate_blocks_sweeps() {
     assert!(!super::theme_bar::dwell_gate(&mut hover, 7, rest, 50));
     assert!(!super::theme_bar::dwell_gate(&mut hover, 7, rest + Duration::from_millis(49), 50));
     assert!(super::theme_bar::dwell_gate(&mut hover, 7, rest + Duration::from_millis(50), 50));
+}
+
+#[test]
+fn lagging_clock_settles() {
+    let mut app = test_app();
+    app.panels.settings.open = true;
+    let mut now = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+    let tab = crate::frontend::settings::SettingsMsg::SelectTab("colours".into());
+    let _ = update(&mut app, Message::Settings(tab));
+    tick_frames(&mut app, &mut now, 60);
+    let _ = open_section(&mut app, "Where colours go");
+    tick_frames(&mut app, &mut now, 60);
+    assert!(app.panels.settings.section_anim.settled());
+}
+
+fn settled_at(idle: Duration) -> (App, Instant) {
+    let mut app = test_app();
+    app.scene.viewport = (1280.0, 720.0);
+    let step = Duration::from_millis(16);
+    let mut now = Instant::now().checked_sub(step * 600 + idle).expect("past start");
+    for _ in 0..600 {
+        now += step;
+        app.run_tick(now);
+    }
+    assert!(!app.animating());
+    (app, now + idle)
+}
+
+fn open_settings(app: &mut App) {
+    app.panels.settings.open = true;
+    app.panels.settings.entrance.run(0.0, 1.0);
+}
+
+fn entrance_ms(app: &App) -> f32 {
+    let entrance = &app.panels.settings.entrance;
+    entrance.x * entrance.duration_ms()
+}
+
+#[test]
+fn idle_start_fresh() {
+    for idle in [Duration::from_secs(10), Duration::from_millis(30)] {
+        let (mut app, wake) = settled_at(idle);
+        open_settings(&mut app);
+        app.run_tick(wake);
+        assert_eq!(entrance_ms(&app), 0.0, "{idle:?} idle");
+        app.run_tick(wake + Duration::from_millis(16));
+        assert!((entrance_ms(&app) - 16.0).abs() < 1e-3, "{idle:?} idle");
+    }
+}
+
+#[test]
+fn armed_loop_counts() {
+    let (mut app, _) = settled_at(Duration::from_secs(10));
+    open_settings(&mut app);
+    app.schedule_frame();
+    let armed = app.runtime_state.next_animation_tick.expect("armed");
+    app.run_tick(armed + Duration::from_millis(8));
+    assert!((entrance_ms(&app) - 8.0).abs() < 1e-3);
+}
+
+#[test]
+fn idle_scene_rests() {
+    let (mut app, wake) = settled_at(Duration::from_secs(10));
+    app.scene.set_visible(false);
+    app.run_tick(wake);
+    assert_eq!(app.scene.render.vis, 1.0);
+    app.run_tick(wake + Duration::from_millis(16));
+    assert!(app.scene.render.vis < 1.0);
+}
+
+#[test]
+fn running_steps_unchanged() {
+    let (mut app, wake) = settled_at(Duration::from_secs(1));
+    open_settings(&mut app);
+    app.run_tick(wake);
+    let mut before = entrance_ms(&app);
+    for frame in 1..=3 {
+        app.run_tick(wake + Duration::from_millis(16) * frame);
+        assert!((entrance_ms(&app) - before - 16.0).abs() < 1e-3, "frame {frame}");
+        before = entrance_ms(&app);
+    }
+}
+
+#[test]
+fn stall_step_capped() {
+    let (mut app, wake) = settled_at(Duration::from_secs(1));
+    open_settings(&mut app);
+    app.run_tick(wake);
+    app.run_tick(wake + Duration::from_millis(16));
+    let before = entrance_ms(&app);
+    app.run_tick(wake + Duration::from_millis(216));
+    assert!((entrance_ms(&app) - before - 50.0).abs() < 1e-3);
+}
+
+#[test]
+fn ring_click_flashes() {
+    let mut app = test_app();
+    app.scene.viewport = (1280.0, 720.0);
+    let mut now = Instant::now();
+    tick_frames(&mut app, &mut now, 600);
+    assert!(!app.animating());
+    let _ = update(&mut app, Message::BarPress(3, crate::frontend::ui::BarAction::Favs));
+    assert_eq!(app.chrome.bar.flash.map(|flash| flash.cell), Some(3));
+    assert!(app.animating());
+    let frames = (crate::frontend::ui::DIAL_MOTION.flash / 0.016).ceil() as usize;
+    tick_frames(&mut app, &mut now, 1);
+    assert!(app.chrome.bar.flash.is_some());
+    assert!(app.animating());
+    tick_frames(&mut app, &mut now, frames + 2);
+    assert!(app.chrome.bar.flash.is_none());
+    assert!(!app.animating());
+}
+
+#[test]
+fn stall_counts_as_frame() {
+    let mut app = test_app();
+    app.scene.viewport = (1280.0, 720.0);
+    app.theme.fade_t.run(0.0, 1.0);
+    let mut now = Instant::now();
+    tick_frames(&mut app, &mut now, 2);
+    assert!(app.preview_resources.render_loop_active);
+    let stall = FRAME_STEP * 6;
+    let last = app.runtime_state.last_tick.expect("ticked");
+    frame(&mut app, last + stall, 1280.0, 720.0);
+    assert_eq!(
+        app.runtime_state.metrics.slowest_ms(),
+        stall.as_secs_f32() * crate::frontend::animation::MS_PER_SECOND
+    );
+}
+
+#[test]
+fn report_awaits_opening() {
+    let reported = |app: &App| {
+        let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(app)).unwrap();
+        state["open_fade_settled"] == true
+    };
+    let mut app = test_app();
+    app.scene.viewport = (1280.0, 720.0);
+    app.scene.await_window();
+    assert!(!reported(&app), "no window");
+    app.scene.begin_open_fade();
+    assert!(!reported(&app), "entrance pending");
+
+    let mut now = Instant::now();
+    for _ in 0..120 {
+        tick_frames(&mut app, &mut now, 1);
+        if reported(&app) {
+            assert_eq!(app.scene.open_fade(), 1.0);
+            return;
+        }
+    }
+    panic!("never settled");
 }

@@ -15,10 +15,10 @@ if [ "$#" -gt 0 ]; then
     files="$*"
 else
     files="src/domain/schedule/blocks.rs
-src/frontend/animation/animation.rs
-src/domain/library/catalog/catalog.rs
-src/domain/library/filter/filter.rs
-src/domain/library/search/search.rs
+src/frontend/animation/tween.rs
+src/domain/library/catalog/model.rs
+src/domain/library/filter/filters.rs
+src/domain/library/search/query.rs
 src/backend/picker/library/state.rs"
 fi
 

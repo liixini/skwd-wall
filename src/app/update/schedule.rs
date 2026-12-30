@@ -1,9 +1,8 @@
 use iced::Task;
 
-use crate::domain::schedule::Block;
+use crate::domain::schedule::{Appearance, Block};
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message};
 
 use crate::frontend::schedule_editor::SchedMsg;
 
@@ -103,11 +102,17 @@ pub(super) fn update(app: &mut App, msg: SchedMsg) -> Task<Message> {
                 _ => {}
             })
         }
-        SchedMsg::BlockChoice(idx, path, val) => sched_mutate(app, true, |ed| {
-            if let Some(Block::Power(source)) = ed.block_mut(idx as usize, &path_usize(&path)) {
-                *source = val;
-            }
-        }),
+        SchedMsg::BlockChoice(idx, path, val) => {
+            sched_mutate(app, true, |ed| match ed.block_mut(idx as usize, &path_usize(&path)) {
+                Some(Block::Power(source)) => *source = val,
+                Some(Block::Appearance(appearance)) => {
+                    if let Some(choice) = Appearance::parse(&val) {
+                        *appearance = choice;
+                    }
+                }
+                _ => {}
+            })
+        }
         SchedMsg::Comparison(idx, path, val) => sched_mutate(app, true, |ed| {
             if let Some(Block::Battery(op, _) | Block::OutputCount(op, _)) =
                 ed.block_mut(idx as usize, &path_usize(&path))

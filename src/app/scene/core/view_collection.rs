@@ -6,7 +6,7 @@ use crate::frontend::scene::hand::{self, Camera, PAD, Quad};
 use crate::frontend::scene::layout::Mode;
 use crate::rendering::scene::PROJECTED;
 
-use super::layout_helpers::{CardSpec, vis_range};
+use super::layout_helpers::{CardSpec, linear4, vis_range};
 use super::model::{RebuildCtx, RebuildSinks, SceneCore};
 
 const FALLBACK_ASPECT: f32 = 16.0 / 9.0;
@@ -149,12 +149,12 @@ impl SceneCore {
             shadow.quad_b[3] += 5.0;
             sinks.instances.push(shadow);
             let accent = ctx.palette.primary;
-            body.border = if idx == self.current {
-                [accent.r, accent.g, accent.b, 0.85 * (1.0 - open)]
+            let borders = self.xp.collection.borders.fitted(hw, hh);
+            (body.border, body.params[1]) = if idx == self.current {
+                (linear4(accent, 0.85 * (1.0 - open)), borders.selected)
             } else {
-                [1.0, 1.0, 1.0, 0.16]
+                ([1.0, 1.0, 1.0, 0.16], borders.card)
             };
-            body.params[1] = 1.0;
             body.tint = [0.0, 0.0, 0.0, (-distance * 0.035).clamp(0.0, 0.16) * (1.0 - open)];
             hit.hw = hit_hw;
             hit.hh = hit_hh;

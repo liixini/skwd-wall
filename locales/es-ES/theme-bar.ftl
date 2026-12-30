@@ -1,11 +1,11 @@
-theme-bar-skwd-colour = Skwd-colour
+theme-bar-skwd-colour = Skwd-colour (heredado)
 theme-bar-static = Estático
 theme-bar-off = Desactivado
 theme-bar-custom = Personalizado
 theme-bar-skwd-iris = Skwd-Iris
 theme-bar-skwd-pywal = Skwd-Pywal
 theme-bar-skwd-wallust = Skwd-Wallust
-theme-bar-skwd-studio = Estudio de color
+theme-bar-skwd-studio = Skwd-colour
 theme-bar-matugen = Matugen
 theme-bar-wallust = Wallust
 theme-bar-pywal = Pywal

@@ -3,8 +3,16 @@ name: forgejo-verify
 on:
   push:
     branches: [v2]
+    tags: ['v*']
   pull_request: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo profile to build and test; release runs the shipping-profile suites
+        required: false
+        default: ci
+        type: choice
+        options: [ci, release]
 
 permissions:
   contents: read
@@ -13,20 +21,55 @@ concurrency:
   group: forgejo-wall-verify-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SKWD_RUST: "1.94.1"
+  SKWD_CARGO_PROFILE: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.profile == 'release')) && 'release' || 'ci' }}
+  SKWD_CACHE_SAVE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/v2' && !(github.event_name == 'workflow_dispatch' && inputs.profile == 'release') }}
+  SKWD_COMPILED_PATHS: |
+    /usr/local/cargo/registry
+    /usr/local/cargo/git
+    suite/skwd-wall/target
+
 jobs:
+  cache:
+    name: Forgejo / Wall cache
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/v2' && !(github.event_name == 'workflow_dispatch' && inputs.profile == 'release')
+    runs-on: skwd-wall-next-ci
+    timeout-minutes: 5
+    env:
+      SKWD_RUNNER_IMAGE: sha256:50e4792c5fd4c6bfe72eef89278f37e85e3750b767f2dc7697dcba10e28adefc
+    outputs:
+      warm: ${{ steps.compiled.outputs.cache-hit == 'true' }}
+    steps:
+      - name: Check out the Wall cache inputs
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: suite/skwd-wall
+          persist-credentials: false
+
+      - name: Look up the compiled cache
+        id: compiled
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
+          lookup-only: true
+
   verify:
     name: Forgejo / Wall required
-    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '(#')
+    needs: [cache]
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name != 'push' || !contains(github.event.head_commit.message, '(#') || needs.cache.outputs.warm != 'true') }}
     runs-on: skwd-wall-next-ci
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_PANIC: unwind
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
-      SKWD_RUNNER_IMAGE: sha256:66058d5c15a5011188ee634bb909d730c279ab0d65408581b5d70e99a6970edb
+      SKWD_RUNNER_IMAGE: sha256:50e4792c5fd4c6bfe72eef89278f37e85e3750b767f2dc7697dcba10e28adefc
       SKWD_VERIFY_ROOT: ../skwd-verify
       SKWD_VERIFY_TEST_ENV: /var/tmp/skwd-verify-venv-${{ github.run_id }}-${{ github.run_attempt }}
+      SKWD_CI_WHEELHOUSE: /opt/skwd-ci/wheels
       TMPDIR: /var/tmp/skwd-verify-tmp-${{ github.run_id }}-${{ github.run_attempt }}
       TMP: /var/tmp/skwd-verify-tmp-${{ github.run_id }}-${{ github.run_attempt }}
       TEMP: /var/tmp/skwd-verify-tmp-${{ github.run_id }}-${{ github.run_attempt }}
@@ -60,7 +103,7 @@ jobs:
         uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: liixini/skwd-deck
-          ref: d27e9c7908817d81e62bf263d0be6e64e624f812
+          ref: fcf68981381f4f87b488466f3a5e9f78b7592ab2
           path: suite/skwd-deck
           token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
           persist-credentials: false
@@ -69,7 +112,7 @@ jobs:
         uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: liixini/skwd-paper
-          ref: 0fc716e3b535bf8c8406b22c37ac129940072bf6
+          ref: d4776b43a11489d0228a1a22262c6a7f3da4b2f7
           path: suite/skwd-paper
           token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
           persist-credentials: false
@@ -78,7 +121,7 @@ jobs:
         uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: liixini/skwd-lens
-          ref: fe9933e1200eddc9ca79c13a5ec55b4a48eed195
+          ref: bc51ee00a0385dbaea6e72d1672f3ad6c6da9287
           path: suite/skwd-lens
           token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
           persist-credentials: false
@@ -87,7 +130,7 @@ jobs:
         uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: liixini/skwd-verify
-          ref: caa56c33c26917d9e9713ce8cee35ec2b0697e97
+          ref: 70505e8c0218ee4124912f6aede96c07f90e5d05
           path: suite/skwd-verify
           token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
           persist-credentials: false
@@ -96,22 +139,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(rustc --version | awk '{print $2}')" = "1.94.1"
+          test "$(rustc --version | awk '{print $2}')" = "$SKWD_RUST"
           test ! -S /var/run/docker.sock
           test ! -S /run/docker.sock
           cargo --version
           cargo clippy --version
           cargo fmt --version
 
-      - name: Restore Cargo download cache
-        uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - name: Restore compiled cache
+        id: compiled-cache
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
-          key: wall-cargo-${{ github.event_name }}-rust-1.94.1-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
-          restore-keys: |
-            wall-cargo-${{ github.event_name }}-rust-1.94.1-
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
+          restore-keys: ${{ env.SKWD_CACHE_SAVE != 'true' && format('wall-{0}-{1}-rust-{2}-', env.SKWD_CARGO_PROFILE, env.SKWD_RUNNER_IMAGE, env.SKWD_RUST) || '' }}
 
       - name: Create result directory
         run: mkdir -p ci-artifacts/results "$TMPDIR"
@@ -119,7 +160,7 @@ jobs:
       - name: Prepare Python test environment
         run: |
           python3 -m venv "$SKWD_VERIFY_TEST_ENV"
-          "$SKWD_VERIFY_TEST_ENV/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: -r "$SKWD_VERIFY_ROOT/scripts/requirements-ci.txt"
+          "$SKWD_VERIFY_TEST_ENV/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --no-index --find-links "$SKWD_CI_WHEELHOUSE" --require-hashes --only-binary=:all: -r "$SKWD_VERIFY_ROOT/scripts/requirements-ci.txt"
 
       - name: Verify system-test repository
         working-directory: suite/skwd-verify
@@ -147,21 +188,58 @@ jobs:
         continue-on-error: true
         run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.clippy --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-clippy.json -- cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Dependency policy
+        continue-on-error: true
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.deny --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-deny.json -- cargo deny --locked check bans licenses sources
+
       - name: Tests
         id: tests
         if: steps.clippy.outcome == 'success'
         continue-on-error: true
-        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.tests --target linux-x86_64 --expect-skips 45 --out ci-artifacts/results/wall-tests.json -- cargo test --locked --release --features obs-heap -- --skip alloc_free
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.tests --target linux-x86_64 --expect-skips 185 --out ci-artifacts/results/wall-tests.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap -- --skip alloc_free
+
+      - name: GPU sweeps
+        id: gpu-sweeps
+        if: steps.tests.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.gpu-sweeps --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-gpu-sweeps.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall --test warm_shaders -- --ignored $(cat scripts/sweeps-pull-request.txt)
 
       - name: Allocation guards
         if: steps.tests.outcome == 'success'
         continue-on-error: true
-        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.allocations --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-allocations.json -- cargo test --locked --release --features obs-heap --bin skwd-wall alloc_free -- --test-threads=1
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.allocations --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-allocations.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall -- --include-ignored --test-threads=1 $(cat scripts/allocation-tests.txt)
 
       - name: Release build
+        id: release
         if: steps.tests.outcome == 'success'
         continue-on-error: true
-        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.release --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-release.json -- cargo build --locked --release --package skwd-wall --bin skwd-wall
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.release --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-release.json -- cargo build --locked --profile "$SKWD_CARGO_PROFILE" --package skwd-wall --bin skwd-wall
+
+      - name: Pull-request lane
+        if: steps.release.outcome == 'success'
+        continue-on-error: true
+        run: >-
+          python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.lane --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-lane.json --
+          env "PATH=$SKWD_VERIFY_TEST_ENV/bin:$PATH" bash -euo pipefail -c
+          'python3 "$SKWD_VERIFY_ROOT/scripts/stage-product.py" --product wall --revision "$GITHUB_SHA" --bin-dir "target/$SKWD_CARGO_PROFILE" --output "$TMPDIR/lane-stage";
+          python3 "$SKWD_VERIFY_ROOT/scripts/verify.py" --suite-dir "$TMPDIR/lane-stage" --profile base --product wall --revision "$GITHUB_SHA"
+          lane pull-request --work "$PWD/ci-artifacts/lane"'
+
+      - name: Check compiled output
+        id: compiled
+        if: ${{ !cancelled() && env.SKWD_CACHE_SAVE == 'true' && steps.compiled-cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [ -d "target/$SKWD_CARGO_PROFILE" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save compiled cache
+        if: ${{ !cancelled() && steps.compiled.outputs.present == 'true' }}
+        uses: https://code.forgejo.org/actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
 
       - name: Record blocked suites
         if: always()
@@ -171,7 +249,7 @@ jobs:
           shopt -s nullglob
           present=$(jq -r .suite ci-artifacts/results/*.json)
           grep -v '^#' scripts/ci-required-manifest.txt | sed '/^[[:space:]]*$/d' | while read -r suite; do
-            if ! printf '%s\n' "$present" | grep -qx -- "$suite"; then
+            if ! grep -qxF -- "$suite" <<<"$present"; then
               python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" emit --suite "$suite" --target linux-x86_64 --ok false --detail 'BLOCKED: an earlier required gate failed' --out "ci-artifacts/results/$(printf '%s' "$suite" | tr . -).json"
             fi
           done

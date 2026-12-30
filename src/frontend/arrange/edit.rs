@@ -1,5 +1,6 @@
-use super::model::{ArrangeMsg, Effect, MIN_FRAME, MIN_WIDTH, Target, Tool};
+use super::model::{ArrangeMsg, Effect, MIN_FRAME, MIN_WIDTH, Target};
 use super::state::{Arrange, Job};
+use super::studio::Object;
 use crate::domain::strand::{Command, Rect, detent, fit};
 use crate::frontend::strand::tokens::{KICKS, SIZE, TIMING};
 
@@ -9,7 +10,10 @@ impl Arrange {
             self.frame_out();
         }
         self.selection.pick(target, self.now);
-        self.hold(TIMING.select + TIMING.unfurl + TIMING.bar_delay);
+        if let Some(object) = Object::of(target) {
+            self.studio.object = object;
+        }
+        self.hold(TIMING.select + TIMING.unfurl);
     }
 
     fn frame_out(&mut self) {
@@ -41,12 +45,20 @@ impl Arrange {
         }
         let at = self.now - TIMING.select - TIMING.gem_pop;
         self.selection.pick(target, at);
+        if let Some(object) = Object::of(target) {
+            self.studio.object = object;
+        }
         self.selection.unfurl(self.now);
-        self.hold(TIMING.unfurl + TIMING.bar_delay);
+        self.hold(TIMING.unfurl);
     }
 
     fn nudge(&mut self, offset: [f32; 2]) -> Vec<Effect> {
         let Some(target) = self.selection.id else { return Vec::new() };
+        if target == Target::Picker && !self.board.movable {
+            self.shake = Some(self.now);
+            self.hold(TIMING.shake);
+            return Vec::new();
+        }
         let output = self.output;
         let bounds = self.objects[target.index()].target();
         let centre: [f32; 2] = std::array::from_fn(|axis| {
@@ -98,34 +110,7 @@ impl Arrange {
         vec![Effect::Nudge(Target::Picker, rect, anchor, false)]
     }
 
-    pub(crate) fn act(&mut self, tool: Tool) -> Vec<Effect> {
-        let Some(target) = self.selection.id else { return Vec::new() };
-        match tool {
-            Tool::Prev | Tool::Next | Tool::Layout => vec![Effect::Layout(tool != Tool::Prev)],
-            Tool::Spacing => vec![Effect::Spacing],
-            Tool::Corners => vec![Effect::Corners],
-            Tool::Hide => self.hide(target),
-            Tool::Reset => vec![Effect::Reset(target)],
-        }
-    }
-
-    fn hide(&mut self, target: Target) -> Vec<Effect> {
-        let Some(id) = target.edit_id() else { return Vec::new() };
-        let from = self.rect(target).centre();
-        self.deselect();
-        self.hidden(id, from);
-        vec![Effect::Hide(id.to_owned())]
-    }
-
     pub fn command(&mut self, command: Command) -> Vec<Effect> {
-        self.thread.clear();
-        if self.preview {
-            return if command == Command::Cancel || command == Command::Deselect {
-                self.back()
-            } else {
-                Vec::new()
-            };
-        }
         if !self.hits_ready() {
             return Vec::new();
         }
@@ -136,9 +121,6 @@ impl Arrange {
             Command::Deselect => {
                 self.deselect();
                 Vec::new()
-            }
-            Command::Cancel if self.board.copy.is_some() => {
-                vec![Effect::Message(ArrangeMsg::CloseDisplays)]
             }
             Command::Cancel => self.revert(),
             Command::Tab(forward) if !pressing => {
@@ -158,85 +140,35 @@ impl Arrange {
         if self.press.is_some() || self.reverting {
             return Vec::new();
         }
-        self.spool.dismiss_toast(self.now);
-        self.bump();
+        self.nudged = None;
         self.restoring = true;
         vec![Effect::Message(if undo { ArrangeMsg::Undo } else { ArrangeMsg::Redo })]
     }
 
-    pub fn bump(&mut self) {
-        self.spool.pulse = self.now;
-        self.nudged = None;
-        self.hold(TIMING.pulse);
-    }
-
-    pub fn recorded(&mut self) {
-        if !std::mem::take(&mut self.fresh) {
-            self.spool.dismiss_toast(self.now);
-        }
-        self.bump();
-    }
-
     pub(crate) fn revert(&mut self) -> Vec<Effect> {
-        if self.reverting || self.spool.leaving {
+        if self.reverting || self.leaving {
             return Vec::new();
         }
         self.press = None;
         self.guides.clear();
         self.hover = None;
         self.deselect();
-        self.spool.dismiss_toast(self.now);
-        let hold = self.spool.wind();
-        self.hold(hold);
-        self.spool.drop = None;
-        self.spool.sag_toward(self.pointer, false);
-        self.bump();
+        self.nudged = None;
         self.reverting = true;
-        self.later(TIMING.revert_hold.max(TIMING.flight + TIMING.order), Job::Leave);
+        self.later(TIMING.revert_hold, Job::Leave);
         vec![Effect::Message(ArrangeMsg::Cancel)]
     }
 
     pub fn leave(&mut self) {
-        self.spool.leaving = true;
-        self.preview = false;
+        self.leaving = true;
         self.amount.aim(0.0);
         self.deselect();
         self.press = None;
         self.guides.clear();
-        self.spool.dismiss_toast(self.now);
-        let hold = self.spool.wind();
-        self.hold(hold.max(TIMING.deselect));
-        self.spool.drop = None;
-        self.spool.sag_toward(self.pointer, false);
+        self.hold(TIMING.deselect);
         for object in &mut self.objects {
             object.w.zeta(SIZE.zeta);
             object.h.zeta(SIZE.zeta);
         }
-    }
-
-    pub(crate) fn enter_preview(&mut self) -> Vec<Effect> {
-        self.deselect();
-        let hold = self.spool.wind();
-        self.hold(hold.max(TIMING.label));
-        self.spool.dismiss_toast(self.now);
-        self.preview = true;
-        self.amount.aim(0.0);
-        vec![Effect::Message(ArrangeMsg::Preview)]
-    }
-
-    pub(crate) fn preview_to(&mut self, on: bool) {
-        if on != self.preview {
-            let _ = if on { self.enter_preview() } else { self.back() };
-        }
-    }
-
-    pub(crate) fn back(&mut self) -> Vec<Effect> {
-        if !self.preview {
-            return Vec::new();
-        }
-        self.preview = false;
-        self.amount.aim(1.0);
-        self.hold(TIMING.label);
-        vec![Effect::Message(ArrangeMsg::Preview)]
     }
 }

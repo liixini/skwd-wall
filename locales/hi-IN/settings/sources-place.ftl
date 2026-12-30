@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam क्लाइंट
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = skwd-deck-steamworks और चलता हुआ Steam चाहिए
 settings-sources-method-steamcmd-hint = steamcmd और एक बार लॉगिन चाहिए
+settings-sources-we-assets-missing = नहीं मिली, इसलिए सीन बिना इफ़ेक्ट के चलते हैं
 settings-sources-unsplash-hint = unsplash.com/developers से मुफ़्त
 settings-sources-pexels-hint = pexels.com/api से मुफ़्त
 settings-sources-bing-hint = होमपेज की आख़िरी 8 छवियाँ

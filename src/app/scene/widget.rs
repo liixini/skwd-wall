@@ -1,29 +1,38 @@
 use std::sync::Arc;
 
 use iced::widget::shader::{self, Action};
-use iced::{Event, Rectangle, mouse, window};
+use iced::{Event, Point, Rectangle, mouse, touch, window};
 
 use crate::app::Message;
-use crate::contracts::preview::{BufPool, UploadQueue};
+use crate::contracts::preview::UploadQueue;
+use crate::contracts::rendering::{FlipGate, SharedCompiler, SharedFeed, Shutter};
+use crate::frontend::components::touch::{Gesture, Touch};
 use crate::frontend::scene::RenderSnapshot;
 use crate::frontend::scene::layout::Mode;
-use crate::infrastructure::runtime::FrameClock;
+use crate::infrastructure::runtime::{FrameClock, Wake};
 use crate::rendering::scene::BrowserScenePrimitive;
 use crate::rendering::scene::ScenePrimitive;
 
 pub struct SceneProgram {
     pub render: Arc<RenderSnapshot>,
     pub uploads: UploadQueue,
-    pub pool: Arc<BufPool>,
+    pub feed: SharedFeed,
+    pub flips: FlipGate,
+    pub shutter: Shutter,
+    pub stilled: bool,
     pub frame_clock: FrameClock,
     pub pointer_enabled: bool,
+    pub grabs: bool,
     pub fade: f32,
+    pub clears: bool,
+    pub stage: Option<[f32; 2]>,
+    pub compiler: SharedCompiler,
 }
 
 pub struct BrowserSceneProgram {
     pub render: Arc<RenderSnapshot>,
     pub uploads: UploadQueue,
-    pub pool: Arc<BufPool>,
+    pub compiler: SharedCompiler,
 }
 
 pub fn shimmer_eligible(
@@ -40,6 +49,10 @@ pub fn shimmer_eligible(
 pub struct WidgetState {
     last_pointer: Option<(f32, f32)>,
     pointer_enabled: bool,
+    touch: Touch,
+    grabbing: bool,
+    shown: Option<u64>,
+    cleared: bool,
 }
 
 pub(super) fn pointer_motion_changed(last: &mut Option<(f32, f32)>, x: f32, y: f32) -> bool {
@@ -62,6 +75,12 @@ pub(super) fn sync_pointer_gate(
     }
 }
 
+pub(super) const LINE_PIXELS: f32 = 60.0;
+
+pub(super) fn wheel_reaches(cursor: mouse::Cursor, bounds: Rectangle) -> bool {
+    cursor.position_in(bounds).is_some()
+}
+
 pub(super) fn wheel_amount(delta: &mouse::ScrollDelta) -> f32 {
     match delta {
         mouse::ScrollDelta::Lines { y, x } => {
@@ -73,11 +92,62 @@ pub(super) fn wheel_amount(delta: &mouse::ScrollDelta) -> f32 {
         }
         mouse::ScrollDelta::Pixels { y, x } => {
             if *y == 0.0 {
-                *x / 60.0
+                *x / LINE_PIXELS
             } else {
-                *y / 60.0
+                *y / LINE_PIXELS
             }
         }
+    }
+}
+
+pub(super) fn wheel_message(delta: &mouse::ScrollDelta) -> Option<Message> {
+    let normed = crate::frontend::components::norm_wheel(delta);
+    if std::env::var_os("SKWD_WALL_SCROLL_DBG").is_some() {
+        log::info!(
+            "wheel delta={delta:?} scale={} normed={normed:?}",
+            crate::frontend::components::surface_scale()
+        );
+    }
+    if *delta == crate::frontend::components::FINGER_LIFT {
+        crate::frontend::components::lock_axis(delta);
+        return Some(Message::Lift);
+    }
+    let normed = crate::frontend::components::lock_axis(&normed?)?;
+    let amount = wheel_amount(&normed);
+    if amount == 0.0 {
+        return None;
+    }
+    Some(match normed {
+        mouse::ScrollDelta::Lines { .. } => Message::Wheel(amount),
+        mouse::ScrollDelta::Pixels { .. } => Message::Swipe(amount),
+    })
+}
+
+impl SceneProgram {
+    fn touched(
+        &self,
+        state: &mut WidgetState,
+        gesture: Gesture,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        match gesture {
+            Gesture::Pan { from, to, start }
+                if state.grabbing || (start && self.on_card(from, bounds)) =>
+            {
+                state.grabbing = true;
+                let (from, to) = (from - bounds.position(), to - bounds.position());
+                let grab = Message::Grab { from: (from.x, from.y), to: (to.x, to.y) };
+                Some(Action::publish(grab).and_capture())
+            }
+            Gesture::Lift if std::mem::take(&mut state.grabbing) => Some(Action::capture()),
+            _ => shader::Program::update(self, state, &gesture.mouse(), bounds, cursor),
+        }
+    }
+
+    fn on_card(&self, at: Point, bounds: Rectangle) -> bool {
+        let at = at - bounds.position();
+        self.grabs && self.render.hits.iter().any(|hit| hit.contains(at.x, at.y))
     }
 }
 
@@ -97,10 +167,31 @@ impl shader::Program<Message> for SceneProgram {
             &mut state.pointer_enabled,
             self.pointer_enabled,
         );
+        if let Event::Window(window::Event::RedrawRequested(_)) = event {
+            self.frame_clock.acknowledge_redraw();
+        }
+        let cursor = state.touch.cursor(event, cursor);
+        if let Some(gesture) = state.touch.gesture(event, bounds) {
+            return self.touched(state, gesture, bounds, cursor);
+        }
         match event {
-            Event::Window(window::Event::RedrawRequested(_)) => {
-                self.frame_clock.acknowledge_redraw();
-                None
+            Event::Window(window::Event::RedrawRequested(_)) if self.clears => {
+                Some(if std::mem::replace(&mut state.cleared, true) {
+                    Action::publish(Message::Daemon(Wake::Hide))
+                } else {
+                    Action::request_redraw()
+                })
+            }
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                let feed = self.feed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(token) = feed.card_shown().filter(|token| state.shown != Some(*token)) {
+                    state.shown = Some(token);
+                    return Some(Action::publish(Message::Daemon(Wake::Shown(token))));
+                }
+                state.touch.wake(feed.redraw_at(*now)).map(Action::request_redraw_at)
+            }
+            Event::Touch(touch::Event::FingerPressed { .. }) => {
+                state.touch.deadline().map(|at| Action::request_redraw_at(at).and_capture())
             }
             Event::Window(window::Event::Resized(size)) => {
                 Some(Action::publish(Message::Viewport(size.width, size.height)))
@@ -123,18 +214,10 @@ impl shader::Program<Message> for SceneProgram {
                 Some(Action::publish(Message::Click(pos.x, pos.y, button)).and_capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let normed = crate::frontend::components::norm_wheel(delta);
-                if std::env::var_os("SKWD_WALL_SCROLL_DBG").is_some() {
-                    log::info!(
-                        "wheel delta={delta:?} scale={} normed={normed:?}",
-                        crate::frontend::components::surface_scale()
-                    );
-                }
-                let amount = wheel_amount(&normed?);
-                if amount == 0.0 {
+                if !wheel_reaches(cursor, bounds) {
                     return None;
                 }
-                Some(Action::publish(Message::Wheel(amount)).and_capture())
+                wheel_message(delta).map(|message| Action::publish(message).and_capture())
             }
             _ => None,
         }
@@ -149,8 +232,12 @@ impl shader::Program<Message> for SceneProgram {
         ScenePrimitive {
             render: self.render.renderer.clone(),
             uploads: self.uploads.clone(),
-            pool: self.pool.clone(),
+            feed: (!self.stilled).then(|| self.feed.clone()),
+            flips: Some(self.flips.clone()),
+            shutter: self.stilled.then(|| self.shutter.clone()),
             fade: self.fade,
+            stage: self.stage,
+            compiler: self.compiler.clone(),
         }
     }
 }
@@ -168,8 +255,8 @@ impl<Message> shader::Program<Message> for BrowserSceneProgram {
         BrowserScenePrimitive {
             render: self.render.renderer.clone(),
             uploads: self.uploads.clone(),
-            pool: self.pool.clone(),
             origin: [bounds.x, bounds.y],
+            compiler: self.compiler.clone(),
         }
     }
 }

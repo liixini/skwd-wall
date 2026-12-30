@@ -6,15 +6,18 @@ pub enum ActionId {
     RefreshAppThemes,
     SetAppTheme(u8, bool),
     AdoptAppTheme(u8),
+    ConfirmAppTheme(u8, String, String),
+    ReviewAppTheme(u8),
     RefreshAppTheme(u8),
     CustomizeAppTheme(u8, &'static str),
     CopyAppThemeTemplate(u8),
-    ArrangePicker,
-    UsePremade(usize),
-    Nudge(&'static NudgeSpec, i8, i8),
-    CentreNudge(&'static NudgeSpec),
+    OpenStudio(String),
+    MoveBarButton(String, Shift),
     ClearCache,
     ChooseDrawingPack,
+    ChooseLighterPack,
+    UseProcessor,
+    ConfirmProcessor,
     DetachDrawingPack,
     PrepareDrawing,
     PrepareAllDrawings,
@@ -22,8 +25,10 @@ pub enum ActionId {
     PauseDrawing,
     ResumeDrawing,
     ClearDrawingCache,
+    ClearCacheSide(crate::contracts::settings::drawing::CacheSide),
     PreviewDrawing,
     CaptureWeThumbnails,
+    GenerateLivePreviews,
     RecomputeColors,
     OptimizeImages,
     RefreshBackdrop,
@@ -33,8 +38,10 @@ pub enum ActionId {
     AddFolder(crate::contracts::settings::FolderKind),
     ChooseFolder(crate::contracts::settings::FolderKind, Option<usize>),
     RemoveFolder(crate::contracts::settings::FolderKind, usize),
+    ToggleSmbFolder(usize),
     UndoFolderRemove,
     NewProfile,
+    CopyProfile,
     DeleteProfile(u16),
     CopyProfileCommand(u16, bool),
     SelectProfile(usize),
@@ -63,6 +70,7 @@ pub enum ActionId {
     OutdoorPin(String),
     OutdoorResume(String),
     OutdoorCredits(String),
+    ForgetMonitor(String),
     OpenThemeDesigner,
     ChooseRunningProcess,
     GenerateBugReport,
@@ -70,10 +78,23 @@ pub enum ActionId {
     SetNavKeys(crate::domain::input::NavKeys),
     LightKey(&'static str),
     UndoKeyMove,
-    OpenSearch,
     OpenPlace { place: &'static str, setting: Option<&'static str> },
     ResetSetting(Box<crate::contracts::settings::SettingChange>),
     ResetEverything,
+    UndoLast,
+    SaveLayout,
+    SaveLayoutAs,
+    RevertLayout,
+    DeleteLayout,
+    SaveThenLayout(LayoutPending),
+    DropThenLayout(LayoutPending),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPending {
+    Switch(usize),
+    Premade(usize),
+    Delete,
 }
 
 impl ActionId {
@@ -94,62 +115,27 @@ impl ActionId {
             Self::ClearCache
                 | Self::DetachDrawingPack
                 | Self::ClearDrawingCache
+                | Self::ClearCacheSide(_)
                 | Self::OptimizeImages
                 | Self::ResetKeybinds
                 | Self::DeleteSemanticModel(_)
                 | Self::DeleteActiveSemanticModel
                 | Self::DeleteProfile(_)
                 | Self::ResetEverything
+                | Self::DeleteLayout
         )
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct NudgeSpec {
-    pub x: &'static str,
-    pub y: &'static str,
-    pub coarse: f64,
-    pub fine: f64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayoutPending {
-    Switch(usize),
-    Premade(usize),
-    Delete,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LayoutsUi {
-    pub confirm: Option<LayoutPending>,
-    pub armed: bool,
-    pub premade: Option<usize>,
-    pub renaming: bool,
-    pub rejected: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum LayoutMsg {
-    Menu,
-    Pick(usize),
-    Premade(usize),
-    Save,
-    Revert,
-    SaveNew,
-    Rename,
-    RenameInput(String),
-    RenameCommit,
-    Duplicate,
-    Delete,
-    ConfirmSave,
-    ConfirmDiscard,
-    ConfirmCancel,
+pub enum Shift {
+    Earlier,
+    Later,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsFocus {
     Index,
-    Strip,
     Sections,
     Controls,
 }
@@ -195,12 +181,10 @@ pub enum SettingsMsg {
     Colour(String, String),
     ColourCommit(String),
     ToggleSection(usize),
+    PickDisplay(String),
     OpenPop(u64),
     ClosePop,
     EditToken(u64, String),
-    EnterLayoutStudio,
-    LeaveLayoutStudio,
-    Layout(LayoutMsg),
     FocusControl(usize),
     ToggleDetails(String, usize),
     ToggleBar(String, usize),
@@ -211,7 +195,9 @@ pub enum SettingsMsg {
     SearchClose,
     SearchInput(String),
     OpenSearchResult(String, usize, usize),
+    FindInStudio(String),
     SelectTab(String),
+    Drawer,
     Key(SettingsKey),
     Run(ActionId),
     KeybindCapture(String, usize),
@@ -247,8 +233,10 @@ impl SettingsMsg {
             | Self::SearchOpen
             | Self::SearchClose
             | Self::OpenSearchResult(..)
+            | Self::FindInStudio(_)
             | Self::SelectTab(_)
             | Self::ToggleSection(_)
+            | Self::PickDisplay(_)
             | Self::OpenPop(_)
             | Self::ClosePop
             | Self::FocusControl(_)
@@ -258,8 +246,6 @@ impl SettingsMsg {
             | Self::SelectProfile(_)
             | Self::ProfileFilter(_)
             | Self::KeysFind(_)
-            | Self::EnterLayoutStudio
-            | Self::LeaveLayoutStudio
             | Self::ProcessPickerClose
             | Self::ProcessPickerSearch(_)
             | Self::ProcessPickerManualInput(_)

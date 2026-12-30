@@ -117,6 +117,77 @@ fn studio_renders_default_effect() {
 }
 
 #[test]
+fn crop_saves_without_apply() {
+    use crate::frontend::effects::{CropAction, EffectsMode};
+
+    let mut app = test_app();
+    seed(&mut app, &[wall("a.png", "static", 1, 0)]);
+    crate::app::helpers::open_effects_without_preview(&mut app, 0, EffectsMode::Studio);
+    let effects = app.panels.effects.as_mut().unwrap();
+    let source = effects.source_path().to_string();
+    effects.set_source_texture(vec![0; 4], 1, 1);
+    effects.set_crop_size([1920, 1080]);
+    let _ = drain_calls(&app);
+
+    for action in [CropAction::Open, CropAction::Aspect(Some([32, 9])), CropAction::Save] {
+        let _ = update(&mut app, action.into());
+    }
+    let calls = drain_calls(&app);
+    let expected = json!({
+        "input": source,
+        "preview": "",
+        "effects": [{
+            "effect": wall_proto::CROP_EFFECT,
+            "params": {"center": [0.5, 0.5], "aspect": [32, 9], "zoom": 1.0}
+        }]
+    });
+    assert_eq!(calls, [(wall_proto::rpc::EFFECTS_COMMIT.to_string(), expected)]);
+
+    let key = app
+        .daemon
+        .pending
+        .iter()
+        .find_map(|(&key, pending)| matches!(pending, Pending::CropCopy { .. }).then_some(key))
+        .unwrap();
+    respond(&mut app, key, json!({"output": "/walls/a-crop-1.png"}));
+    assert!(!app.panels.effects.as_ref().unwrap().is_busy());
+    assert!(drain_calls(&app).is_empty());
+}
+
+#[test]
+fn enter_opens_focused_crop() {
+    use crate::frontend::effects::{CropAction, EffectsMode};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+
+    let mut app = test_app();
+    seed(&mut app, &[wall("a.png", "static", 1, 0)]);
+    app.daemon.effect_definitions = crate::infrastructure::effects::decode_definitions(&[json!({
+        "id": "flip", "label": "Flip", "category": "Transform", "params": []
+    })]);
+    crate::app::helpers::open_effects_without_preview(&mut app, 0, EffectsMode::Studio);
+    let effects = app.panels.effects.as_mut().unwrap();
+    effects.set_source_texture(vec![0; 4], 1, 1);
+    effects.set_crop_size([1920, 1080]);
+    let _ = drain_calls(&app);
+    let press = |app: &mut App, named| {
+        let _ = update(app, Message::KeyPressed(Key::Named(named), Modifiers::empty(), None));
+        let _ = update(app, Message::KeyReleased(Key::Named(named)));
+    };
+
+    press(&mut app, Named::ArrowRight);
+    assert!(app.panels.effects.as_ref().unwrap().crop_focused());
+    press(&mut app, Named::Enter);
+    assert!(app.panels.effects.as_ref().unwrap().cropping());
+    assert!(drain_calls(&app).is_empty());
+
+    let _ = update(&mut app, CropAction::Back.into());
+    press(&mut app, Named::ArrowLeft);
+    let effects = app.panels.effects.as_ref().unwrap();
+    assert!(!effects.cropping() && !effects.crop_focused());
+    assert_eq!(effects.effect_id(), "flip");
+}
+
+#[test]
 fn sandy_click_applies_non_hovered() {
     let mut app = test_app();
     seed(

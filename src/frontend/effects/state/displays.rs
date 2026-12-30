@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::model::{Effects, MonitorInfo, TileAudio};
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug))]
 pub(in crate::frontend::effects) struct DisplaySelectionState {
     pub(in crate::frontend::effects) monitors: Vec<MonitorInfo>,
     pub(in crate::frontend::effects) selected_outputs: HashSet<String>,

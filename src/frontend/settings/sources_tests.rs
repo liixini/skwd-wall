@@ -125,21 +125,20 @@ fn hidden_rows_parked() {
 fn parked_rows_found() {
     let cfg = FakeSettingsSource::default().with_text(wallhaven::DEFAULT_SORT, "hot");
     let results = crate::i18n::with_language("en-US", || {
-        crate::frontend::settings::search_settings("default time range", source(&cfg))
+        crate::frontend::settings::search_settings("default time range", &source(&cfg))
     });
-    let wallhaven = section(&cfg, WALLHAVEN);
-    let range = wallhaven
-        .rows()
-        .position(|row| row.control.path() == Some(wallhaven::DEFAULT_TOP_RANGE))
-        .expect("range");
-    assert!(results.iter().any(|result| result.tab == place::SOURCES && result.row == range));
+    let hit =
+        results.iter().find(|result| result.tab == "sources-wallhaven-filters").expect("range");
+    let page = source(&cfg).place(&hit.tab);
+    let row = page.sections[hit.section].row(hit.row).and_then(|row| row.control.path());
+    assert_eq!(row, Some(wallhaven::DEFAULT_TOP_RANGE));
 }
 
 #[test]
 fn secrets_stay_masked() {
     let cfg = FakeSettingsSource::default().with_text(wallhaven::API_KEY, "0123456789abcdef");
     let results = crate::i18n::with_language("en-US", || {
-        crate::frontend::settings::search_settings("api key", source(&cfg))
+        crate::frontend::settings::search_settings("api key", &source(&cfg))
     });
     assert!(!results.is_empty());
     assert!(results.iter().all(|result| !result.value.contains("0123")), "{results:?}");
@@ -265,6 +264,27 @@ fn workshop_body_rows() {
         ]
     );
     assert_eq!(folders.blank.as_deref(), Some("Detected from Steam"));
+}
+
+#[test]
+fn assets_note_follows_lookup() {
+    let cfg = FakeSettingsSource::default();
+    for (missing, hint, blank) in
+        [(true, "Not found, so scenes play without effects", Some("not set")), (false, "", None)]
+    {
+        let mut source = source(&cfg);
+        source.runtime.we_assets_missing = missing;
+        let sections =
+            crate::i18n::with_language("en-US", || source.place(place::SOURCES).sections);
+        let workshop =
+            sections.iter().find(|section| section.id.key == WORKSHOP).expect("workshop");
+        let row = workshop
+            .rows()
+            .find(|row| row.control.path() == Some(keys::paths::STEAM_WE_ASSETS))
+            .expect("assets row");
+        assert_eq!(row.hint(), hint, "{missing}");
+        assert_eq!(row.look.blank.as_deref(), blank, "{missing}");
+    }
 }
 
 #[test]

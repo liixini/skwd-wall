@@ -62,23 +62,14 @@ fn tall_branch_roll() {
 #[test]
 #[ignore = "manual offscreen render of the settings motion slot"]
 fn renders_local_roll() {
-    use iced::futures::executor::block_on;
-
     const SCREEN: Size = Size::new(100.0, 60.0);
     const CELL: Size = Size::new(80.0, 40.0);
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..wgpu::InstanceDescriptor::default()
-    });
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adapter");
-    let (device, queue) =
-        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+    let gpu = &*crate::frontend::headless::PLAIN;
     let engine = iced_wgpu::Engine::new(
-        &adapter,
-        device,
-        queue,
+        &gpu.adapter,
+        gpu.device.clone(),
+        gpu.queue.clone(),
         wgpu::TextureFormat::Rgba8UnormSrgb,
         None,
         iced_wgpu::graphics::Shell::headless(),

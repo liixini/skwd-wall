@@ -21,7 +21,7 @@ tags-clear-count = { $count } temizle
 tags-search-mode-tags = Etiketler
 tags-search-mode-describe = Betimle
 tags-search-tags-placeholder = Etiketleri ve meta verileri ara…
-tags-search-range-help = Aralıklar: width:1920..3840 · duration:<30s · size:>=10MiB · | VEYA anlamındadır · - hariç tutar
+tags-search-range-help = Aralıklar: width:1920..3840 · duration:<30s · size:>=10MiB · f:"ad" · | VEYA anlamındadır · - hariç tutar
 tags-search-predicates = Meta veri filtreleri
 tags-search-describe-placeholder = İstediğiniz duvar kâğıdını betimleyin…
 tags-search-model-default = SigLIP2 B/16

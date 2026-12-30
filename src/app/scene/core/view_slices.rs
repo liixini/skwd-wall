@@ -10,7 +10,8 @@ use crate::infrastructure::preview::is_thumb;
 
 use super::atlas_helpers::{enqueue_far, enqueue_near};
 use super::layout_helpers::{
-    CardSpec, STORM_CUTOFF, TOP_BAR, apply_position_parallax, prefetch_reach, vis_range, widen,
+    CardSpec, SLICE_HOVER_BORDER, STORM_CUTOFF, TOP_BAR, apply_position_parallax, blend, linear4,
+    prefetch_reach, vis_range, widen,
 };
 use super::model::{RebuildCtx, RebuildSinks, SceneCore};
 
@@ -157,7 +158,7 @@ impl SceneCore {
         let store_idx = ctx.filtered[idx] as usize;
         let is_current = idx == self.current;
         let is_hover = Some(idx) == self.hover;
-        let roll = self.flip_roll_for(store_idx, item_cx, item_cy);
+        let roll = self.flip_roll_for(item_cx, item_cy);
         let corners = sp.corners.sheared(w, sp.slice_h, sp.skew, sp.edge_tilt);
         if sp.shadows {
             let (sh_x, sh_y, sh_a) = if is_current { (4.0, 10.0, 0.5) } else { (2.0, 5.0, 0.3) };
@@ -210,6 +211,7 @@ impl SceneCore {
                 self.card.flip_back_enabled,
             );
             body.flip = card_flip_shader_payload(phases.shader, idx, self.card.flip_effect);
+            self.card.turned = self.still_turned(phases.shader).then_some(idx);
             let progress = self.card.flip.x;
             self.card.pending_back = Some(self.make_back_panel(
                 ctx,
@@ -230,24 +232,19 @@ impl SceneCore {
             .get(&idx)
             .map_or(if is_current { 1.0 } else { 0.0 }, |spr| spr.x.clamp(0.0, 1.0));
         let prim = ctx.palette.primary;
-        let (base_border, base_dim) = if is_hover {
-            ([prim.r, prim.g, prim.b, 0.4], 0.15)
+        let borders = sp.borders.fitted(w * 0.5, sp.slice_h * 0.5);
+        let (base_border, base_width, base_dim) = if is_hover {
+            (linear4(prim, 0.4), borders.hover(SLICE_HOVER_BORDER), 0.15)
         } else {
-            ([0.0, 0.0, 0.0, 0.6], 0.4)
+            ([0.0, 0.0, 0.0, 0.6], borders.card, 0.4)
         };
         let border_sel = if self.mode == layout::Mode::Depth && !self.xp.depth.selection_frame {
             0.0
         } else {
             sel
         };
-        let cur_border = [prim.r, prim.g, prim.b, 1.0];
-        body.border = [
-            base_border[0] + (cur_border[0] - base_border[0]) * border_sel,
-            base_border[1] + (cur_border[1] - base_border[1]) * border_sel,
-            base_border[2] + (cur_border[2] - base_border[2]) * border_sel,
-            base_border[3] + (cur_border[3] - base_border[3]) * border_sel,
-        ];
-        body.params[1] = 1.0 + 2.0 * border_sel;
+        body.border = blend(base_border, linear4(prim, 1.0), border_sel);
+        body.params[1] = borders.frame(base_width, border_sel);
         if self.mode == layout::Mode::Depth && !self.xp.depth.selection_frame {
             body.border = [0.0; 4];
             body.params[1] = 0.0;
@@ -285,6 +282,9 @@ impl SceneCore {
         }
         let Some(atlas) = ctx.atlas.as_mut() else { return };
         let (lo, hi) = (self.vis_lo, self.vis_hi);
+        if lo.max(hi) >= count {
+            return;
+        }
         let looped = self.connected();
         let span = if lo <= hi { hi - lo + 1 } else { hi + count - lo + 1 };
         let (far_look, near_look) = if crate::contracts::preview::compressed_thumbnails() {

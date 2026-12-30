@@ -125,10 +125,7 @@ fn english_tabs_match_design() {
         );
         return;
     }
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(crate::i18n::Script::Latin).into());
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Latin);
     let studio = studio("theme:nord");
     assert_eq!(
         studio.tabs,

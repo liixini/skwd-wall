@@ -8,15 +8,38 @@ use crate::contracts::daemon::{TaskState, TaskStatus};
 use crate::domain::library::filter::insert_index;
 use crate::frontend::theme::Palette;
 use crate::infrastructure::library::{LibraryPaths, decode_cached};
-use crate::rendering::scene::atlas::AtlasMap;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
-use super::apply_error_message;
+use super::super::{App, Deferred, Pending, SearchMode, needs_list_refresh};
+use super::{APPLY_FAILED, apply_error_message};
+
+const SCAN_FAILURES: &str = "status-scan-failed";
+const THEME_NOT_APPLIED: &str = "status-theme-failed-detail";
+const THEME_FELL_BACK: &str = "status-theme-backend-failed";
+const THEME_NOTE: &str = "status-theme-note";
+const THEME_FAILED: &str = "status-theme-failed";
+const THEME_BACKEND_MISSING: &str = "status-theme-backend-missing";
+const THEME_NOCTALIA_STOPPED: &str = "status-theme-noctalia-stopped";
+const THEME_DMS_STOPPED: &str = "status-theme-dms-stopped";
+const THEME_STUDIO_FELL_BACK: &str = "status-theme-studio-fell-back";
+const THEME_CUSTOM_EMPTY: &str = "status-theme-custom-empty";
+const THEME_NOT_FOUND: &str = "status-theme-not-found";
+const THEME_NOCTALIA_REFUSED: &str = "status-theme-noctalia-refused";
+const THEME_NOCTALIA_SETTINGS: &str = "status-theme-noctalia-settings";
+const THEME_SHELL_NOT_STARTED: &str = "status-theme-shell-not-started";
+const THEME_OUTPUT_INVALID: &str = "status-theme-output-invalid";
+const THEME_PROGRAM_FAILED: &str = "status-theme-program-failed";
+const THEME_FALLBACK_FAILED: &str = "status-theme-fallback-failed";
+const THEME_DMS_DISABLED: &str = "status-theme-dms-disabled";
+const THEME_DMS_TEMPLATES: &str = "status-theme-dms-templates";
+const THEME_DMS_SETTINGS: &str = "status-theme-dms-settings";
+const THEME_PALETTE_INCOMPLETE: &str = "status-theme-palette-incomplete";
+const THEME_IMAGE_UNREADABLE: &str = "status-theme-image-unreadable";
+const THEME_WRITE_FAILED: &str = "status-theme-write-failed";
 
 impl App {
     pub(in crate::app) fn on_event(&mut self, name: &str, data: &Value) {
         match name {
+            ev::REMOVED | ev::FILE_REMOVED | ev::FOLDER_REMOVED => self.on_removal(name, data),
             ev::PLAYBACK => {
                 if let Ok(mut status) =
                     serde_json::from_value::<crate::contracts::daemon::PlaybackStatus>(data.clone())
@@ -62,7 +85,10 @@ impl App {
                 self.scene.touch();
                 self.retick();
             }
-            ev::CACHED => self.on_cached(data),
+            ev::CACHED => {
+                self.finish_removals();
+                self.on_cached(data);
+            }
             ev::THUMBNAIL_UPDATED => {
                 let Ok(event) = ev::ThumbnailUpdated::deserialize(data) else { return };
                 let Some(index) = self.library_session.library.update_thumbnail(
@@ -81,26 +107,6 @@ impl App {
                 self.scene.touch();
                 self.retick();
             }
-            ev::REMOVED => {
-                let Ok(payload) = ev::Removed::deserialize(data) else { return };
-                if self.library_session.library.remove_by_key(&payload.key) {
-                    info!(
-                        "removed {} incrementally ({} items left)",
-                        payload.key,
-                        self.library_session.library.catalog().items.len()
-                    );
-                    self.refilter_after_removal();
-                    self.preview_resources.atlas = Some(AtlasMap::new(
-                        self.library_session.library.catalog().items.len().max(1),
-                    ));
-                    self.scene.touch();
-                }
-            }
-            ev::FILE_REMOVED => {
-                let Ok(payload) = ev::FileRemoved::deserialize(data) else { return };
-                self.library_session.library.remove_file(&payload.name);
-                self.refilter_after_removal();
-            }
             ev::UNSUBSCRIBED => {
                 if ev::Unsubscribed::deserialize(data).unwrap_or_default().warn {
                     self.show_toast(crate::i18n::tr("status-unsubscribe-failed"));
@@ -109,6 +115,7 @@ impl App {
                 }
             }
             ev::FILE_RENAMED => {
+                self.finish_removals();
                 let payload = ev::FileRenamed::deserialize(data).unwrap_or_default();
                 if !payload.old_name.is_empty() && !payload.new_name.is_empty() {
                     let paths = LibraryPaths::new(
@@ -137,10 +144,25 @@ impl App {
                     }
                 }
             }
-            ev::FOLDER_REMOVED => self.on_folder_removed(data),
             ev::APPLIED => self.on_applied(data),
             ev::THEME_DONE => self.on_theme_done(data),
+            ev::APP_THEME_WRITTEN | ev::APP_THEMES_REFRESHED => {
+                let decoded = if name == ev::APP_THEME_WRITTEN {
+                    crate::infrastructure::rpc_results::decode_app_theme_written(data)
+                } else {
+                    crate::infrastructure::rpc_results::decode_app_themes_refreshed(data)
+                };
+                let Ok((target, reply)) = decoded else { return };
+                if self.daemon.app_theme_write.as_ref() == Some(&target) {
+                    self.adopt_app_themes(reply);
+                }
+            }
             ev::APPLY_RESULT => self.on_apply_result(data),
+            ev::TRANSITION_START => {
+                if let Ok(payload) = ev::TransitionStart::deserialize(data) {
+                    crate::app::helpers::handover::started(self, &payload);
+                }
+            }
             ev::HIDE | ev::TOGGLE => {
                 info!("daemon requested hide");
                 crate::app::warm::request_hide(self);
@@ -160,6 +182,10 @@ impl App {
                 let location_key = self.outdoor_location_key();
                 if self.adopt_external_config() {
                     crate::app::update::reread_search(self);
+                }
+                if self.panels.settings.open || self.flipped_pin_key().is_some() {
+                    let key = self.drawing_selection().unwrap_or_default().to_string();
+                    self.request_plan(key);
                 }
                 let context_changed = outdoor_mode != self.outdoor_mode()
                     || (self.outdoor_mode() && location_key != self.outdoor_location_key());
@@ -183,11 +209,14 @@ impl App {
                 self.call_tracked(wall_proto::rpc::WALL_WEATHER, json!({}), Pending::Weather);
             }
             ev::DRAWING_STATUS => {
+                let decoded = crate::infrastructure::rpc_results::decode_drawing_status(data);
+                if let Ok(status) = &decoded {
+                    crate::app::helpers::upgrade::status(self, status);
+                }
                 if self.panels.settings.open {
                     self.request_drawing_status();
-                } else if let Ok(status) =
-                    crate::infrastructure::rpc_results::decode_drawing_status(data)
-                    && self.flipped_drawing_key() == Some(status.key.as_str())
+                } else if let Ok(status) = decoded
+                    && self.flipped_pin_key() == Some(status.key.as_str())
                 {
                     if matches!(
                         status.phase,
@@ -303,21 +332,15 @@ impl App {
             if !self.scope_picker_apply(&mut params) {
                 return;
             }
-            self.daemon.client.call("wall.apply", params);
-            if self.config.close_on_selection() {
-                self.clear_browser_previews();
-                crate::app::warm::request_hide(self);
-            }
+            self.apply_from_browser(params);
         }
     }
 
     fn on_task_status(&mut self, data: &Value) {
         match crate::infrastructure::rpc_results::decode_task_status(data) {
             Ok(task) => {
-                if task.id == crate::contracts::settings::drawing::TASK && !task.state.is_active() {
-                    self.panels.settings.library_job = false;
-                }
                 self.daemon.tasks.update(task);
+                crate::app::helpers::upgrade::task(self);
                 self.chrome.bar.cache.clear();
                 self.retick();
             }
@@ -334,15 +357,18 @@ impl App {
         if !self.library_session.library.insert(wallpaper) {
             return;
         }
+        self.forget_facets();
         let new_idx = (self.library_session.library.catalog().items.len() - 1) as u32;
         let visible = self.filtered_indices().contains(&new_idx);
         if visible {
-            let pos = insert_index(
-                self.library_session.library.catalog(),
-                &self.library_session.filters,
-                &self.library_session.filtered,
-                new_idx,
-            );
+            let head = usize::from(self.library_session.lifted.is_some());
+            let pos = head
+                + insert_index(
+                    self.library_session.library.catalog(),
+                    &self.library_session.filters,
+                    &self.library_session.filtered[head..],
+                    new_idx,
+                );
             self.library_session.filtered.insert(pos, new_idx);
             self.library_session.visible_count = self.library_session.filtered.len();
             self.scene.shift_after_insert(pos);
@@ -350,12 +376,59 @@ impl App {
         }
     }
 
-    fn on_folder_removed(&mut self, data: &Value) {
-        let payload = ev::FolderRemoved::deserialize(data).unwrap_or_default();
-        if !payload.names.is_empty() {
-            self.library_session.library.remove_folder(&payload.names);
-            self.refilter_after_removal();
+    fn on_removal(&mut self, name: &str, data: &Value) {
+        let replays = self.scene.mode.nests();
+        if !replays && !self.scene.exiting() {
+            self.drop_removed(name, data);
+            return;
         }
+        self.library_session.deferred.push(Deferred::Event(name.to_owned(), data.clone()));
+        if !self.scene.exiting() {
+            let leaving = self.removed_keys(name, data);
+            self.library_session.leaving.extend(leaving);
+            self.refilter_after_removal();
+            self.flush_deferred();
+        }
+    }
+
+    fn removed_keys(&self, name: &str, data: &Value) -> Vec<String> {
+        let items = &self.library_session.library.catalog().items;
+        if name == ev::REMOVED {
+            return ev::Removed::deserialize(data).map(|gone| gone.key).into_iter().collect();
+        }
+        if name == ev::FILE_REMOVED {
+            let gone = ev::FileRemoved::deserialize(data).unwrap_or_default();
+            let item = items.iter().rfind(|item| item.name == gone.name);
+            return item.map(|item| item.key.clone()).into_iter().collect();
+        }
+        let gone = ev::FolderRemoved::deserialize(data).unwrap_or_default();
+        let inside = items.iter().filter(|item| gone.names.contains(&item.name));
+        inside.map(|item| item.key.clone()).collect()
+    }
+
+    pub(super) fn drop_removed(&mut self, name: &str, data: &Value) {
+        match name {
+            ev::REMOVED => {
+                let Ok(payload) = ev::Removed::deserialize(data) else { return };
+                if !self.remapped(|app| app.library_session.library.remove_by_key(&payload.key)) {
+                    return;
+                }
+                let left = self.library_session.library.catalog().items.len();
+                info!("removed {} incrementally ({left} items left)", payload.key);
+            }
+            ev::FILE_REMOVED => {
+                let Ok(payload) = ev::FileRemoved::deserialize(data) else { return };
+                self.remapped(|app| app.library_session.library.remove_file(&payload.name));
+            }
+            _ => {
+                let payload = ev::FolderRemoved::deserialize(data).unwrap_or_default();
+                if payload.names.is_empty() {
+                    return;
+                }
+                self.remapped(|app| app.library_session.library.remove_folder(&payload.names));
+            }
+        }
+        self.refilter_after_removal();
     }
 
     fn on_applied(&mut self, data: &Value) {
@@ -381,13 +454,28 @@ impl App {
         if recorded.is_some() && self.library_session.filters.sort == "recent" {
             self.refilter();
         }
+        let played = payload.transition.as_ref();
+        let warned =
+            played.is_some_and(|played| crate::app::helpers::upgrade::fell_back(self, played));
+        if let Some(notice) = played
+            .filter(|_| !warned && !self.runtime_state.notice_handed)
+            .and_then(crate::frontend::settings::unprepared_notice)
+        {
+            self.show_toast(notice);
+        }
         self.call_tracked("wall.outputs", json!({}), Pending::Outputs);
-        self.theme.base_palette = Palette::from_spec(&crate::infrastructure::theme::load_palette(
-            &self.config.cache_dir(),
-        ));
+        self.reload_palette();
         self.theme.preview_target = None;
         self.theme.hover_since = None;
         self.scene.touch();
+        crate::app::helpers::lighthouse::event(self, &payload);
+    }
+
+    fn reload_palette(&mut self) {
+        let colors = crate::infrastructure::theme::read_palette(&self.config.cache_dir());
+        let spec = colors.as_ref().map(crate::infrastructure::theme::decode_palette);
+        self.theme.base_palette = Palette::from_spec(&spec.unwrap_or_default());
+        self.theme.colors = colors;
     }
 
     fn on_theme_done(&mut self, data: &Value) {
@@ -395,26 +483,21 @@ impl App {
             self.call_tracked("theme.apps", serde_json::json!({}), Pending::AppThemes);
         }
         let payload = ev::ThemeDone::deserialize(data).unwrap_or_default();
+        let detail = payload.reason.as_deref().map(wall_proto::redact_sensitive);
+        let detail = detail.as_deref();
+        if let Some(notice) = theme_notice(&payload, detail) {
+            warn!(
+                "theme: {:?} asked {}, used {}: {:?} {detail:?}",
+                payload.source, payload.requested, payload.backend, payload.reason_kind
+            );
+            self.show_toast(notice);
+        }
         if !payload.ok {
-            warn!("theme update failed for {:?}", payload.source);
-            self.show_toast(crate::i18n::tr("status-theme-failed"));
             self.scene.touch();
             self.retick();
             return;
         }
-        let requested = payload.requested.as_str();
-        let effective = payload.backend.as_str();
-        if !requested.is_empty() && !effective.is_empty() && requested != effective {
-            warn!("theme backend {requested} unavailable, themed with {effective}");
-            self.show_toast(crate::i18n::tr_args!(
-                "status-theme-backend-missing",
-                requested => requested,
-                effective => effective,
-            ));
-        }
-        self.theme.base_palette = Palette::from_spec(&crate::infrastructure::theme::load_palette(
-            &self.config.cache_dir(),
-        ));
+        self.reload_palette();
         info!(
             "theme_done: base primary=({:.2},{:.2},{:.2}) preview_target={:?}",
             self.theme.base_palette.primary.r,
@@ -447,24 +530,43 @@ impl App {
             return;
         };
         if !payload.ok {
-            let kind = payload.error_kind.as_deref().unwrap_or("apply_failed");
-            let detail = payload.detail.as_deref().unwrap_or("");
-            self.scene.reveal_hero();
-            self.show_toast(apply_error_message(kind, detail));
-            self.scene.touch();
+            let id = payload.request_id;
+            let own = self
+                .daemon
+                .pending
+                .get(&id)
+                .and_then(Pending::apply_token)
+                .is_some_and(|token| payload.apply_token.as_deref() == Some(token));
+            if own && let Some(Pending::LighthouseApply { .. }) = self.daemon.pending.remove(&id) {
+                crate::app::helpers::lighthouse::unwind(self);
+            }
+            let kind = payload.error_kind.as_deref().unwrap_or(APPLY_FAILED);
+            self.apply_failed(kind, payload.detail.as_deref().unwrap_or(""));
         }
+    }
+
+    pub(in crate::app) fn apply_failed(&mut self, kind: &str, detail: &str) {
+        self.scene.reveal_hero();
+        self.show_toast(apply_error_message(kind, detail));
+        self.scene.touch();
     }
 
     fn on_scan_done(&mut self, data: &Value) {
         let payload = ev::ScanDone::deserialize(data).unwrap_or_default();
         if payload.disk_full {
             self.show_toast(crate::i18n::tr("status-disk-full"));
+        } else if payload.failed > 0 {
+            let count = payload.failed.to_string();
+            self.show_toast(crate::i18n::tr_args!(SCAN_FAILURES, count => count));
         }
         let count = payload.count as usize;
         let total = payload.total.filter(|val| *val >= 0).map(|val| val as usize);
         let have = self.library_session.library.catalog().items.len();
         if !needs_list_refresh(have, count, total) {
             info!("scan_done: {count} items, library already in sync");
+            if self.coverage_wanted() {
+                self.request_coverage();
+            }
             return;
         }
         info!("scan_done: scanner has {count} items, catalog has {have}; refreshing list");
@@ -473,6 +575,73 @@ impl App {
 
     pub(in crate::app) fn request_library_list(&mut self) {
         self.call_tracked(wall_proto::rpc::WALL_LIST, json!({"favourites": false}), Pending::List);
+    }
+}
+
+fn theme_notice(done: &ev::ThemeDone, detail: Option<&str>) -> Option<String> {
+    let Some(key) = done.reason_kind.and_then(reason_key) else {
+        return if done.ok {
+            theme_caveat(&done.requested, &done.backend, detail)
+        } else {
+            Some(theme_failure(detail))
+        };
+    };
+    Some(crate::i18n::tr_args!(
+        key,
+        requested => done.requested.as_str(),
+        effective => done.backend.as_str(),
+        detail => detail.unwrap_or_default(),
+    ))
+}
+
+const fn reason_key(kind: ev::ThemeReason) -> Option<&'static str> {
+    use ev::ThemeReason as Reason;
+    Some(match kind {
+        Reason::NoctaliaNotRunning => THEME_NOCTALIA_STOPPED,
+        Reason::DmsNotRunning => THEME_DMS_STOPPED,
+        Reason::BackendUnavailable => THEME_BACKEND_MISSING,
+        Reason::GeneratorFailed => THEME_FELL_BACK,
+        Reason::StudioMethodFellBack => THEME_STUDIO_FELL_BACK,
+        Reason::CustomThemeEmpty => THEME_CUSTOM_EMPTY,
+        Reason::ThemeNotFound => THEME_NOT_FOUND,
+        Reason::NoctaliaRefused => THEME_NOCTALIA_REFUSED,
+        Reason::NoctaliaSettingsUnwritable => THEME_NOCTALIA_SETTINGS,
+        Reason::ShellDidNotStart => THEME_SHELL_NOT_STARTED,
+        Reason::GeneratorOutputInvalid => THEME_OUTPUT_INVALID,
+        Reason::ProgramFailed => THEME_PROGRAM_FAILED,
+        Reason::FallbackFailed => THEME_FALLBACK_FAILED,
+        Reason::DmsGenerationDisabled => THEME_DMS_DISABLED,
+        Reason::DmsTemplatesMissing => THEME_DMS_TEMPLATES,
+        Reason::DmsSettingsInvalid => THEME_DMS_SETTINGS,
+        Reason::PaletteIncomplete => THEME_PALETTE_INCOMPLETE,
+        Reason::ImageUnreadable => THEME_IMAGE_UNREADABLE,
+        Reason::WriteFailed => THEME_WRITE_FAILED,
+        Reason::Other => return None,
+    })
+}
+
+fn theme_failure(detail: Option<&str>) -> String {
+    detail.map_or_else(
+        || crate::i18n::tr(THEME_FAILED).to_owned(),
+        |detail| crate::i18n::tr_args!(THEME_NOT_APPLIED, detail => detail),
+    )
+}
+
+fn theme_caveat(requested: &str, effective: &str, detail: Option<&str>) -> Option<String> {
+    let fell_back = !requested.is_empty() && !effective.is_empty() && requested != effective;
+    match (fell_back, detail) {
+        (true, Some(detail)) => Some(crate::i18n::tr_args!(
+            THEME_FELL_BACK,
+            requested => requested,
+            effective => effective,
+            detail => detail,
+        )),
+        (true, None) => Some(crate::i18n::tr_args!(
+            THEME_BACKEND_MISSING,
+            requested => requested,
+            effective => effective,
+        )),
+        (false, detail) => detail.map(|detail| crate::i18n::tr_args!(THEME_NOTE, detail => detail)),
     }
 }
 

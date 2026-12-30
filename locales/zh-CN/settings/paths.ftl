@@ -23,3 +23,6 @@ settings-paths-removed-excluded = 已移除排除文件夹 { $path }
 settings-paths-watch-polling = 轮询
 settings-paths-watch-error = 无法读取
 settings-paths-watch-error-note = 请检查它是否已挂载且可读。轮询会继续重试。
+
+settings-paths-smb-share = SMB 共享
+settings-paths-smb-share-desc = 将已挂载的 SMB 共享标记为递归扫描。排除的文件夹仍不会加入图库。

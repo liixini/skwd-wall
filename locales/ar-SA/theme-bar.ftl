@@ -1,11 +1,11 @@
-theme-bar-skwd-colour = Skwd-colour
+theme-bar-skwd-colour = Skwd-colour (قديم)
 theme-bar-static = ثابتة
 theme-bar-off = إيقاف
 theme-bar-custom = مخصصة
 theme-bar-skwd-iris = Skwd-Iris
 theme-bar-skwd-pywal = Skwd-Pywal
 theme-bar-skwd-wallust = Skwd-Wallust
-theme-bar-skwd-studio = استوديو الألوان
+theme-bar-skwd-studio = Skwd-colour
 theme-bar-matugen = Matugen
 theme-bar-wallust = Wallust
 theme-bar-pywal = Pywal

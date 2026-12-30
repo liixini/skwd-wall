@@ -1,5 +1,7 @@
 pub(crate) const TOAST_MS: u128 = 5000;
 
+pub(crate) const APPLY_FAILED: &str = "apply_failed";
+
 pub(crate) fn apply_error_message(kind: &str, detail: &str) -> String {
     let heading = match kind {
         "file_missing" => crate::i18n::tr("status-apply-file-missing"),
@@ -7,6 +9,7 @@ pub(crate) fn apply_error_message(kind: &str, detail: &str) -> String {
             crate::i18n::tr("status-apply-renderer-failed")
         }
         "decode_failed" => crate::i18n::tr("status-apply-decode-failed"),
+        paper_control::HARDWARE_DECODE_REJECTED => crate::i18n::tr("status-apply-hardware-decode"),
         "no_outputs" => crate::i18n::tr("status-apply-no-outputs"),
         "bad_request" => crate::i18n::tr("status-apply-invalid-request"),
         _ => crate::i18n::tr("status-apply-failed"),

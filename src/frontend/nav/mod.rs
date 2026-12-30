@@ -1,5 +1,4 @@
-#[allow(clippy::module_inception)]
-mod nav;
+mod step;
 mod tests;
 
-pub use nav::*;
+pub use step::*;

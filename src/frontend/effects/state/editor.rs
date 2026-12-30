@@ -2,6 +2,7 @@ use crate::domain::effects::{EffectDefinition, EffectStep, EffectValue, EffectVa
 
 use super::model::{Effects, NAV_EFFECT};
 
+#[cfg_attr(test, derive(Debug))]
 pub(in crate::frontend::effects) struct EffectEditorState {
     pub(in crate::frontend::effects) definitions: Vec<EffectDefinition>,
     pub(in crate::frontend::effects) selected_id: String,
@@ -9,6 +10,7 @@ pub(in crate::frontend::effects) struct EffectEditorState {
     pub(in crate::frontend::effects) saved: Vec<EffectStep>,
     pub(in crate::frontend::effects) audition_selected: bool,
     pub(in crate::frontend::effects) nav_focus: usize,
+    pub(in crate::frontend::effects) crop_focused: bool,
 }
 
 impl EffectEditorState {
@@ -22,6 +24,7 @@ impl EffectEditorState {
             saved: Vec::new(),
             audition_selected: true,
             nav_focus: NAV_EFFECT,
+            crop_focused: false,
         }
     }
 
@@ -169,6 +172,7 @@ impl Effects {
             }
         }
         self.editor.selected_id = id;
+        self.editor.crop_focused = false;
         self.editor.audition_selected = true;
         self.reset_params();
         let stops = self.nav_stops();

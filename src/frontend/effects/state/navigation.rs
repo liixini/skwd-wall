@@ -1,6 +1,8 @@
+use crate::contracts::media::TRANSFORM_CATEGORY;
 use crate::domain::effects::{EffectParam, EffectParamKind, EffectValue};
 use crate::frontend::nav::Ends;
 
+use super::super::CropAction;
 use super::model::{Effects, EffectsMsg, NAV_CATEGORY, NAV_CONFIG_BASE, NAV_EFFECT};
 
 impl Effects {
@@ -63,10 +65,18 @@ impl Effects {
                 Some(EffectsMsg::Select(self.first_effect_of(&categories[next])))
             }
             NAV_EFFECT => {
-                let ids = self.effects_in(&self.editor.category_of(&self.editor.selected_id));
-                let index = ids.iter().position(|id| *id == self.editor.selected_id)?;
-                let next = crate::frontend::nav::step(index, delta, ids.len(), Ends::Stop)?;
-                Some(EffectsMsg::Select(ids[next].clone()))
+                let category = self.editor.category_of(&self.editor.selected_id);
+                let ids = self.effects_in(&category);
+                let selected = ids.iter().position(|id| *id == self.editor.selected_id)?;
+                let index = if self.crop_focused() { ids.len() } else { selected };
+                let stops = ids.len()
+                    + usize::from(category == TRANSFORM_CATEGORY && self.crop_size.is_some());
+                let next = crate::frontend::nav::step(index, delta, stops, Ends::Stop)?;
+                Some(match ids.get(next) {
+                    None => EffectsMsg::Crop(CropAction::Focus(true)),
+                    Some(_) if next == selected => EffectsMsg::Crop(CropAction::Focus(false)),
+                    Some(id) => EffectsMsg::Select(id.clone()),
+                })
             }
             row => {
                 let (id, kind) = self.nav_params().get(row - NAV_CONFIG_BASE)?.clone();

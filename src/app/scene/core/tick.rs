@@ -6,6 +6,7 @@ use crate::frontend::animation::MotionTier;
 use crate::frontend::scene::cell_key;
 use crate::frontend::scene::layout::Mode;
 
+use super::flip::MAX_STEP;
 use super::layout_helpers::{SCROLL_DECAY, ramp_toward};
 use super::model::{RebuildCtx, SceneCore};
 
@@ -42,10 +43,16 @@ impl SceneCore {
         }
     }
 
+    pub fn sync_clock(&mut self, since: Option<Instant>) {
+        self.motion.last_tick = since;
+    }
+
     pub fn tick(&mut self, now: Instant, mut ctx: RebuildCtx<'_>) {
-        let dt =
-            self.motion.last_tick.map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32());
+        let step = crate::app::scene::tick_step(self.motion.last_tick, now);
         self.motion.last_tick = Some(now);
+        self.motion.chrome_entrance.tick(step);
+        let still = self.stilled();
+        let dt = if self.motion.cards_held || still { 0.0 } else { step };
         let rebuild_needed = self.is_animating();
         if rebuild_needed
             && log::log_enabled!(log::Level::Debug)
@@ -61,10 +68,13 @@ impl SceneCore {
         if self.scroll_vel < 0.05 {
             self.scroll_vel = 0.0;
         }
-        self.card.flip.tick(dt);
+        let waiting = self.flip_waits();
+        if !waiting {
+            self.card.flip.tick(if still { step } else { dt });
+        }
         self.card.tag_open.tick(dt);
         self.card.chip_pop.tick(dt);
-        if self.card.det_p != self.card.det_target {
+        if !waiting && self.card.det_p != self.card.det_target {
             let seconds = self.motion_ms(MotionTier::Standard) / 1_000.0;
             self.card.det_p =
                 ramp_toward(self.card.det_p, self.card.det_target, dt.min(1.0 / 30.0) / seconds);
@@ -80,6 +90,10 @@ impl SceneCore {
         self.tick_springs(dt);
         self.tick_sandy(&ctx, now, dt);
         self.tick_hand(&ctx, dt);
+        self.tick_sharp(dt.min(MAX_STEP));
+        self.tick_nest(dt.min(MAX_STEP));
+        self.tick_lighthouse(now, dt, ctx.filtered.len());
+        self.tick_exit(now, step.min(MAX_STEP));
         self.tick_transition(dt);
         if self.hidden() {
             if self.render.vis != 0.0 {
@@ -88,7 +102,8 @@ impl SceneCore {
             self.teardown_previews();
         } else {
             let preview_dirty = self.manage_preview(&mut ctx);
-            if rebuild_needed || preview_dirty {
+            let expired = self.planes_deadline().is_some_and(|until| until <= now);
+            if rebuild_needed || preview_dirty || expired {
                 self.rebuild(ctx);
             }
         }
@@ -99,14 +114,27 @@ impl SceneCore {
             crate::shell::on_first_gpu_frame();
         }
         self.start_pending_entrance();
-        if !self.motion.ready_logged && self.render.instances.iter().any(|inst| inst.misc[0] > 0) {
+        if !self.motion.ready_logged
+            && !self.motion.cards_held
+            && self.render.instances.iter().any(|inst| inst.misc[0] > 0)
+        {
             self.motion.ready_logged = true;
             crate::infrastructure::observability::log_startup_checkpoint("first_thumbs_visible");
         }
     }
 
+    fn flip_waits(&self) -> bool {
+        let shaded =
+            !matches!(self.mode, Mode::Hand | Mode::Lighthouse | Mode::Crescents | Mode::Bias);
+        shaded
+            && self.card.flip_shader_enabled
+            && self.card.flip.x == 0.0
+            && self.card.det_p == 0.0
+            && self.flips.held()
+    }
+
     fn flip_closed(&self) -> bool {
-        if matches!(self.mode, Mode::Slices | Mode::Depth | Mode::Sandy | Mode::Hand) {
+        if self.flip_clocked() {
             return self.card.flip.settled() && self.card.flip.target == 0.0;
         }
         self.card.det_target == 0.0 && self.card.det_p <= 0.001
@@ -114,6 +142,7 @@ impl SceneCore {
 
     fn tick_springs(&mut self, dt: f32) {
         self.motion.entrance.tick(dt);
+        self.motion.peek.tick(dt);
         let step = dt.min(0.05) * 1000.0 / self.card.filter_ms.max(50.0);
         if self.card.filter_wave < 10.0 {
             self.card.filter_wave += step;
@@ -137,6 +166,7 @@ impl SceneCore {
         self.motion.visibility.tick(dt);
         self.motion.center_inset.tick(dt);
         self.morph_params(dt);
+        self.camera.limit(self.camera_cap());
         self.camera.tick_with_precision(dt, self.camera_precision());
         self.collection_open.tick(dt);
         if self.collection_open.target == 0.0 && self.collection_open.settled() {

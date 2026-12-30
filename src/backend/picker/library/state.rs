@@ -75,17 +75,17 @@ impl LibraryState {
     }
 
     pub fn rename_file(&mut self, old: &str, new: &str, new_path: &str, metadata: RenameMetadata) {
-        for wallpaper in &mut self.catalog.items {
-            if wallpaper.name == old {
-                wallpaper.key = format!("static:{new}");
-                wallpaper.name = new.to_string();
-                wallpaper.path = new_path.to_string();
-                wallpaper.mtime = metadata.mtime;
-                wallpaper.filesize = metadata.filesize;
-                wallpaper.width = metadata.width;
-                wallpaper.height = metadata.height;
-                break;
-            }
+        if let Some(wallpaper) = self.catalog.items.iter_mut().find(|item| item.name == old) {
+            let key = format!("static:{new}");
+            let old_key = std::mem::replace(&mut wallpaper.key, key.clone());
+            wallpaper.name = new.to_string();
+            wallpaper.path = new_path.to_string();
+            wallpaper.mtime = metadata.mtime;
+            wallpaper.filesize = metadata.filesize;
+            wallpaper.width = metadata.width;
+            wallpaper.height = metadata.height;
+            self.catalog.rekey(&old_key, &key);
+            self.mark_tags_changed();
         }
         self.dedup_keys.remove(old);
         self.dedup_keys.insert(new.to_string());
@@ -139,7 +139,7 @@ impl LibraryState {
         Some(TagUpdate { key: key.to_string(), tags })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn add_tag(&mut self, key: &str, tag: String) -> Option<TagUpdate> {
         let mut tags = self.catalog.tags.get(key).cloned().unwrap_or_default();
         if tags.iter().any(|existing| existing == &tag) {

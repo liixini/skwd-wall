@@ -24,3 +24,6 @@ settings-paths-removed-excluded = Carpeta excluida quitada: { $path }
 settings-paths-watch-polling = Sondeo
 settings-paths-watch-error = No se puede leer
 settings-paths-watch-error-note = Comprueba que esté montada y sea legible. El sondeo sigue reintentando.
+
+settings-paths-smb-share = Recurso SMB
+settings-paths-smb-share-desc = Marca un recurso SMB ya montado para analizarlo de forma recursiva. Las carpetas excluidas siguen fuera de la biblioteca.

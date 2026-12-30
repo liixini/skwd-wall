@@ -25,3 +25,12 @@ fn color_cycle_ring() {
     }
     assert_eq!(super::cycle_color_left(-1), 99);
 }
+
+#[test]
+fn swatch_titles_resolve() {
+    let titles: Vec<_> = (0..=12usize).map(super::swatch_title).collect();
+    let unique: std::collections::HashSet<_> = titles.iter().collect();
+    assert_eq!(unique.len(), titles.len());
+    assert!(titles.iter().all(|title| !title.contains('-')), "{titles:?}");
+    assert_eq!(super::swatch_title(3), "Lime");
+}

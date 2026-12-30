@@ -5,6 +5,8 @@ use crate::app::Message;
 use crate::domain::theme::Candidate;
 use crate::frontend::theme::{Palette, ROLES};
 use crate::frontend::theme_designer::{ThemeDesigner, ThemeMsg};
+use crate::frontend::ui::probe::{Gesture, Press, pressable, pressing};
+use crate::frontend::ui::reason;
 use crate::frontend::ui::{
     FOLIO_INDEX_WIDTH, UI_FONT, folio_horizontal_rule, folio_rule, label, legible_type_scale, row,
     with_alpha,
@@ -21,9 +23,13 @@ fn swatch<'a>(hex: &str, width: f32, height: f32, msg: Option<Message>) -> Eleme
         .height(Length::Fixed(height))
         .style(move |_| crate::frontend::ui::box_style(color, with_alpha(Color::BLACK, 0.38)));
     match msg {
-        Some(message) => {
-            mouse_area(cell).on_press(message).interaction(iced::mouse::Interaction::Pointer).into()
-        }
+        Some(message) => pressable(
+            mouse_area(cell)
+                .on_press(message.clone())
+                .interaction(iced::mouse::Interaction::Pointer),
+            &message,
+            Gesture::Press,
+        ),
         None => cell.into(),
     }
 }
@@ -32,7 +38,7 @@ fn folio_button<'a>(
     label: impl text::IntoFragment<'a>,
     active: bool,
     destructive: bool,
-    message: Option<Message>,
+    message: impl Into<Press<Message>>,
     scale: f32,
     pal: &'a Palette,
 ) -> Element<'a, Message> {
@@ -41,10 +47,7 @@ fn folio_button<'a>(
         .style(move |_theme, status| {
             crate::frontend::ui::folio_button_style(active, destructive, pal, status)
         });
-    match message {
-        Some(message) => control.on_press(message).into(),
-        None => control.into(),
-    }
+    pressing(control, message)
 }
 
 fn field<'a>(
@@ -56,7 +59,8 @@ fn field<'a>(
     scale: f32,
     pal: &'a Palette,
 ) -> Element<'a, Message> {
-    text_input(placeholder, value)
+    let typed = on_input(String::new());
+    let input = text_input(placeholder, value)
         .font(UI_FONT)
         .on_input(on_input)
         .on_submit(on_submit)
@@ -65,8 +69,8 @@ fn field<'a>(
         .width(width)
         .style(move |_theme, _status| {
             crate::frontend::ui::workbench_input_style(pal.surface_text, pal.primary)
-        })
-        .into()
+        });
+    pressable(input, &typed, Gesture::Type)
 }
 
 impl ThemeDesigner {
@@ -101,6 +105,7 @@ impl ThemeDesigner {
                 let index = role.index;
                 let active = index == self.selected;
                 let hex = &self.candidate.colors[index];
+                let select = Message::Theme(ThemeMsg::RoleSelect(index as u8));
                 let entry = button(
                     row![
                         label(
@@ -119,11 +124,10 @@ impl ThemeDesigner {
                 )
                 .width(Length::Fill)
                 .padding([8.0 * scale, 7.0 * scale])
-                .on_press(Message::Theme(ThemeMsg::RoleSelect(index as u8)))
                 .style(move |_theme, status| {
                     crate::frontend::ui::folio_line_button_style(active, false, pal, 1.0, status)
                 });
-                roles = roles.push(entry);
+                roles = roles.push(pressing(entry, Some(select)));
             }
         }
 
@@ -172,11 +176,11 @@ impl ThemeDesigner {
     }
 
     fn wheel_editor<'a>(&'a self, scale: f32, pal: &'a Palette) -> Element<'a, Message> {
-        let wheel = iced::widget::canvas(crate::frontend::theme_designer::wheel::ColorWheel {
-            hsv: self.hsv,
-        })
-        .width(Length::Fixed(COLOUR_FIELD_SIZE * scale))
-        .height(Length::Fixed(COLOUR_FIELD_SIZE * scale));
+        let wheel = crate::frontend::theme_designer::wheel::marked(
+            self.hsv,
+            COLOUR_FIELD_SIZE * scale,
+            std::convert::identity,
+        );
 
         let mut recents = row![].spacing(6.0 * scale).align_y(Alignment::Center);
         if self.recent.is_empty() {
@@ -259,7 +263,11 @@ impl ThemeDesigner {
                         tr("theme-designer-reset-colour"),
                         false,
                         false,
-                        self.colour_changed().then_some(Message::Theme(ThemeMsg::ResetColour)),
+                        Press::when(
+                            self.colour_changed(),
+                            Message::Theme(ThemeMsg::ResetColour),
+                            reason::UNCHANGED,
+                        ),
                         scale,
                         pal,
                     ),
@@ -601,7 +609,7 @@ impl ThemeDesigner {
             folio_rule(pal),
             label(tr("theme-designer-start-title"), 14.0, scale, pal.surface_text),
             label(tr("theme-designer-start-desc"), 10.5, scale, with_alpha(pal.surface_text, 0.56)),
-            picker,
+            pressable(picker, &Message::Theme(ThemeMsg::Preset(String::new())), Gesture::Choose),
             folio_button(
                 tr("theme-designer-derive"),
                 false,
@@ -738,7 +746,7 @@ impl ThemeDesigner {
                 tr("theme-designer-save"),
                 false,
                 false,
-                has_name.then(|| Message::Theme(ThemeMsg::SaveTheme)),
+                Press::when(has_name, Message::Theme(ThemeMsg::SaveTheme), reason::EMPTY),
                 scale,
                 pal
             ),
@@ -746,7 +754,7 @@ impl ThemeDesigner {
                 tr("theme-designer-save-apply"),
                 has_name,
                 false,
-                has_name.then(|| Message::Theme(ThemeMsg::SaveApply)),
+                Press::when(has_name, Message::Theme(ThemeMsg::SaveApply), reason::EMPTY),
                 scale,
                 pal
             ),
@@ -818,22 +826,26 @@ impl ThemeDesigner {
 
             library = library.push(
                 row![
-                    button(
-                        row![
-                            label(if active { "◆" } else { "◇" }, 8.0, scale, pal.primary),
-                            text(name.clone()).font(UI_FONT).size(10.5 * legible_type_scale(scale)),
-                            container(text("")).width(Length::Fill),
-                            colors,
-                        ]
-                        .spacing(8.0 * scale)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([6.0 * scale, 8.0 * scale])
-                    .on_press(Message::Theme(ThemeMsg::LoadSaved(name.clone())))
-                    .style(move |_theme, status| {
-                        crate::frontend::ui::folio_button_style(active, false, pal, status)
-                    }),
+                    pressing(
+                        button(
+                            row![
+                                label(if active { "◆" } else { "◇" }, 8.0, scale, pal.primary),
+                                text(name.clone())
+                                    .font(UI_FONT)
+                                    .size(10.5 * legible_type_scale(scale)),
+                                container(text("")).width(Length::Fill),
+                                colors,
+                            ]
+                            .spacing(8.0 * scale)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([6.0 * scale, 8.0 * scale])
+                        .style(move |_theme, status| {
+                            crate::frontend::ui::folio_button_style(active, false, pal, status)
+                        }),
+                        Some(Message::Theme(ThemeMsg::LoadSaved(name.clone())))
+                    ),
                     folio_button(
                         if confirming_delete { tr("theme-designer-confirm") } else { "×" },
                         confirming_delete,

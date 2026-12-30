@@ -15,7 +15,7 @@ mod view;
 pub use edit::Effect;
 pub use gesture::StrandMsg;
 pub use raster::{Scenery, Stage};
-pub use state::Strand;
+pub use state::{Hit, Strand, Tool};
 
 #[cfg(test)]
 mod render_tests;

@@ -47,6 +47,8 @@ settings-general-include-we-label = تضمين Wallpaper Engine
 settings-general-include-we-desc = يسمح بعناصر Wallpaper Engine في المجموعة العشوائية.
 settings-general-favourites-only-label = المفضلة فقط
 settings-general-favourites-only-desc = يقصر المجموعة العشوائية على الخلفيات المفضلة.
+settings-general-no-repeat-label = بلا تكرار
+settings-general-no-repeat-desc = تمرّ الاختيارات العشوائية على المجموعة كلها قبل تكرار أي خلفية.
 
 settings-general-apply-picker-monitor-label = التطبيق على شاشة المنتقي فقط
 settings-general-apply-picker-monitor-desc = يطبّق الخلفيات على الشاشة التي فُتح عليها هذا المنتقي. يظل بإمكان «اختيار الشاشات» استهداف شاشات أخرى.

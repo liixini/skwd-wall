@@ -1,8 +1,8 @@
 use log::info;
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::{App, Message, effects_do_preview};
+use crate::contracts::daemon::NO_TRANSITION;
 
 impl App {
     pub(super) fn on_effects_preview(
@@ -37,6 +37,17 @@ impl App {
         }
     }
 
+    pub(super) fn on_crop_copy(
+        &mut self,
+        editor: iced::advanced::image::Id,
+        result: Result<String, String>,
+    ) {
+        if let Some(effects) = self.panels.effects.as_mut() {
+            effects.finish_crop(editor, result);
+        }
+        self.retick();
+    }
+
     pub(super) fn on_effects_commit(
         &mut self,
         result: crate::contracts::daemon::EffectOperationResult,
@@ -53,9 +64,9 @@ impl App {
         }
         if apply && !output.is_empty() {
             let mut params =
-                json!({ "type": wall_proto::kind::STATIC, "path": output, "no_transition": true });
+                json!({ "type": wall_proto::kind::STATIC, "path": output, NO_TRANSITION: true });
             if self.scope_picker_apply(&mut params) {
-                self.daemon.client.call("wall.apply", params);
+                self.call_apply(params);
             }
         }
     }

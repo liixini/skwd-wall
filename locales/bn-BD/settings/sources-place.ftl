@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam ক্লায়েন্ট
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = skwd-deck-steamworks ও চালু Steam দরকার
 settings-sources-method-steamcmd-hint = steamcmd ও একবার লগইন দরকার
+settings-sources-we-assets-missing = পাওয়া যায়নি, তাই দৃশ্যগুলো ইফেক্ট ছাড়া চলে
 settings-sources-unsplash-hint = unsplash.com/developers থেকে বিনামূল্যে
 settings-sources-pexels-hint = pexels.com/api থেকে বিনামূল্যে
 settings-sources-bing-hint = হোমপেজের শেষ 8টি ছবি

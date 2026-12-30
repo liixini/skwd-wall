@@ -10,7 +10,6 @@ settings-search-note-found = { $count ->
 settings-search-note-top = { $count } ayardan ilk { $shown } tanesi, her biri geçerli değeriyle. Burada değiştirin veya kendi yerinde açın.
 settings-search-open = Aç
 settings-search-matched = “{ $terms }” ile eşleşti
-settings-search-depends = { $setting } ayarına bağlı.
 settings-search-key-space = Boşluk
 settings-search-key-enter = Enter
 settings-search-key-esc = Esc

@@ -100,13 +100,14 @@ fn conditions_follow_the_engine_expression_shapes() {
     };
     assert!(shown("language.value == 2"));
     assert!(!shown("language.value == 1"));
-    assert!(shown("Language.value === 2 && clock.value"));
+    assert!(shown("language.value === 2 && clock.value"));
+    assert!(!shown("Language.value === 2"));
     assert!(shown("clock.value == true && date.value == false"));
     assert!(!shown("clock.value && date.value"));
     assert!(shown("(language.value == 1 || language.value == 2) && !date.value"));
     assert!(shown("language.value != 1 && language.value >= 2"));
     assert!(shown("clock.value===true"));
-    assert!(shown("unknown.value == 5"));
+    assert!(!shown("unknown.value == 5"));
     assert!(shown("language.value == 2 &&"));
     assert!(shown(""));
     assert!(SceneProperty::default().shown(&rows));
@@ -117,4 +118,59 @@ fn malformed_colour_components_cannot_be_silently_discarded() {
     for value in ["1 wrong 0 0", "NaN 0 0", "inf 0 0", "1e99 0 0"] {
         assert_eq!(parse_vector(value), None, "{value}");
     }
+}
+
+fn row(name: &str, kind: ScenePropertyKind, condition: Option<&str>) -> SceneProperty {
+    SceneProperty {
+        name: name.into(),
+        kind,
+        condition: condition.map(str::to_string),
+        value: ScenePropertyValue::Text("dark".into()),
+        ..SceneProperty::default()
+    }
+}
+
+#[test]
+fn group_condition_hides_members() {
+    let rows = vec![
+        row("style", ScenePropertyKind::Choice, None),
+        row("light", ScenePropertyKind::Group, Some("style.value == 'light'")),
+        row("glow", ScenePropertyKind::Flag, None),
+        row("end", ScenePropertyKind::GroupEnd, None),
+        row("after", ScenePropertyKind::Flag, None),
+        row("dark", ScenePropertyKind::Group, Some("style.value == 'dark'")),
+        row("tint", ScenePropertyKind::Colour, Some("style.value != 'dark'")),
+        row("zoom", ScenePropertyKind::Range, None),
+    ];
+    assert_eq!(visible(&rows), [true, false, false, false, true, true, false, true]);
+}
+
+#[test]
+fn slider_step_precision() {
+    let integer = SceneProperty { min: Some(0.0), max: Some(10.0), ..SceneProperty::default() };
+    assert_eq!(integer.range(), (0.0, 10.0, 1.0));
+    assert_eq!(integer.snap(4.6), 5.0);
+    let fine = SceneProperty {
+        min: Some(0.0),
+        max: Some(1.0),
+        step: Some(0.01),
+        precision: Some(3),
+        ..SceneProperty::default()
+    };
+    assert_eq!(fine.snap(0.123_456), 0.12);
+    assert_eq!(fine.clamp(4.0), 1.0);
+    assert_eq!(fine.clamp(-4.0), 0.0);
+    for (value, shown) in [(2.0, "2"), (0.1 + 0.2, "0.3"), (1.234_567, "1.23457"), (-0.5, "-0.5")] {
+        assert_eq!(slider_text(value), shown, "{value}");
+    }
+}
+
+#[test]
+fn choices_match_loosely() {
+    let text = |text: &str| ScenePropertyValue::Text(text.into());
+    assert!(text("1").same_choice(&ScenePropertyValue::Number(1.0)));
+    assert!(text("dark").same_choice(&text("dark")));
+    assert!(!text("dark").same_choice(&text("light")));
+    assert!(!text("dark").same_choice(&ScenePropertyValue::Number(0.0)));
+    assert!(!ScenePropertyValue::Absent.same_choice(&ScenePropertyValue::Number(0.0)));
 }

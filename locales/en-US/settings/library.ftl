@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = Watcher status unavailable
 settings-library-watch-unknown-desc = This daemon does not report library-watch status. Update or restart skwd-walld.
 settings-library-watch-poll-failed-label = Polling cannot read a library folder
 settings-library-watch-poll-failed-desc = Check that every configured library folder is mounted and readable. Polling will retry in { $interval } seconds.
-settings-library-watch-polling-label = Polling fallback active
-settings-library-watch-polling-desc = Native watching failed for { $count ->
-    [one] one library folder
-   *[other] { $count } library folders
-    }. Up to { $budget } entries are checked every { $interval } seconds. Last successful convergence: { $convergence }.
+settings-library-watch-polling-label = Polling active
+settings-library-watch-polling-desc = Up to { $budget } entries are checked every { $interval } seconds. Last successful convergence: { $convergence }.
 settings-library-watch-recovering-label = Native watching recovered
 settings-library-watch-recovering-desc = The native watcher is active again. A full hand-off scan is still running before the library is declared current.
 settings-library-watch-unavailable-label = Library watching unavailable
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] { $count } hidden inside
    *[other] { $count } hidden inside
     }
+settings-profiles-copy-name = { $name } copy
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Copy
 settings-profiles-helm-desc = Makes this the active profile, so rotation and schedules follow.
 settings-profiles-flag-desc = Opens one picker in this profile and leaves the active one alone.

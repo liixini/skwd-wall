@@ -6,8 +6,7 @@ use crate::app::scene::{FrameDemand, RebuildCtx};
 use crate::domain::library::catalog::WallpaperKind;
 use crate::frontend::scene::layout::Mode;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending, TOAST_MS};
 
 const PREHEAT_DEBOUNCE: Duration = Duration::from_millis(120);
 
@@ -31,7 +30,7 @@ impl App {
             self.runtime_state.frame_clock.schedule(None);
             return;
         }
-        let now = Instant::now();
+        let now = self.runtime_state.clock.now();
         let deadline = if self.animating() {
             let interval = self.tick_interval();
             let deadline = crate::app::scene::rephase_animation_deadline(
@@ -59,7 +58,21 @@ impl App {
                 .as_ref()
                 .and_then(|studio| studio_deadline(now, &studio.model));
             let minute = self.panels.strand.as_ref().and_then(|strand| strand.minute);
-            [self.scene.preview_deadline(), toast, studio, minute].into_iter().flatten().min()
+            [
+                self.scene.preview_deadline(),
+                self.scene.exit_deadline(),
+                crate::app::helpers::handover::deadline(self),
+                self.scene.sharp_due(),
+                self.scene.planes_deadline(),
+                toast,
+                crate::app::helpers::upgrade::deadline(self),
+                studio,
+                minute,
+                self.tags.value_due(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
         };
         self.runtime_state.frame_clock.schedule(deadline);
     }
@@ -77,7 +90,7 @@ impl App {
         {
             return;
         }
-        let now = Instant::now();
+        let now = self.runtime_state.clock.now();
         if !crate::app::scene::retick_due(
             self.preview_resources.render_loop_active,
             self.runtime_state.last_tick,
@@ -93,14 +106,30 @@ impl App {
         !matches!(self.scene.mode, Mode::Slices | Mode::Depth) && self.scene.flip_open()
     }
 
+    pub(in crate::app) fn hand_grabs(&self) -> bool {
+        self.scene.mode == Mode::Hand && self.scene.flipped().is_none() && !self.tags.mode
+    }
+
     pub(in crate::app) fn wants_transition_preview(&self) -> bool {
         let transition_section = crate::frontend::settings::is_transition_preview_section(
             self.panels.settings.open_section,
         );
-        self.panels.settings.open
+        let settings = self.panels.settings.open
             && transition_section
+            && self.config.flag_default_true(skwd_config::keys::transition::PREVIEW);
+        (self.studio_plays() || settings)
             && self.config.flag_default_true(skwd_config::keys::transition::ENABLED)
-            && self.config.flag_default_true(skwd_config::keys::transition::PREVIEW)
+    }
+
+    pub(in crate::app) fn studio_plays(&self) -> bool {
+        self.panels.arrange.as_ref().is_some_and(|session| {
+            let studio = &session.editor.studio;
+            studio.playing && studio.object == crate::frontend::arrange::Object::Transitions
+        })
+    }
+
+    pub(in crate::app) fn studio_previews(&self) -> bool {
+        self.studio_plays() && self.panels.transition_preview.frame.is_some()
     }
 
     pub(in crate::app) fn animating(&self) -> bool {
@@ -161,6 +190,7 @@ impl App {
             demand = demand.max(FrameDemand::Passive);
         }
         if !self.theme.fade_t.settled()
+            || (self.scene.lighthouse_dial().is_some() && self.toast_rise() < 1.0)
             || self.runtime_state.toast.as_ref().is_some_and(|(_, since)| {
                 let fade_ms =
                     self.motion_profile().duration_ms(crate::frontend::animation::MotionTier::Slow)
@@ -212,6 +242,7 @@ impl App {
                 .as_ref()
                 .is_some_and(crate::frontend::colour_studio::ColourStudio::animating)
             || self.panels.strand.as_ref().is_some_and(crate::frontend::strand::Strand::animating)
+            || crate::app::helpers::modal::moving(self, self.runtime_state.clock.now())
             || (self.source_browser.browser.is_some() && !self.source_browser.entrance.settled())
             || self.chrome.filter_bar_animating()
         {
@@ -224,19 +255,15 @@ impl App {
                 && !self.source_browser.wall.filtered.is_empty()
                 && self.source_browser.wall.scene.is_animating())
             || (demand != FrameDemand::Idle
-                && self.input.last_activity.elapsed() < Duration::from_millis(120))
+                && self.runtime_state.clock.now().duration_since(self.input.last_activity)
+                    < Duration::from_millis(120))
         {
             demand = FrameDemand::Direct;
         }
         demand
     }
 
-    pub(in crate::app) fn tick_browser_anim(&mut self, now: Instant) {
-        let dt = self
-            .runtime_state
-            .last_animation_tick
-            .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32().min(0.05));
-        self.runtime_state.last_animation_tick = Some(now);
+    pub(in crate::app) fn tick_browser_anim(&mut self, dt: f32) {
         if self.source_browser.browser.is_none() {
             return;
         }
@@ -368,10 +395,16 @@ impl App {
         self.scene.input_idle =
             now.duration_since(self.input.last_activity) > std::time::Duration::from_secs(60);
         crate::zone!("run_tick");
-        let dt = self
-            .runtime_state
-            .last_tick
-            .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32().min(0.05));
+        if !self.preview_resources.render_loop_active {
+            self.runtime_state.metrics.rest();
+        }
+        let since = crate::app::scene::tick_origin(
+            self.preview_resources.render_loop_active,
+            self.runtime_state.last_tick,
+            self.runtime_state.next_animation_tick,
+            now,
+        );
+        let dt = crate::app::scene::tick_step(since, now);
         self.runtime_state.last_tick = Some(now);
         self.tick_demo_scroll(dt);
         let apply_done = if let Some(eff) = self.panels.effects.as_mut() {
@@ -392,11 +425,24 @@ impl App {
         if let Some(designer) = self.panels.theme_designer.as_mut() {
             designer.tick(dt);
         }
-        if let Some(studio) = self.panels.colour_studio.as_mut() {
-            studio.set_time_mode(crate::infrastructure::theme::studio_time().0);
-            studio.tick(dt);
+        match self.panels.colour_studio.as_mut() {
+            Some(studio) => {
+                let clock = match self.runtime_state.studio_clock {
+                    Some((due, mode)) if now < due => mode,
+                    _ => {
+                        let (mode, wait) = crate::infrastructure::theme::studio_time();
+                        self.runtime_state.studio_clock = Some((now + wait, mode));
+                        mode
+                    }
+                };
+                studio.set_time_mode(clock);
+                studio.tick(dt);
+            }
+            None => self.runtime_state.studio_clock = None,
         }
         crate::app::update::strand::tick(self, now, dt);
+        crate::app::helpers::modal::settle(self, now);
+        crate::app::helpers::upgrade::expire(self, now);
         let t0 = Instant::now();
         {
             crate::zone!("preheat");
@@ -405,7 +451,7 @@ impl App {
         self.request_tall_thumb();
         {
             crate::zone!("browser_anim");
-            self.tick_browser_anim(now);
+            self.tick_browser_anim(dt);
         }
         {
             crate::zone!("tick_overlays");
@@ -434,18 +480,21 @@ impl App {
             let action = match pending {
                 Some(true) => RemovalAction::Unsubscribing,
                 Some(false) => RemovalAction::Deleting,
-                None if item.steam_subscribed && self.unsubscribe_available() => {
-                    RemovalAction::Unsubscribe
-                }
-                None if item.steam_subscribed => RemovalAction::UnsubscribeUnavailable,
+                None if item.steam_subscribed => self
+                    .unsubscribe_block()
+                    .map_or(RemovalAction::Unsubscribe, RemovalAction::UnsubscribeBlocked),
                 None if item.steam_confirmation_required => RemovalAction::SteamStatusUnknown,
                 None => RemovalAction::Delete,
             };
             self.scene.set_removal_action(action);
         }
+        let was_fading = !self.scene.chrome_settled();
         {
             crate::zone!("scene_tick");
             self.scene.loop_around = self.config.loop_around();
+            self.scene.sync_clock(since);
+            let edge = self.scene.xp.lighthouse.edge;
+            crate::app::helpers::sharp::resized(self);
             self.scene.tick(
                 now,
                 RebuildCtx {
@@ -458,6 +507,20 @@ impl App {
                     hover_fades: None,
                 },
             );
+            if self.scene.take_portrait() {
+                crate::app::helpers::handover::shoot(self);
+            }
+            crate::app::helpers::handover::expire(self, now);
+            crate::app::warm::hide_when_due(self);
+            if self.scene.take_exit_give_up() {
+                crate::app::helpers::lighthouse::unanswered(self);
+            }
+            crate::app::helpers::sharp::poll(self, now);
+            crate::app::helpers::footage::poll(self);
+            crate::app::update::arrange::follow(self);
+            if self.scene.xp.lighthouse.edge != edge {
+                self.chrome.bar.cache.repaint();
+            }
         }
         if self.source_browser.browser.is_some() {
             crate::zone!("browser_wall_tick");
@@ -469,6 +532,7 @@ impl App {
                 self.config.ui_scale(),
             );
             self.source_browser.wall.set_viewport(width, height);
+            self.source_browser.wall.scene.sync_clock(since);
             self.source_browser.wall.scene.tick(
                 now,
                 RebuildCtx {
@@ -487,9 +551,14 @@ impl App {
             crate::zone!("flush_filter");
             self.flush_pending_filter();
         }
-        if !self.scene.open_fade_settled() {
+        if was_fading || !self.scene.chrome_settled() {
             self.chrome.bar.cache.repaint();
             self.chrome.cache.clear();
+        }
+        if self.scene.lighthouse_dial().is_some()
+            && (self.scene.is_animating() || !self.tags.cloud_entrance.settled())
+        {
+            self.chrome.bar.cache.repaint();
         }
         {
             crate::zone!("metrics_frame");
@@ -515,6 +584,10 @@ impl App {
             && now.duration_since(*since).as_millis() >= TOAST_MS
         {
             self.runtime_state.toast = None;
+        }
+        if self.runtime_state.toast.is_none() {
+            self.scene.end_stranded();
+            crate::app::warm::hide_when_due(self);
         }
         let animating = self.animating();
         let interval = self.tick_interval();

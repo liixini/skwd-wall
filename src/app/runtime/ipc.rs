@@ -3,8 +3,7 @@ use serde_json::{Value, json};
 
 use crate::infrastructure::ipc::IpcMsg;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, LibraryLoad, Pending};
 
 impl App {
     pub(in crate::app) fn handle_ipc(&mut self, msg: IpcMsg) -> bool {
@@ -28,6 +27,7 @@ impl App {
     fn ipc_connected(&mut self, list_id: u64) {
         self.daemon.connected = true;
         self.daemon.ever_connected = true;
+        self.daemon.plan = None;
         self.daemon.library_load = LibraryLoad::Loading;
         if list_id > 0 {
             self.daemon.pending.insert(list_id, Pending::List);
@@ -38,11 +38,21 @@ impl App {
         self.call_tracked("status", json!({}), Pending::Status);
         crate::app::update::strand::resume(self);
         self.call_tracked(wall_proto::rpc::WALL_WEATHER, json!({}), Pending::Weather);
-        if self.panels.settings.open || self.flipped_drawing_key().is_some() {
+        if self.panels.settings.open || self.flipped_pin_key().is_some() {
             self.request_drawing_status();
+        } else {
+            self.call_tracked(
+                wall_proto::rpc::DRAWING_STATUS,
+                json!(wall_proto::drawing::KeyRequest::default()),
+                Pending::DrawingStatus,
+            );
+        }
+        if self.coverage_wanted() {
+            self.request_coverage();
         }
         self.call_tracked(wall_proto::rpc::PLAYLIST_LIST, json!({}), Pending::WeatherPlaylists);
         self.call_tracked("task.list", json!({}), Pending::TaskList);
+        crate::app::helpers::layer_notice::ask(self);
         if self.source_browser.browser.is_some() {
             self.run_browser_search(false);
         }
@@ -58,14 +68,20 @@ impl App {
     fn ipc_disconnected(&mut self) {
         self.daemon.weather = None;
         self.daemon.drawing = None;
-        self.scene.clear_card_drawing();
+        self.daemon.coverage = None;
+        self.daemon.plan = None;
+        self.daemon.again = crate::app::state::Refetch::default();
+        self.scene.clear_card_transition();
         self.daemon.steam_client_available = None;
         self.daemon.steam_refresh_needed = false;
         self.scene.touch();
         self.library_session.list_dirty = true;
         self.daemon.library_load = LibraryLoad::Loading;
         let dropped: Vec<Pending> = self.daemon.pending.drain().map(|(_, kind)| kind).collect();
-        for kind in dropped {
+        if self.daemon.app_theme_write.take().is_some() {
+            self.rpc_error(Pending::AppThemeSet, crate::i18n::tr("status-daemon-lost").to_string());
+        }
+        for kind in dropped.into_iter().filter(|kind| !matches!(kind, Pending::Apply { .. })) {
             self.rpc_error(kind, crate::i18n::tr("status-daemon-lost").to_string());
         }
         self.fail_activity_requests(crate::i18n::tr("status-daemon-lost"));
@@ -122,6 +138,8 @@ impl App {
                     | Pending::WeatherAction
                     | Pending::LockScreenSet { .. }
                     | Pending::ArrangeOutputs
+                    | Pending::LighthouseApply { .. }
+                    | Pending::LighthouseMirror
             ) {
                 self.rpc_error(kind, crate::i18n::tr("status-daemon-lost").to_string());
             } else if matches!(

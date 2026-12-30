@@ -21,7 +21,7 @@ tags-clear-count = { $count } साफ़ करें
 tags-search-mode-tags = टैग
 tags-search-mode-describe = वर्णन
 tags-search-tags-placeholder = टैग और मेटाडेटा खोजें…
-tags-search-range-help = सीमाएँ: width:1920..3840 · duration:<30s · size:>=10MiB · | का अर्थ OR · - बाहर रखता है
+tags-search-range-help = सीमाएँ: width:1920..3840 · duration:<30s · size:>=10MiB · f:"नाम" · | का अर्थ OR · - बाहर रखता है
 tags-search-predicates = मेटाडेटा फ़िल्टर
 tags-search-describe-placeholder = अपना मनचाहा वॉलपेपर बताएँ…
 tags-search-model-default = SigLIP2 B/16

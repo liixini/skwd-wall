@@ -5,10 +5,13 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Rectangle};
 
 use crate::frontend::scene::layout::Mode;
+use crate::frontend::tagcloud::TagMsg;
+use crate::frontend::ui::probe::{Gesture, pressable, pressing};
 use crate::frontend::ui::row;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{
+    App, Message, SearchMode, card_text_input_id, ghost_completion, mass_tag_input_id, tag_input_id,
+};
 
 const CLOUD_RISE_POWER: i32 = 3;
 const CLOUD_RISE: f32 = 16.0;
@@ -18,6 +21,8 @@ const CLOUD_CARD_GAP: f32 = 14.0;
 const CLOUD_BOTTOM_MARGIN: f32 = 16.0;
 const CLOUD_WIDTH_GROWTH: f32 = 1.15;
 const CLOUD_AUTO_WIDTH_MAX: f32 = 920.0;
+const ADD_INPUT_TEXT: f32 = 13.0;
+const REMOVE_TARGET: f32 = 30.0;
 
 pub(crate) fn tag_intent_message(intent: crate::frontend::tagcloud::TagIntent) -> Message {
     match intent {
@@ -89,18 +94,44 @@ pub(super) fn tag_add_overlay(app: &App) -> Option<Element<'_, Message>> {
     let (left, top, width, _) = crate::frontend::ui::back_bounds(
         bp,
         &lay,
-        (lay.add.0 + 8.0, lay.add.1 - 2.0, (lay.add.2 - 16.0).max(80.0), lay.add.3 + 4.0),
+        (
+            lay.add.0 + lay.px(8.0),
+            lay.add.1 - lay.px(2.0),
+            (lay.add.2 - lay.px(16.0)).max(lay.px(80.0)),
+            lay.add.3 + lay.px(4.0),
+        ),
     );
     let ip = app.theme.palette;
     let input = text_input(crate::i18n::tr("tags-input-placeholder"), &app.tags.input)
         .id(tag_input_id())
-        .on_input(|text| Message::Tag(crate::frontend::tagcloud::TagMsg::InputChanged(text)))
-        .on_submit(Message::Tag(crate::frontend::tagcloud::TagMsg::Submit))
-        .padding(Padding { top: 7.0, bottom: 7.0, left: 6.0, right: 6.0 })
-        .size(13)
-        .width(Length::Fixed(width.max(80.0)))
+        .on_input(|text| Message::Tag(TagMsg::InputChanged(text)))
+        .on_submit(Message::Tag(TagMsg::Submit))
+        .padding(Padding::from([lay.px(7.0), lay.px(6.0)]))
+        .size(lay.px(ADD_INPUT_TEXT))
+        .width(Length::Fixed(width.max(lay.px(80.0))))
         .style(move |_theme, _status| crate::frontend::ui::ghost_input_style(&ip));
+    let input = pressable(input, &Message::Tag(TagMsg::InputChanged(String::new())), Gesture::Type);
     Some(container(input).padding(Padding { top, left, ..Padding::ZERO }).into())
+}
+
+pub(super) fn card_text_overlay(app: &App) -> Option<Element<'_, Message>> {
+    let edit = app.panels.card_text.as_ref()?;
+    let panel = app.scene.render.back.as_ref()?;
+    let text = panel.text.as_ref()?;
+    let layout = crate::frontend::ui::back_layout(panel);
+    let (field, size) = layout.text_field()?;
+    let (left, top, width, height) = crate::frontend::ui::back_bounds(panel, &layout, field);
+    let ip = app.theme.palette;
+    let input = text_input(&text.default, &edit.input)
+        .id(card_text_input_id())
+        .on_input(Message::CardTextInput)
+        .on_submit(Message::CardTextSubmit)
+        .padding(Padding::ZERO)
+        .size(size)
+        .width(Length::Fixed(width))
+        .style(move |_theme, _status| crate::frontend::ui::ghost_input_style(&ip));
+    let field = container(input).height(Length::Fixed(height)).center_y(Length::Fixed(height));
+    Some(container(field).padding(Padding { top, left, ..Padding::ZERO }).into())
 }
 
 pub(super) fn card_tag_remove_overlay(app: &App) -> Option<Element<'_, Message>> {
@@ -115,19 +146,22 @@ pub(super) fn card_tag_remove_overlay(app: &App) -> Option<Element<'_, Message>>
         .iter()
         .enumerate()
         .map(|(index, &(x, y, width, height))| {
-            let target_w = 30.0_f32.min(width);
+            let target_w = layout.px(REMOVE_TARGET).min(width);
             let (left, top, target_w, target_h) = crate::frontend::ui::back_bounds(
                 panel,
                 &layout,
                 (x + width - target_w, y, target_w, height),
             );
-            container(
+            let remove = Message::Tag(TagMsg::Remove(index));
+            container(pressable(
                 mouse_area(
                     Space::new().width(Length::Fixed(target_w)).height(Length::Fixed(target_h)),
                 )
-                .on_press(Message::Tag(crate::frontend::tagcloud::TagMsg::Remove(index)))
+                .on_press(remove.clone())
                 .interaction(iced::mouse::Interaction::Pointer),
-            )
+                &remove,
+                Gesture::Press,
+            ))
             .padding(Padding { top: top.max(0.0), right: 0.0, bottom: 0.0, left: left.max(0.0) })
             .into()
         })
@@ -136,11 +170,13 @@ pub(super) fn card_tag_remove_overlay(app: &App) -> Option<Element<'_, Message>>
         let (x, y, width, height) =
             crate::frontend::ui::back_bounds(panel, &layout, (x, y, width, height));
         targets.push(
-            container(
+            container(pressable(
                 mouse_area(Space::new().width(Length::Fixed(width)).height(Length::Fixed(height)))
-                    .on_press(Message::Tag(crate::frontend::tagcloud::TagMsg::ToggleCardDrawer))
+                    .on_press(Message::Tag(TagMsg::ToggleCardDrawer))
                     .interaction(iced::mouse::Interaction::Pointer),
-            )
+                &Message::Tag(TagMsg::ToggleCardDrawer),
+                Gesture::Press,
+            ))
             .padding(Padding { top: y.max(0.0), left: x.max(0.0), ..Padding::ZERO })
             .into(),
         );
@@ -156,16 +192,18 @@ pub(super) fn card_tag_drawer(app: &App) -> Option<Element<'_, Message>> {
     let layout = crate::frontend::ui::back_layout(panel);
     let drawer = card_tag_drawer_bounds(panel, &layout);
     let (left, top, width, height) = crate::frontend::ui::back_bounds(panel, &layout, drawer);
-    let scale = app.config.ui_scale();
+    let scale = drawer_scale(app.config.ui_scale(), &layout);
     let pal = app.theme.palette;
 
     let close_pal = pal;
-    let close = button(text("×").size(15.0 * scale))
-        .on_press(Message::Tag(crate::frontend::tagcloud::TagMsg::CloseCardDrawer))
-        .padding(Padding::from([3.0 * scale, 9.0 * scale]))
-        .style(move |_theme, status| {
-            crate::frontend::ui::folio_button_style(false, false, &close_pal, status)
-        });
+    let close = pressing(
+        button(text("×").size(15.0 * scale))
+            .padding(Padding::from([3.0 * scale, 9.0 * scale]))
+            .style(move |_theme, status| {
+                crate::frontend::ui::folio_button_style(false, false, &close_pal, status)
+            }),
+        Some(Message::Tag(TagMsg::CloseCardDrawer)),
+    );
     let header = row![
         text(crate::i18n::tr("tags-drawer-title"))
             .font(iced::Font::MONOSPACE)
@@ -184,12 +222,14 @@ pub(super) fn card_tag_drawer(app: &App) -> Option<Element<'_, Message>> {
     let mut entries: Vec<Element<'_, Message>> = Vec::with_capacity(app.tags.card_locked.len());
     for (index, tag) in app.tags.card_locked.iter().enumerate() {
         let remove_pal = pal;
-        let remove = button(text("×").size(13.0 * scale))
-            .on_press(Message::Tag(crate::frontend::tagcloud::TagMsg::Remove(index)))
-            .padding(Padding::from([3.0 * scale, 10.0 * scale]))
-            .style(move |_theme, status| {
-                crate::frontend::ui::folio_button_style(false, true, &remove_pal, status)
-            });
+        let remove = pressing(
+            button(text("×").size(13.0 * scale))
+                .padding(Padding::from([3.0 * scale, 10.0 * scale]))
+                .style(move |_theme, status| {
+                    crate::frontend::ui::folio_button_style(false, true, &remove_pal, status)
+                }),
+            Some(Message::Tag(TagMsg::Remove(index))),
+        );
         let line_bg = crate::frontend::ui::with_alpha(pal.surface_variant, 0.34);
         let line_border = crate::frontend::ui::with_alpha(pal.outline, 0.28);
         entries.push(
@@ -199,7 +239,7 @@ pub(super) fn card_tag_drawer(app: &App) -> Option<Element<'_, Message>> {
                         .font(iced::Font::MONOSPACE)
                         .size(9.5 * scale)
                         .color(crate::frontend::ui::with_alpha(pal.primary, 0.72)),
-                    text(tag.to_uppercase()).size(11.0 * scale).color(pal.surface_text),
+                    text(crate::i18n::capitals(tag)).size(11.0 * scale).color(pal.surface_text),
                     Space::new().width(Length::Fill),
                     remove,
                 ]
@@ -232,12 +272,13 @@ pub(super) fn card_tag_drawer(app: &App) -> Option<Element<'_, Message>> {
     let input_pal = pal;
     let input = text_input(crate::i18n::tr("tags-input-placeholder"), &app.tags.input)
         .id(tag_input_id())
-        .on_input(|value| Message::Tag(crate::frontend::tagcloud::TagMsg::InputChanged(value)))
-        .on_submit(Message::Tag(crate::frontend::tagcloud::TagMsg::Submit))
+        .on_input(|value| Message::Tag(TagMsg::InputChanged(value)))
+        .on_submit(Message::Tag(TagMsg::Submit))
         .padding(Padding::from([7.0 * scale, 8.0 * scale]))
         .size(11.0 * scale)
         .width(Length::Fill)
         .style(move |_theme, _status| crate::frontend::ui::ghost_input_style(&input_pal));
+    let input = pressable(input, &Message::Tag(TagMsg::InputChanged(String::new())), Gesture::Type);
     let hint = text(crate::i18n::tr("tags-drawer-hint"))
         .font(iced::Font::MONOSPACE)
         .size(8.5 * scale)
@@ -255,12 +296,16 @@ pub(super) fn card_tag_drawer(app: &App) -> Option<Element<'_, Message>> {
     .style(move |_| crate::frontend::ui::box_style(drawer_bg, drawer_border));
 
     Some(
-        container(mouse_area(drawer).on_press(Message::Noop))
+        container(crate::frontend::ui::inert_backdrop(drawer, Message::Noop))
             .padding(Padding { top, left, ..Padding::ZERO })
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
     )
+}
+
+fn drawer_scale(ui_scale: f32, layout: &crate::frontend::ui::BackLayout) -> f32 {
+    ui_scale * layout.scale
 }
 
 fn card_tag_drawer_bounds(
@@ -299,19 +344,24 @@ fn card_tag_drawer_bounds(
     (left, top, width, height)
 }
 
-pub(crate) fn tag_cloud_bounds(app: &App, context: &super::layout::LayoutContext<'_>) -> Rectangle {
-    let scale = context.config.ui_scale();
+pub(crate) fn tag_cloud_bounds(
+    app: &App,
+    context: &super::layout::LayoutContext<'_>,
+    ring: Option<&crate::frontend::ui::RingLayout>,
+) -> Rectangle {
     let (vw, vh) = context.viewport;
+    let scale = context.config.ui_scale();
     let content_w = match context.params.mode {
         Mode::Grid => Some(context.params.grid.total_w()),
         Mode::Hex => Some(context.params.hex.visible_band()),
         _ => None,
     };
+    let fit_w = ring.filter(|ring| ring.vertical).map_or(vw, |ring| vw - ring.reach());
     let cloud_w = cloud_fit_width(
         context.config.tag_cloud_width_override().map(|w| w as f32 * scale),
         content_w,
         context.config.tag_cloud_width() * scale,
-        vw,
+        fit_w,
     )
     .min(vw.max(1.0));
     let (cox, coy) = context.config.tag_cloud_offset();
@@ -321,14 +371,16 @@ pub(crate) fn tag_cloud_bounds(app: &App, context: &super::layout::LayoutContext
     let tag_inner_width = (cloud_w - CLOUD_INNER_PAD * scale).max(CLOUD_INNER_MIN);
     let content_rows = crate::frontend::ui::tag_cloud_row_count(&entries, tag_inner_width, scale);
     let visible_rows = context.config.tag_cloud_rows();
-    let cloud_h = cloud_fit_height(
+    let cloud_h = (cloud_fit_height(
         app.tags.matching_tags_open,
         app.tags.search_mode == SearchMode::Describe,
         visible_rows,
         content_rows,
         vh,
         scale,
-    )
+    ) + crate::frontend::tagcloud::header_growth(
+        &crate::frontend::tagcloud::CloudView { width: cloud_w, ..cloud_view(app, scale) },
+    ))
     .min(vh.max(1.0));
     let default_top = if matches!(context.params.mode, Mode::Sandy) {
         let strip_top =
@@ -341,6 +393,11 @@ pub(crate) fn tag_cloud_bounds(app: &App, context: &super::layout::LayoutContext
     };
     let (cloud_left, cloud_top) = if let Some((x, y)) = context.config.tag_cloud_position() {
         (x * vw, y * vh)
+    } else if let Some(ring) = ring {
+        let pose = ring.pose(app.chrome.filter_bar_rings.x, &super::chrome::dial_motion(app));
+        let size = iced::Size::new(cloud_w, cloud_h);
+        let centre = ring.beyond(ring.clearance(pose.outer) + ring.gap(), 0.0, size);
+        (centre.x - cloud_w * 0.5 + cox, centre.y - cloud_h * 0.5 + coy)
     } else {
         (((vw - cloud_w) * 0.5 + cox).max(0.0), default_top)
     };
@@ -352,9 +409,13 @@ pub(crate) fn tag_cloud_bounds(app: &App, context: &super::layout::LayoutContext
     }
 }
 
-pub(crate) fn tag_cloud_target(app: &App, vh: f32) -> Rectangle {
+pub(crate) fn tag_cloud_target(
+    app: &App,
+    vh: f32,
+    ring: Option<&crate::frontend::ui::RingLayout>,
+) -> Rectangle {
     let context = super::layout::LayoutContext::current(app, (app.scene.viewport.0, vh));
-    let rect = tag_cloud_bounds(app, &context);
+    let rect = tag_cloud_bounds(app, &context, ring);
     crate::app::update::arrange::placement::resolve(
         app,
         crate::frontend::arrange::Target::Search,
@@ -362,8 +423,12 @@ pub(crate) fn tag_cloud_target(app: &App, vh: f32) -> Rectangle {
     )
 }
 
-pub(crate) fn tag_cloud_geometry(app: &App, vh: f32) -> Rectangle {
-    let rect = tag_cloud_target(app, vh);
+pub(crate) fn tag_cloud_geometry(
+    app: &App,
+    vh: f32,
+    ring: Option<&crate::frontend::ui::RingLayout>,
+) -> Rectangle {
+    let rect = tag_cloud_target(app, vh, ring);
     app.panels
         .arrange
         .as_ref()
@@ -371,15 +436,36 @@ pub(crate) fn tag_cloud_geometry(app: &App, vh: f32) -> Rectangle {
         .map_or(rect, |shown| Rectangle { x: shown.x, y: shown.y, width: shown.w, height: shown.h })
 }
 
-pub(super) fn tag_cloud_layer(app: &App, vh: f32) -> Element<'_, Message> {
+pub(super) fn tag_cloud_layer<'a>(
+    app: &'a App,
+    vh: f32,
+    ring: Option<&crate::frontend::ui::RingLayout>,
+) -> Element<'a, Message> {
     let scale = app.config.ui_scale();
-    let rect = tag_cloud_geometry(app, vh);
-    let entries = app.tag_cloud_entries();
-    let cloud = crate::frontend::tagcloud::view(crate::frontend::tagcloud::CloudView {
-        entries,
+    let rect = tag_cloud_geometry(app, vh, ring);
+    let cloud = crate::frontend::tagcloud::CloudView {
+        width: rect.width,
+        height: rect.height,
+        ..cloud_view(app, scale)
+    };
+    let cloud = crate::frontend::tagcloud::view(cloud).map(tag_intent_message);
+    container(iced::widget::mouse_area(cloud).on_press(Message::Noop))
+        .width(Length::Fill)
+        .align_x(Alignment::Start)
+        .padding(Padding { top: rect.y, left: rect.x, ..Padding::ZERO })
+        .into()
+}
+
+fn cloud_view(app: &App, scale: f32) -> crate::frontend::tagcloud::CloudView<'_> {
+    let (partial, excluding) = match app.tags.search_mode {
+        SearchMode::Tags => app.typed_entry().unwrap_or_default(),
+        SearchMode::Describe => ("", false),
+    };
+    crate::frontend::tagcloud::CloudView {
+        entries: app.tag_cloud_entries(),
         db_empty: app.library_session.library.catalog().tags.is_empty(),
         selected: &app.library_session.filters.tags,
-        query_chips: app.library_session.filters.numeric.chips(),
+        query_chips: app.library_session.filters.fields.chips(),
         match_any: app.library_session.filters.tags_match_any,
         search_mode: app.tags.search_mode,
         semantic_model: semantic_model_name(app),
@@ -389,35 +475,27 @@ pub(super) fn tag_cloud_layer(app: &App, vh: f32) -> Element<'_, Message> {
         } else {
             &app.tags.semantic.search
         },
-        partial: if app.tags.search_mode == SearchMode::Tags {
-            crate::app::tag_search_partial(&app.tags.tag_search)
-        } else {
-            ""
-        },
+        partial,
+        excluding,
         semantic_pending: app.tags.semantic.pending,
         semantic_error: app.tags.semantic.error.as_deref(),
         semantic_ms: app.tags.semantic.query_ms + app.tags.semantic.search_ms,
         filtered_count: app.library_session.visible_count,
         sort_az: app.tags.sort_az,
+        ghost_room: app.tags.ghost_room.clone(),
         matching_tags_open: app.tags.matching_tags_open,
         entrance: if app.panels.arrange.is_some() {
             1.0
         } else {
-            app.tags.cloud_entrance.x * app.scene.open_fade()
+            app.tags.cloud_entrance.x * app.scene.chrome_fade()
         },
         scroll: app.tags.cloud_scroll.x,
         scroll_target: app.tags.cloud_scroll.target,
-        width: rect.width,
-        height: rect.height,
+        width: 0.0,
+        height: 0.0,
         scale,
         pal: &app.theme.palette,
-    })
-    .map(tag_intent_message);
-    container(iced::widget::mouse_area(cloud).on_press(Message::Noop))
-        .width(Length::Fill)
-        .align_x(Alignment::Start)
-        .padding(Padding { top: rect.y, left: rect.x, ..Padding::ZERO })
-        .into()
+    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ settings-search-note-found = { $count ->
 settings-search-note-top = { $count } 项设置中的前 { $shown } 项及其当前值。可在此更改，或在其原位置打开。
 settings-search-open = 打开
 settings-search-matched = 匹配“{ $terms }”
-settings-search-depends = 取决于 { $setting }。
 settings-search-key-space = 空格
 settings-search-key-enter = 回车
 settings-search-key-esc = Esc

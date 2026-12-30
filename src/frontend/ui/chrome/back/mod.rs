@@ -1,17 +1,20 @@
 mod actions;
 mod background;
 mod content;
+mod controls;
 mod geometry;
 mod layout;
 mod tests;
 mod view;
 
-pub use geometry::{back_bounds, back_contains};
+pub use controls::BackControl;
+pub use geometry::{back_bounds, back_contains, back_covers};
+#[cfg(test)]
+pub use layout::TOGGLE_INSET as BACK_TOGGLE_INSET;
 #[cfg(test)]
 pub use layout::back_layout_for;
 #[cfg(test)]
 pub(super) use layout::back_rise;
-pub use layout::{
-    BackLayout, TOGGLE_GAP as BACK_TOGGLE_GAP, TOGGLE_INSET as BACK_TOGGLE_INSET, back_layout,
-};
+pub use layout::{BackLayout, back_layout, fit_back};
+pub use view::back_seen;
 pub(super) use view::draw_back;

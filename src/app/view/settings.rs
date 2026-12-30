@@ -2,8 +2,7 @@ use iced::Element;
 
 use crate::frontend::settings;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message};
 
 pub(super) fn settings_layer(app: &App) -> Element<'_, Message> {
     crate::zone!("settings_layer");
@@ -23,11 +22,6 @@ pub(super) fn settings_layer(app: &App) -> Element<'_, Message> {
         entrance: app.panels.settings.entrance.x,
         palette: &app.theme.palette,
     };
-    if app.panels.settings.layout_studio
-        && settings::is_picker_layout_section(app.panels.settings.open_section)
-    {
-        return settings::picker_layout_workbench(&source, focus, chrome);
-    }
     let state = &app.panels.settings;
     let calm = settings::CalmCtx {
         open: state.open_section,
@@ -39,7 +33,6 @@ pub(super) fn settings_layer(app: &App) -> Element<'_, Message> {
         closing: state.closing_section,
     };
     settings::settings_workbench(settings::WorkbenchInput {
-        layouts: state.layouts,
         source,
         focus,
         chrome,
@@ -57,13 +50,14 @@ pub(super) fn settings_layer(app: &App) -> Element<'_, Message> {
                 .as_ref()
                 .map(|undo| (undo.kind, undo.path.as_str())),
         },
-        preview_path: app.selected_settings_preview_path(),
+        preview_path: app.settings_preview_path(),
         transition_preview: app.panels.transition_preview.handle.clone(),
         tab_transition: app.panels.settings.tab_anim.x,
         page_transition: app.panels.settings.section_anim.x,
         emblem_transition: app.panels.settings.emblem_anim.x,
         previous: app.panels.settings.previous.as_ref(),
         tab: &app.panels.settings.tab,
+        drawer: app.panels.settings.drawer,
         search_open: app.panels.settings.search_open,
         search_query: &app.panels.settings.search_query,
         search_results: &app.panels.settings.search_results,

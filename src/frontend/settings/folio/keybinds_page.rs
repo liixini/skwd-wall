@@ -3,8 +3,9 @@ mod tests;
 
 use std::borrow::Cow;
 
+use iced::widget::container::{self};
 use iced::widget::text::LineHeight;
-use iced::widget::{Space, column, container, mouse_area, scrollable, text_input};
+use iced::widget::{Space, mouse_area, scrollable, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
@@ -17,24 +18,26 @@ use crate::frontend::ui::calm::{
     self, KeyLook, Piece, Popover, SELECTED_TINT, SentenceSpec, Side, Token, tint,
 };
 use crate::frontend::ui::{
-    UI_FONT, bg_style, box_style, cached_line_width, end, folio_horizontal_rule, label,
-    legible_type_scale, logical_padding, outline_scroll, row, spaced_vbar,
+    UI_FONT, bg_style, box_style, cached_line_width, column, container, end, folio_horizontal_rule,
+    label, legible_type_scale, logical_padding, outline_scroll, row, spaced_vbar, start,
 };
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{capitals, tr, tr_args};
 
+use super::super::control_id::{self, MENU_INSTANCE};
 use super::super::keybinds::{
-    GROUPS_PER_COLUMN, KeysCtx, SHEET_GROUPS, keys_find_id, links_control, matches_query,
-    second_keys, second_keys_row, second_keys_token, second_summary, shared_key,
+    KeysCtx, SHEET_COLUMNS, keys_find_id, links_control, matches_query, second_keys,
+    second_keys_row, second_keys_token, second_summary, shared_key, starts_column,
 };
 use super::super::places::{LIST_KEY, listed, marked};
 use super::super::{ActionId, Control, Row, Section, SettingsFocus, SettingsMsg};
 use super::sections::{
     BODY, CUSTOM_KEY, Item, Paint, SURFACE, TokenSide, action_button, body_inset, body_scroll_id,
-    fitted_menu, row_widget_id, section_identity, section_widget_id, token_key,
+    fitted_menu, flowed, row_widget_id, section_identity, section_widget_id, token_key,
 };
+use crate::frontend::ui::probe::ControlTag;
 
 pub(super) const SHEET_GAP: f32 = 10.0;
-const COLUMNS: usize = SHEET_GROUPS.len().div_ceil(GROUPS_PER_COLUMN);
+const COLUMNS: usize = SHEET_COLUMNS.len();
 const ROW_CELLS: usize = 4;
 const TOOL_ITEMS: usize = 4;
 const CELL_GAPS: f32 = (ROW_CELLS - 1) as f32;
@@ -302,7 +305,7 @@ fn groups(section: &Section, map: &InputMap, keys: KeysCtx<'_>) -> Vec<Group> {
             groups.push(Group { title: row.title.clone(), lines: Vec::new() });
             continue;
         }
-        let rises = groups.len().is_multiple_of(GROUPS_PER_COLUMN);
+        let rises = !starts_column(groups.len().saturating_sub(1));
         let side = if rises { Side::AboveEnd } else { Side::BelowEnd };
         if let Some(group) = groups.last_mut() {
             group.lines.extend(line((flat, row), map, &clashes, keys, side));
@@ -331,15 +334,15 @@ pub(super) fn sheet<'a>(
 ) -> Element<'a, Message> {
     let paint = Paint { owner: section_identity(section.id), ..paint };
     let inset = logical_padding(0.0, 0.0, 0.0, paint.size(MARK_GUTTER));
-    let width = paint.body + body_inset(paint.scale) + paint.size(MARK_GUTTER);
+    let width = sheet_width(paint) + if paint.paged { 0.0 } else { paint.size(MARK_GUTTER) };
     let gaps = paint.size(SHEET.column_gap) * (COLUMNS - 1) as f32;
     let cell = (width - gaps) / COLUMNS as f32;
     let mut grid =
         row![].spacing(paint.size(SHEET.column_gap)).align_y(Alignment::Start).width(Length::Fill);
     let all = groups(section, map, keys);
-    let mut split = all.into_iter().peekable();
-    while split.peek().is_some() {
-        let groups: Vec<_> = split.by_ref().take(GROUPS_PER_COLUMN).collect();
+    let mut split = all.into_iter();
+    for column in SHEET_COLUMNS {
+        let groups: Vec<_> = split.by_ref().take(column.len()).collect();
         grid = grid.push(sheet_column(groups, cell, paint));
     }
     let hint = container(fixed_hint(paint)).padding(inset);
@@ -350,13 +353,23 @@ pub(super) fn sheet<'a>(
         .height(Length::Fill)
         .direction(spaced_vbar(paint.size(BODY.bar_gap)))
         .style(outline_scroll(paint.palette.outline));
-    let room =
-        paint.reading + paint.size(SURFACE.gap - SHEET_GAP) - paint.size(BODY.reading_margin);
     container(column![tool, body].spacing(paint.size(SHEET_GAP)).height(Length::Fill))
         .id(section_widget_id(section.id))
         .width(Length::Fill)
-        .height(Length::Fixed(room))
+        .height(sheet_height(paint))
         .into()
+}
+
+fn sheet_height(paint: Paint<'_>) -> Length {
+    if paint.paged {
+        return Length::Fill;
+    }
+    let spill = paint.size(SURFACE.gap - SHEET_GAP) - paint.size(BODY.reading_margin);
+    Length::Fixed(paint.reading + spill)
+}
+
+fn sheet_width(paint: Paint<'_>) -> f32 {
+    if paint.paged { paint.body } else { paint.body + body_inset(paint.scale) }
 }
 
 fn sheet_column(groups: Vec<Group>, cell: f32, paint: Paint<'_>) -> Element<'_, Message> {
@@ -381,7 +394,7 @@ fn sheet_column(groups: Vec<Group>, cell: f32, paint: Paint<'_>) -> Element<'_, 
         |chip: &Chip| if chip.look == KeyLook::Listening { parts(chip) } else { whole(chip) };
     let head = |text: &str| {
         cached_line_width(
-            &text.to_uppercase(),
+            &capitals(text),
             paint.size(SHEET.head) * legible_type_scale(1.0),
             UI_FONT,
         )
@@ -432,7 +445,7 @@ fn group_view(group: Group, columns: Columns, paint: Paint<'_>) -> Element<'_, M
     let [top, right, bottom, left] = SHEET.heading_pad.map(|px| paint.size(px));
     let head_ink = tint(ground, palette.surface_text, SHEET.head_alpha);
     let head = |key: &'static str, width: f32| {
-        container(label(tr(key).to_uppercase(), SHEET.head, paint.scale, head_ink))
+        container(label(capitals(tr(key)), SHEET.head, paint.scale, head_ink))
             .padding(Padding { bottom: paint.size(SHEET.head_drop), ..Padding::ZERO })
             .width(Length::Fixed(width))
     };
@@ -443,7 +456,7 @@ fn group_view(group: Group, columns: Columns, paint: Paint<'_>) -> Element<'_, M
     ]
     .spacing(paint.size(SHEET.cell_gap))
     .align_y(Alignment::End);
-    let second_width = line_width(&tr(SECOND_HEAD).to_uppercase(), SHEET.head, paint);
+    let second_width = line_width(&capitals(tr(SECOND_HEAD)), SHEET.head, paint);
     if second_width > columns.second {
         let borrowed = columns.or + paint.size(SHEET.cell_gap) + columns.second;
         heading = heading.push(head(SECOND_HEAD, borrowed).align_x(end()));
@@ -541,8 +554,7 @@ fn title_cell<'a>(
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
     let ink = palette.surface_text;
-    let text = label(title.to_string(), SHEET.title, paint.scale, ink)
-        .line_height(LineHeight::Relative(SHEET.title_leading));
+    let text = flowed(title.to_string(), SHEET.title, paint.scale, ink, SHEET.title_leading);
     let pad = Padding {
         top: paint.size(SHEET.title_pad),
         bottom: paint.size(SHEET.title_pad),
@@ -622,8 +634,13 @@ fn chip_cell<'a>(cell: ChipCell<'_, 'a>) -> Element<'a, Message> {
         side,
         content: capture_menu(title, slot, changed.then_some(default_text), paint),
     });
+    let tag = ControlTag::new(control_id::SURFACE, path).instance(slot);
+    let pieces = chip_pieces(key, chip, width, open, paint)
+        .into_iter()
+        .map(|piece| piece.control(tag.clone()))
+        .collect();
     let sentence = calm::sentence(SentenceSpec {
-        pieces: chip_pieces(key, chip, width, open, paint),
+        pieces,
         size: SHEET.chip,
         leading: SHEET.chip_leading,
         scale: paint.scale,
@@ -707,6 +724,7 @@ fn find_field<'a>(query: &'a str, focused: bool, paint: Paint<'a>) -> Element<'a
         .font(UI_FONT)
         .size(paint.size(SHEET.find_size) * legible_type_scale(1.0))
         .padding(Padding::ZERO)
+        .align_x(start())
         .width(Length::Fill)
         .style(move |_, _| {
             let mut style =
@@ -766,7 +784,7 @@ fn tool<'a>(
         }
     }
     let gaps = paint.size(SHEET.tool_gap) * TOOL_GAPS;
-    let room = paint.body + body_inset(paint.scale) - taken - gaps;
+    let room = sheet_width(paint) - taken - gaps;
     let label = line_width(tr(NAV_LABEL), SHEET.chip, paint);
     let wrapped = (label / 2.0 + paint.size(SHEET.wrap_slack)).ceil();
     let spare = label - wrapped;
@@ -830,9 +848,11 @@ fn second_keys_menu<'a>(
             lit: choice.map_or(on, |choice| choice == at),
             ink: palette.surface_text,
             message: Some(Message::Settings(SettingsMsg::Run(id.clone()))),
+            tag: Some(control_id::action_tag(id)),
             ..Item::default()
         });
     }
+    let opener = items.first().map(|(id, _)| control_id::action_tag(id).instance(MENU_INSTANCE));
     let shown = current.map_or_else(|| tr(NAV_CUSTOM), |keys| tr(keys.label_key()));
     let open = paint.calm.pop == Some(key) || choice.is_some();
     let popover = open.then(|| Popover {
@@ -841,12 +861,14 @@ fn second_keys_menu<'a>(
         content: fitted_menu(&[tr(NAV_HEADING)], menu, paint),
     });
     let token = calm::sentence(SentenceSpec {
-        pieces: vec![Piece::token(
-            key,
-            shown,
-            Token::Menu,
-            Message::Settings(SettingsMsg::OpenPop(key)),
-        )],
+        pieces: vec![{
+            let token =
+                Piece::token(key, shown, Token::Menu, Message::Settings(SettingsMsg::OpenPop(key)));
+            match opener {
+                Some(tag) => token.control(tag),
+                None => token,
+            }
+        }],
         size: SHEET.chip,
         leading: SHEET.chip_leading,
         scale: paint.scale,

@@ -1,59 +1,39 @@
-use super::bindings::vsfs_pipeline;
+use super::footage_resources::{OUTGOING, PLAYING};
 use super::model::{SandyTarget, SandyUniformRaw, ScenePipeline};
+use super::shaders::{BLIT_WGSL, SANDY_WGSL};
+use super::textures::{
+    FOOTAGE_BINDING, FOOTAGE_CHROMA_BINDING, FOOTAGE_LUMA_BINDING, OUTGOING_CHROMA_BINDING,
+    OUTGOING_LUMA_BINDING,
+};
+use crate::rendering::programs::{
+    ATLAS, Blueprint, EVERY_STAGE, FRAGMENT, FS_MAIN, PICTURE, Program, SAMPLER, Slots, UNIFORM,
+};
 
-pub(super) fn make_sandy_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("skwd sandy layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-        ],
-    })
-}
+pub(in crate::rendering) const SANDY: Blueprint = Blueprint {
+    label: "skwd sandy",
+    source: SANDY_WGSL,
+    entry: FS_MAIN,
+    vertices: &[],
+    slots: &SANDY_SLOTS,
+    format: None,
+    blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+};
+pub(in crate::rendering) const SANDY_BLIT: Blueprint =
+    Blueprint { label: "skwd sandy blit", source: BLIT_WGSL, slots: &BLIT_SLOTS, ..SANDY };
+
+pub(super) const SANDY_SLOTS: Slots = Slots {
+    label: "skwd sandy layout",
+    entries: &[
+        (0, EVERY_STAGE, UNIFORM),
+        (1, EVERY_STAGE, ATLAS),
+        (2, EVERY_STAGE, SAMPLER),
+        (FOOTAGE_BINDING, EVERY_STAGE, UNIFORM),
+        (FOOTAGE_LUMA_BINDING, EVERY_STAGE, PICTURE),
+        (FOOTAGE_CHROMA_BINDING, EVERY_STAGE, PICTURE),
+        (OUTGOING_LUMA_BINDING, EVERY_STAGE, PICTURE),
+        (OUTGOING_CHROMA_BINDING, EVERY_STAGE, PICTURE),
+    ],
+};
 
 pub(super) fn make_sandy_uniform(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -64,29 +44,10 @@ pub(super) fn make_sandy_uniform(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
-pub(super) fn make_sandy_blit_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("skwd sandy blit layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
+pub(super) const BLIT_SLOTS: Slots = Slots {
+    label: "skwd sandy blit layout",
+    entries: &[(0, FRAGMENT, PICTURE), (1, FRAGMENT, SAMPLER)],
+};
 
 impl ScenePipeline {
     pub(super) fn release_sandy_target(&mut self) {
@@ -96,29 +57,17 @@ impl ScenePipeline {
 
     pub(super) fn ensure_sandy(&mut self, device: &wgpu::Device) {
         if self.sandy_pipeline.is_none() {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("skwd sandy"),
-                source: wgpu::ShaderSource::Wgsl(
-                    include_str!("../../../../shaders/sandy.wgsl").into(),
-                ),
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("skwd sandy pipeline layout"),
-                bind_group_layouts: &[&self.sandy_layout],
-                push_constant_ranges: &[],
-            });
-            self.sandy_pipeline =
-                Some(vsfs_pipeline(device, "skwd sandy pipeline", &layout, &shader, self.format));
+            self.sandy_pipeline = Some(Program::Sandy.create(device, self.format));
         }
         if self.sandy_bind.is_none() {
             let near_view = self.near_tex.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             });
-            let preview_view =
-                self.preview_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let preview_out_view =
-                self.preview_out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let flat = wgpu::TextureViewDescriptor::default();
+            let [luma, chroma] = self.footage_planes(PLAYING).map(|plane| plane.create_view(&flat));
+            let [out_luma, out_chroma] =
+                self.footage_planes(OUTGOING).map(|plane| plane.create_view(&flat));
             self.sandy_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("skwd sandy bind"),
                 layout: &self.sandy_layout,
@@ -136,12 +85,24 @@ impl ScenePipeline {
                         resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&preview_view),
+                        binding: FOOTAGE_BINDING,
+                        resource: self.footage.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&preview_out_view),
+                        binding: FOOTAGE_LUMA_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&luma),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: FOOTAGE_CHROMA_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&chroma),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: OUTGOING_LUMA_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&out_luma),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: OUTGOING_CHROMA_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&out_chroma),
                     },
                 ],
             }));
@@ -149,22 +110,9 @@ impl ScenePipeline {
     }
 
     pub(super) fn ensure_sandy_blit(&mut self, device: &wgpu::Device) {
-        if self.sandy_blit_pipeline.is_some() {
-            return;
+        if self.sandy_blit_pipeline.is_none() {
+            self.sandy_blit_pipeline = Some(Program::SandyBlit.create(device, self.format));
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("skwd sandy blit"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../../../../shaders/sandy_blit.wgsl").into(),
-            ),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skwd sandy blit pipeline layout"),
-            bind_group_layouts: &[&self.sandy_blit_layout],
-            push_constant_ranges: &[],
-        });
-        self.sandy_blit_pipeline =
-            Some(vsfs_pipeline(device, "skwd sandy blit pipeline", &layout, &shader, self.format));
     }
 
     pub(super) fn ensure_sandy_target(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -187,7 +135,7 @@ impl ScenePipeline {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.sandy_blit_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("skwd sandy blit bind"),
-            layout: &self.sandy_blit_layout,
+            layout: &self.blit_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,

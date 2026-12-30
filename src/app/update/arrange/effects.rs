@@ -1,24 +1,31 @@
-use iced::{Point, Rectangle};
+use iced::{Point, Rectangle, Size};
 use serde_json::json;
 use skwd_config::keys::{filter_bar, selector};
 
 use super::{
-    COLOR_GROUP, COLOR_PREFIX, CSV_SEPARATOR, STEP_BUTTON, STEP_DENSITY, STEP_MOVE, STEP_ORDER,
-    STEP_SIZE, apply_rect, changed, controls, placement, record, restore, set_frame, snapshot,
-    visibility_key,
+    CSV_SEPARATOR, STEP_BUTTON, STEP_DENSITY, STEP_MOVE, STEP_ORDER, STEP_SIZE, apply_rect,
+    changed, controls, placement, record, restore, set_frame, snapshot,
 };
 use crate::app::App;
 use crate::domain::strand::Rect;
 use crate::frontend::arrange::{Effect, Step, Target};
 use crate::frontend::scene::layout::Mode;
+use crate::frontend::settings::Shift;
+use crate::frontend::ui::BarItem;
 
 fn rectangle(rect: Rect) -> Rectangle {
     Rectangle { x: rect.x, y: rect.y, width: rect.w, height: rect.h }
 }
 
+pub(super) fn pinned(app: &App, target: Target) -> bool {
+    target == Target::Bar && app.scene.mode == Mode::Lighthouse
+}
+
 pub(super) fn apply(app: &mut App, effects: Vec<Effect>) {
     for effect in effects {
         match effect {
+            Effect::Place(target, _) | Effect::Nudge(target, ..) if pinned(app, target) => {}
+            Effect::Commit(target, ..) if pinned(app, target) => release(app),
             Effect::Place(target, rect) => {
                 hold(app);
                 apply_rect(app, target, rectangle(rect));
@@ -49,7 +56,7 @@ pub(super) fn apply(app: &mut App, effects: Vec<Effect>) {
                 }
             }
             Effect::Abandon => settle(app),
-            Effect::Reorder(id, at) => reorder(app, &id, Point::new(at[0], at[1])),
+            Effect::Reorder { id, grab, at } => reorder(app, &id, grab.into(), at.into()),
             Effect::Drop => drop(app),
             Effect::Hide(id) => {
                 app.chrome.bar.reorder = None;
@@ -57,20 +64,7 @@ pub(super) fn apply(app: &mut App, effects: Vec<Effect>) {
                 hide(app, &id);
                 changed(app, STEP_BUTTON);
             }
-            Effect::Show(id, at) => {
-                show(app, &id);
-                if let Some(at) = at {
-                    hold(app);
-                    app.panels.arrange.as_mut().unwrap().shown = true;
-                    app.apply_layout();
-                    reorder(app, &id, Point::new(at[0], at[1]));
-                } else {
-                    changed(app, STEP_BUTTON);
-                }
-            }
             Effect::Layout(forward) => controls::layout(app, forward),
-            Effect::Spacing => controls::spacing(app),
-            Effect::Corners => controls::corners(app),
             Effect::Reset(target) => controls::reset(app, target),
             Effect::Message(message) => {
                 let _ = super::update(app, message);
@@ -97,83 +91,70 @@ fn hold(app: &mut App) {
 fn release(app: &mut App) {
     if let Some(session) = app.panels.arrange.as_mut() {
         session.gesture = None;
-        session.shown = false;
     }
 }
 
 pub(super) fn settle(app: &mut App) {
     app.chrome.bar.reorder = None;
     let Some(session) = app.panels.arrange.as_mut() else { return };
-    session.shown = false;
     if let Some(before) = session.gesture.take() {
         restore(app, &before);
     }
 }
 
-fn reorder(app: &mut App, id: &str, point: Point) {
+fn reorder(app: &mut App, id: &str, grab: Point, point: Point) {
     hold(app);
+    if app.chrome.bar.reorder.is_none() {
+        lift(app, id, grab);
+    }
     let (width, height) = app.scene.viewport;
-    if let Some(reorder) = app.chrome.bar.reorder.as_mut() {
-        if reorder.move_to(point) {
-            let (model, bar) = crate::app::view::filter_bar_target(app, width, height);
-            app.chrome.bar.reorder.as_mut().unwrap().retarget(&model, bar);
-        }
+    if app.chrome.bar.reorder.as_mut().is_some_and(|reorder| reorder.move_to(point)) {
+        let (model, bar) = crate::app::view::filter_bar_target(app, width, height);
+        app.chrome.bar.reorder.as_mut().unwrap().retarget(&model, bar);
+    }
+}
+
+fn lift(app: &mut App, id: &str, grab: Point) {
+    let (width, height) = app.scene.viewport;
+    let (model, bar) = crate::app::view::filter_bar_target(app, width, height);
+    if model.ring.is_some() {
         return;
     }
-    let (model, bar) = crate::app::view::filter_bar_target(app, width, height);
-    let Some(index) = model.items.iter().position(|item| item.edit_id().as_deref() == Some(id))
-    else {
-        return;
+    let held = |item: &BarItem| item.edit_id().as_deref() == Some(id);
+    let under = |item: &BarItem| {
+        let spot = Point::new(bar.x + item.x, bar.y + item.y);
+        held(item) && Rectangle::new(spot, Size::new(item.w, item.h)).contains(grab)
     };
-    let item = &model.items[index];
-    let pulled = app.panels.arrange.as_ref().is_some_and(|session| session.shown);
-    let origin = if pulled {
-        Point::new(bar.x + item.x + item.w / 2.0, bar.y + item.y + item.h / 2.0)
-    } else {
-        point
+    let mut items = model.items.iter();
+    let Some(index) = items.position(under).or_else(|| model.items.iter().position(held)) else {
+        return;
     };
     app.chrome.bar.reorder = crate::frontend::ui::ReorderPreview::new(
         model,
         bar,
         index,
-        origin,
+        grab,
         app.chrome.filter_bar_vertical && app.scene.mode != Mode::Sandy,
         app.config.ui_scale(),
         app.chrome.motion,
     );
-    if pulled && let Some(reorder) = app.chrome.bar.reorder.as_mut() {
-        reorder.move_to(point);
-    }
 }
 
 fn drop(app: &mut App) {
-    let shown = app.panels.arrange.as_ref().is_some_and(|session| session.shown);
     release(app);
-    let Some(reorder) = app.chrome.bar.reorder.as_mut() else {
-        if shown {
-            record(app, STEP_BUTTON);
-        }
-        return;
-    };
+    let Some(reorder) = app.chrome.bar.reorder.as_mut() else { return };
     reorder.finish();
-    let moved = reorder.changed();
-    let order = reorder.order();
+    let saved = reorder.saved_order(app.config.filter_bar_order());
+    let moved = saved.is_some();
     if reorder.finished() {
         app.chrome.bar.reorder = None;
     }
-    if moved {
-        let current = app.config.filter_bar_order();
-        let mut visible = order.iter();
-        let mut complete: Vec<_> = current
-            .iter()
-            .map(|id| if order.contains(id) { visible.next().unwrap().clone() } else { id.clone() })
-            .collect();
-        complete.extend(visible.cloned());
-        app.config.set_key(filter_bar::BUTTON_ORDER, json!(complete.join(CSV_SEPARATOR)));
+    if let Some(saved) = saved {
+        app.config.set_key(filter_bar::BUTTON_ORDER, json!(saved.join(CSV_SEPARATOR)));
         app.chrome.bar.cache.clear();
     }
-    if moved || shown {
-        changed(app, if shown { STEP_BUTTON } else { STEP_ORDER });
+    if moved {
+        changed(app, STEP_ORDER);
     }
 }
 
@@ -182,7 +163,7 @@ fn hide(app: &mut App, id: &str) {
         return;
     }
     if Target::floating(id).is_some() {
-        if let Some(path) = visibility_key(id) {
+        if let Some(path) = crate::frontend::ui::edit_id::visibility_key(id) {
             app.config.set_key(&path, json!(false));
         }
         return;
@@ -194,24 +175,42 @@ fn hide(app: &mut App, id: &str) {
     app.config.set_key(filter_bar::HIDDEN_BUTTONS, json!(hidden.join(CSV_SEPARATOR)));
 }
 
-fn show(app: &mut App, id: &str) {
-    let mut hidden = app.config.filter_bar_hidden_buttons();
-    if id.starts_with(COLOR_PREFIX) && !app.config.filter_show(COLOR_GROUP) {
-        for bucket in 0..=crate::frontend::ui::edit_id::COLOR_CLEAR_INDEX {
-            let key = if bucket == crate::frontend::ui::edit_id::COLOR_CLEAR_INDEX {
-                crate::frontend::ui::edit_id::COLOR_CLEAR.to_owned()
-            } else {
-                format!("{COLOR_PREFIX}{bucket}")
-            };
-            if !hidden.contains(&key) {
-                hidden.push(key);
-            }
+pub(super) fn bar_buttons(app: &App) -> Vec<(String, String)> {
+    let (model, _) =
+        crate::app::view::filter_bar_target(app, app.scene.viewport.0, app.scene.viewport.1);
+    let titled = |id: &str| {
+        let item = model.items.iter().find(|item| item.edit_id().as_deref() == Some(id))?;
+        Some((id.to_owned(), item.edit_title()))
+    };
+    let ids: Vec<String> = match model.facets.as_ref() {
+        Some(layout) => layout.sequence.clone(),
+        None => model.items.iter().filter_map(BarItem::edit_id).collect(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    ids.iter().filter(|id| seen.insert(id.as_str())).filter_map(|id| titled(id)).collect()
+}
+
+pub(in crate::app) fn move_button(app: &mut App, id: &str, shift: Shift) {
+    let Some(session) = app.panels.arrange.as_ref() else { return };
+    let shown: Vec<&str> = session.buttons.iter().map(|(id, _)| id.as_str()).collect();
+    let Some(at) = shown.iter().position(|each| *each == id) else { return };
+    let next = match shift {
+        Shift::Earlier => at.checked_sub(1),
+        Shift::Later => at.checked_add(1),
+    };
+    let Some(other) = next.and_then(|next| shown.get(next)).map(|other| (*other).to_owned()) else {
+        return;
+    };
+    let mut saved = app.config.filter_bar_order();
+    for each in &shown {
+        if !saved.iter().any(|kept| kept == each) {
+            saved.push((*each).to_owned());
         }
     }
-    hidden.retain(|item| item != id);
-    app.config.set_key(filter_bar::HIDDEN_BUTTONS, json!(hidden.join(CSV_SEPARATOR)));
-    if let Some(path) = visibility_key(id) {
-        app.config.set_key(&path, json!(true));
+    let place = |wanted: &str| saved.iter().position(|kept| kept == wanted);
+    if let (Some(from), Some(to)) = (place(id), place(&other)) {
+        saved.swap(from, to);
     }
+    app.config.set_key(filter_bar::BUTTON_ORDER, json!(saved.join(CSV_SEPARATOR)));
     app.chrome.bar.cache.clear();
 }

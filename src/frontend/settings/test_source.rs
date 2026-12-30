@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use paper_control::transitions::{COLOURABLE_TRANSITIONS, TransitionColours};
+
 use crate::contracts::settings::{
     ExclusionScope, GraphicsCard, GraphicsTier, Overview, OverviewMemo, ProfileState,
-    ProfileStates, SavedLayouts, Scan, SettingsSource, keys, schema,
+    ProfileStates, SavedLayouts, Scan, SettingsSource, ThemeColours, colour_key, keys, schema,
 };
 use crate::domain::input::InputMap;
 use crate::frontend::settings::{PlaceSource, RuntimeStatus};
@@ -26,7 +28,7 @@ pub(crate) fn place_source(cfg: &dyn SettingsSource) -> PlaceSource<'_> {
         cfg,
         themes: &[],
         folders: &[],
-        analysis: "",
+        model_task: &crate::contracts::settings::ModelTask::Idle,
         backends: &[],
         runtime: RuntimeStatus::default(),
     }
@@ -201,6 +203,12 @@ impl FakeSettingsSource {
         self
     }
 
+    pub(crate) fn with_colour_sources(self, source: &str) -> Self {
+        COLOURABLE_TRANSITIONS.iter().fold(self, |cfg, transition| {
+            cfg.with_text(&colour_key(transition.id, keys::transition::COLOR_SOURCE), source)
+        })
+    }
+
     pub(crate) fn with_array_len(mut self, path: &str, length: usize) -> Self {
         self.lengths.insert(path.to_string(), length);
         self
@@ -271,6 +279,12 @@ impl SettingsSource for FakeSettingsSource {
             folders.push(videos);
         }
         folders
+    }
+
+    fn smb_folders(&self) -> Vec<String> {
+        (0..self.array_len(keys::library::SMB_FOLDERS))
+            .map(|index| self.text(&format!("{}.{index}", keys::library::SMB_FOLDERS)))
+            .collect()
     }
 
     fn exclusion_scopes(&self) -> Vec<ExclusionScope> {
@@ -387,6 +401,14 @@ impl SettingsSource for FakeSettingsSource {
 
     fn overview(&self, stamp: u64, scan: Scan<'_>) -> Arc<Overview> {
         self.overview.get(stamp, scan)
+    }
+
+    fn transition_colours(&self, palette: Option<&ThemeColours>) -> TransitionColours {
+        let mut root = serde_json::json!({});
+        for (path, value) in &self.text {
+            skwd_config::set(&mut root, path, serde_json::json!(value));
+        }
+        skwd_config::transition_colours(&root, palette)
     }
 
     fn effective_video_idle_seconds(&self) -> u32 {

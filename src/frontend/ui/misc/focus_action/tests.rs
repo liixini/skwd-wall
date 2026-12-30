@@ -47,3 +47,25 @@ fn outside_press_blurs_focus() {
     blur_pointer_focus(&mut state, &press, outside, bounds);
     assert!(!state.focused);
 }
+
+#[test]
+fn presses_outside_only() {
+    let bounds = Rectangle { x: 10.0, y: 10.0, width: 40.0, height: 30.0 };
+    let inside = iced::Point::new(20.0, 20.0);
+    let outside = iced::Point::new(80.0, 80.0);
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let finger =
+        |position| Event::Touch(touch::Event::FingerPressed { id: touch::Finger(0), position });
+    let cases = [
+        (&press, mouse::Cursor::Available(inside), false),
+        (&press, mouse::Cursor::Available(outside), true),
+        (&press, mouse::Cursor::Unavailable, true),
+        (&release, mouse::Cursor::Available(outside), false),
+        (&finger(inside), mouse::Cursor::Unavailable, false),
+        (&finger(outside), mouse::Cursor::Unavailable, true),
+    ];
+    for (event, cursor, expected) in cases {
+        assert_eq!(pointer_outside(event, cursor, bounds), expected, "{event:?}");
+    }
+}

@@ -1,4 +1,5 @@
 mod constants;
+mod controls;
 mod helpers;
 pub(crate) mod input;
 mod lifecycle;
@@ -11,7 +12,7 @@ pub(crate) mod scene;
 mod settings_source;
 mod startup;
 mod state;
-mod tests;
+pub(crate) mod tests;
 mod theme_bar;
 mod ui_ids;
 mod update;
@@ -30,14 +31,12 @@ pub use view::{view, view_single};
 pub(crate) use constants::PALETTE_CACHE_CAP;
 pub(crate) use constants::WE_THUMBNAILS_TASK;
 pub(crate) use helpers::{
-    apply_browser_defaults, apply_task, begin_card_tag_edit, browser_key_nav, browser_select,
-    browser_wall_params, commit_mass_tags, commit_pending_tag, ghost_completion,
-    mass_tag_suggestions, open_effects, remove_tag_at, sync_card_tag_input, toggle_card_tag_drawer,
-    toggle_favourite, toggle_hidden,
+    apply_browser_defaults, apply_task, begin_card_tag_edit, begin_card_text, browser_key_nav,
+    browser_select, browser_wall_params, commit_mass_tags, commit_pending_tag, ghost_completion,
+    mass_tag_suggestions, open_effects, pick_task, remove_tag_at, save_card_text,
+    sync_card_tag_input, toggle_card_tag_drawer, toggle_favourite, toggle_hidden,
 };
-pub(crate) use policy::{
-    empty_library_hint, needs_list_refresh, scene_visibility, version_mismatch,
-};
+pub(crate) use policy::{empty_library_hint, needs_list_refresh, version_mismatch};
 pub(crate) use runtime::TOAST_MS;
 #[cfg(test)]
 pub(crate) use startup::startup_filters;
@@ -47,15 +46,16 @@ pub(crate) use state::PaneScroll;
 pub(crate) use state::ThemeAuditionPreview;
 pub(crate) use state::edit_history::EditHistory;
 use state::{
-    AppRuntimeState, ChromeState, DaemonState, DemoSession, InputState, LibrarySession,
+    AppRuntimeState, ChromeState, DaemonState, Deferred, DemoSession, InputState, LibrarySession,
     PanelsState, PreviewResources, SourceBrowserState, TagState, ThemeState,
 };
 pub(crate) use state::{LibraryLoad, Pending};
 #[cfg(test)]
 pub(crate) use theme_bar::{SWATCH_CELL, SWATCH_STACK_GAP, swatch_height};
-pub(crate) use theme_bar::{swatch_available, swatch_bounds, swatch_on, swatch_overlay};
+pub(crate) use theme_bar::{swatch_bounds, swatch_on, swatch_overlay, swatch_width};
 pub(crate) use ui_ids::{
-    mass_tag_input_id, sync_library_search, tag_input_id, tag_query_id, tag_search_partial,
+    card_text_input_id, mass_tag_input_id, sync_library_search, tag_input_id, tag_query_id,
+    tag_search_partial,
 };
 pub(crate) use update::effects_do_preview;
 #[cfg(test)]

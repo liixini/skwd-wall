@@ -233,6 +233,7 @@ fn format_message(bundle: &Bundle, key: &str, args: Option<&FluentArgs<'_>>) -> 
     value.into_owned()
 }
 
+const TURKISH: &str = "tr-TR";
 static SELECTED: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(test)]
@@ -241,10 +242,15 @@ thread_local! {
 }
 
 #[cfg(test)]
+pub fn pin_language(requested: Option<&str>) {
+    THREAD_LANGUAGE.set(requested.map(language_index));
+}
+
+#[cfg(test)]
 pub fn with_language<T>(requested: &str, body: impl FnOnce() -> T) -> T {
-    THREAD_LANGUAGE.set(Some(language_index(requested)));
+    pin_language(Some(requested));
     let out = body();
-    THREAD_LANGUAGE.set(None);
+    pin_language(None);
     out
 }
 static AUTOMATIC: LazyLock<u8> = LazyLock::new(|| {
@@ -293,17 +299,44 @@ pub fn active_tag() -> &'static str {
     LANGUAGES[active_index()].tag
 }
 
+pub fn capitals(text: &str) -> String {
+    if active_tag() != TURKISH {
+        return text.to_uppercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            'i' => out.push('İ'),
+            'ı' => out.push('I'),
+            _ => out.extend(ch.to_uppercase()),
+        }
+    }
+    out
+}
+
 pub fn catalog() -> &'static Catalog {
     let index = active_index();
     CATALOGS[index].get_or_init(|| Catalog::for_locale(LANGUAGES[index].tag))
 }
 
+#[cfg(not(test))]
 pub fn format(key: &str, args: &FluentArgs<'_>) -> String {
     catalog().format(key, Some(args))
 }
 
+#[cfg(test)]
+pub fn format(key: &str, args: &FluentArgs<'_>) -> String {
+    super::pseudo::stretch(catalog().format(key, Some(args)))
+}
+
+#[cfg(not(test))]
 pub fn tr(key: &'static str) -> &'static str {
     catalog().text(key)
+}
+
+#[cfg(test)]
+pub fn tr(key: &'static str) -> &'static str {
+    super::pseudo::stretch_static(catalog().text(key))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

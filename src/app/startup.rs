@@ -1,14 +1,15 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use skwd_config::corners;
+use skwd_config::{borders, corners};
 
+use crate::contracts::capabilities::GraphicsTier;
 use crate::contracts::preview::UploadQueue;
 use crate::domain::library::filter::Filters;
 use crate::frontend::animation::MotionProfile;
 use crate::frontend::scene::layout::{
-    CardCorners, ExtraParams, GridLayout, GridParams, HexCurve, HexParams, HexShape, MIN_HEX_R,
-    Mode, SliceParams, StageParams,
+    CardBorders, CardCorners, ExtraParams, GridLayout, GridParams, HexCurve, HexParams, HexShape,
+    MIN_HEX_R, Mode, SliceParams, StageParams,
 };
 use crate::frontend::theme::Palette;
 use crate::infrastructure::config::Config;
@@ -23,6 +24,7 @@ use super::{
 };
 
 const BAR_ENV: &str = "SKWD_WALL_BAR";
+const PROBE_THREAD: &str = "skwd-gpu-probe";
 
 static WAKE_RX: OnceLock<Mutex<Option<UnboundedReceiver<Wake>>>> = OnceLock::new();
 static WAKE_TX: OnceLock<Mutex<Option<UnboundedSender<Wake>>>> = OnceLock::new();
@@ -38,7 +40,8 @@ pub(super) fn take_wake_receiver() -> Option<UnboundedReceiver<Wake>> {
 impl Default for App {
     fn default() -> Self {
         crate::infrastructure::observability::log_startup_checkpoint("app_construct_start");
-        let app = Self::with_config(Config::load());
+        let mut app = Self::with_config(Config::load());
+        app.scene.hold_cards(true);
         crate::infrastructure::observability::log_startup_checkpoint("app_construct_done");
         app
     }
@@ -50,7 +53,7 @@ impl App {
     }
 
     pub(super) fn with_config_using(
-        config: Config,
+        mut config: Config,
         start_daemon: impl FnOnce(UnboundedSender<Wake>) -> DaemonClient,
     ) -> Self {
         crate::i18n::set_language(&config.str_path(skwd_config::keys::general::LANGUAGE));
@@ -63,13 +66,16 @@ impl App {
         if stale_rx.is_some() {
             log::warn!("wake channel rebuilt: control routes to the newest App instance");
         }
+        config.wake_after_saves(tx.clone());
         let uploads: UploadQueue = Arc::new(Mutex::new(Vec::new()));
         let pool = DecodePool::start(uploads.clone(), tx.clone(), 6);
         spawn_selftest(&tx);
         spawn_hud_ticker(&tx);
+        spawn_graphics_probe(&tx);
         let daemon = DaemonState::new(start_daemon(tx.clone()));
-        let palette =
-            Palette::from_spec(&crate::infrastructure::theme::load_palette(&config.cache_dir()));
+        let colors = crate::infrastructure::theme::read_palette(&config.cache_dir());
+        let spec = colors.as_ref().map(crate::infrastructure::theme::decode_palette);
+        let palette = Palette::from_spec(&spec.unwrap_or_default());
         let motion = MotionProfile::new(
             config.motion_fast_ms(),
             config.motion_standard_ms(),
@@ -83,7 +89,7 @@ impl App {
         crate::infrastructure::observability::log_startup_checkpoint("pre_scene_init");
         let mut browser_layout = layout_params(&config);
         browser_layout.grid = browser_wall_params(&config);
-        let scene = init_scene(&config, tx.clone());
+        let scene = init_scene(&config);
         crate::infrastructure::observability::log_startup_checkpoint("scene_init_done");
         let wallpaper_dir = config.wallpaper_dir();
         let video_dir = config.video_dir();
@@ -91,8 +97,7 @@ impl App {
         #[cfg(not(test))]
         crate::infrastructure::observability::timing::init(&config.cache_dir());
         let filter_bar_mode = config.filter_bar_visibility();
-        let filter_bar_vertical =
-            config.filter_bar_orientation() == "vertical" && scene.mode != Mode::Sandy;
+        let filter_bar_vertical = crate::app::view::layout::bar_vertical(&config, scene.mode);
         let search_mode = if config.flag_default_true(skwd_config::keys::semantic::ENABLED) {
             SearchMode::from_config(
                 &config.str_path(skwd_config::keys::tagging::DEFAULT_SEARCH_MODE),
@@ -106,9 +111,9 @@ impl App {
                 tx.clone(),
             ),
             daemon,
-            preview_resources: PreviewResources::new(pool, uploads),
+            preview_resources: PreviewResources::new(pool, uploads, Arc::new(tx.clone())),
             config,
-            theme: ThemeState::new(&palette, motion),
+            theme: ThemeState { colors, ..ThemeState::new(&palette, motion) },
             library_session: LibrarySession::new(filters, wallpaper_dir, video_dir),
             scene,
             chrome: ChromeState::new(
@@ -118,24 +123,18 @@ impl App {
                 motion,
             ),
             panels: PanelsState::default(),
-            source_browser: SourceBrowserState::new(
-                motion,
-                (
-                    browser_layout.slices,
-                    browser_layout.grid,
-                    browser_layout.hex,
-                    browser_layout.extra,
-                ),
-                tx,
-            ),
+            source_browser: SourceBrowserState::new(motion, &browser_layout, tx),
             input: InputState::default(),
             tags: TagState::with_search_mode(search_mode),
         };
+        app.runtime_state.start_command = crate::infrastructure::runtime::startup_command();
+        app.runtime_state.gpu.seen = skwd_config::configured_gpu_device(app.config.root());
         app.apply_motion_speeds();
         app.reload_bindings();
         app.apply_search_default();
         if std::env::var_os("SKWD_WALL_SETTINGS").is_some() {
             app.panels.settings.open = true;
+            app.check_we_assets();
             app.init_settings_inputs();
         }
         if std::env::var_os("SKWD_WALL_BROWSER").is_some() {
@@ -173,6 +172,22 @@ fn spawn_selftest(tx: &UnboundedSender<Wake>) {
     });
 }
 
+fn spawn_graphics_probe(tx: &UnboundedSender<Wake>) {
+    if cfg!(test) || crate::infrastructure::capabilities::remembered_card().is_some() {
+        return;
+    }
+    let probe_tx = tx.clone();
+    let spawned = crate::infrastructure::runtime::driver::spawn(PROBE_THREAD, move || {
+        crate::infrastructure::capabilities::graphics_card(
+            &crate::rendering::capabilities::WgpuGraphicsProbe,
+        );
+        let _ = probe_tx.unbounded_send(Wake::Graphics);
+    });
+    if let Err(error) = spawned {
+        log::error!("gpu tier probe: thread failed: {error}");
+    }
+}
+
 fn spawn_hud_ticker(tx: &UnboundedSender<Wake>) {
     if !crate::infrastructure::observability::metrics::hud_active() {
         return;
@@ -188,7 +203,7 @@ fn spawn_hud_ticker(tx: &UnboundedSender<Wake>) {
     });
 }
 
-fn init_scene(config: &Config, tx: UnboundedSender<Wake>) -> SceneCore {
+fn init_scene(config: &Config) -> SceneCore {
     let layout = layout_params(config);
     let mut scene =
         SceneCore::new(layout.mode, layout.slices, layout.grid, layout.hex, &layout.extra);
@@ -202,20 +217,18 @@ fn init_scene(config: &Config, tx: UnboundedSender<Wake>) -> SceneCore {
     scene.set_open_fade_from(config.open_fade_from());
     scene.set_launch_animation(&config.launch_animation());
     scene.await_window();
-    scene.set_wake(tx);
     scene.set_preview_config(
         config.video_preview_enabled(),
         config.video_preview_delay_ms(),
         config.video_preview_fps(),
     );
     scene.set_sandy_res_scale(config.sandy_res_scale());
-    let graphics = crate::infrastructure::capabilities::graphics_card(
-        &crate::rendering::capabilities::WgpuGraphicsProbe,
-    );
+    let tier = crate::infrastructure::capabilities::remembered_card()
+        .map_or(GraphicsTier::Other, |card| card.tier);
     scene.set_sandy_lod(crate::rendering::capabilities::effective_lod(
         config.sandy_lod(),
         config.sandy_lod_auto(),
-        graphics.tier,
+        tier,
     ));
     let flip_name = config.str_path(skwd_config::keys::selector::FLIP_EFFECT);
     if let Some(id) = EFFECT_NAMES.iter().position(|&name| name == flip_name) {
@@ -252,6 +265,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
         edge_tilt: config.slice_edge_tilt(),
         visible_count: config.visible_count(),
         corners: card_corners(config, &corners::SLICES),
+        borders: card_borders(config, &borders::SLICES),
         parallax: config.slice_parallax(),
         shadows: config.slice_shadows(),
         wobble: config.slice_wobble(),
@@ -262,6 +276,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
         sp.slice_h = config.depth_height();
         sp.visible_count = config.depth_count() as usize;
         sp.corners = card_corners(config, &corners::DEPTH);
+        sp.borders = card_borders(config, &borders::DEPTH);
         sp.skew = config.depth_skew();
     }
     let [
@@ -282,7 +297,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
         gap_x: config.grid_gap_x(),
         gap_y: config.grid_gap_y(),
         corners: card_corners(config, &corners::GRID),
-        border_width: config.grid_border_width(),
+        borders: card_borders(config, &borders::GRID),
         layout: GridLayout::from_key(&config.grid_layout()),
         stagger: config.grid_stagger(),
         selected_scale: config.grid_selected_scale(),
@@ -333,6 +348,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
         orbit_radius: config.hex_orbit_radius(),
         twist: config.hex_twist(),
         scatter: config.hex_scatter(),
+        borders: card_borders(config, &borders::HEX),
         stage: StageParams {
             offset_x: hex_x,
             offset_y: hex_y,
@@ -359,6 +375,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
             count: config.collection_count(),
             tilt: config.collection_tilt(),
             corners: card_corners(config, &corners::COLLECTION),
+            borders: card_borders(config, &borders::COLLECTION),
             speed: config.collection_speed(),
         },
 
@@ -383,6 +400,7 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
             swap_style: config.sandy_swap_style_index(),
             skew: config.sandy_skew(),
             corners: card_corners(config, &corners::SLICES),
+            borders: card_borders(config, &borders::SANDY),
             edge_speed: config.sandy_edge_speed(),
             ring_size: config.sandy_ring_size(),
             ring_spin: config.sandy_ring_spin(),
@@ -394,12 +412,36 @@ pub(crate) fn layout_params(config: &Config) -> LayoutParams {
             video_out_live: config.sandy_video_out_live(),
         },
         hand: hand_params(config),
+        lighthouse: crate::frontend::scene::lighthouse::LighthouseParams {
+            edge: config.lighthouse_edge(),
+            slices: config.lighthouse_slices(),
+            scroll: config.lighthouse_scroll(),
+            exit: config.lighthouse_exit(),
+            look: config.lighthouse_look(),
+            swap: config.lighthouse_swap(),
+            preview: config.lighthouse_preview(),
+            borders: card_borders(config, &borders::LIGHTHOUSE),
+            scale: config.ui_scale(),
+        },
+        crescents: crate::frontend::scene::crescents::CrescentsParams {
+            preview: config.crescents_preview(),
+            exit: config.crescents_exit(),
+        },
+        bias: crate::frontend::scene::bias::BiasParams {
+            swap: config.bias_swap(),
+            exit: config.bias_exit(),
+            origin: config.bias_origin(),
+        },
     };
     LayoutParams { mode, slices: sp, grid: gp, hex: hp, extra: xp }
 }
 
 fn card_corners(config: &Config, keys: &corners::CornerKeys) -> CardCorners {
     CardCorners::read(&config.corners(keys))
+}
+
+fn card_borders(config: &Config, keys: &borders::BorderKeys) -> CardBorders {
+    CardBorders::read(&config.borders(keys))
 }
 
 fn hand_params(config: &Config) -> crate::frontend::scene::hand::HandParams {
@@ -417,6 +459,7 @@ fn hand_params(config: &Config) -> crate::frontend::scene::hand::HandParams {
         fan_roll: config.hand_fan_roll(),
         arch: config.hand_arch(),
         corners: card_corners(config, &corners::HAND),
+        borders: card_borders(config, &borders::HAND),
         skew: config.hand_skew(),
         blur: config.hand_backdrop_blur(),
         axis: Axis::from_key(&config.hand_ribbon_axis()),
@@ -435,15 +478,16 @@ fn hand_params(config: &Config) -> crate::frontend::scene::hand::HandParams {
 }
 
 pub(crate) fn startup_filters(config: &Config) -> Filters {
+    let state = &config.state;
     let mut filters = if config.filter_bar_sticky() {
         Filters {
-            color: config.last_filter_color(),
-            kind: config.last_filter_kind(),
+            color: state.last_filter_color(),
+            kind: state.last_filter_kind(),
             folder: config.last_filter_folder(),
-            sort: config.last_filter_sort(),
-            orient: config.last_filter_orient(),
-            resolution: config.last_filter_resolution(),
-            favourites_only: config.last_filter_favourites(),
+            sort: state.last_filter_sort(),
+            orient: state.last_filter_orient(),
+            resolution: state.last_filter_resolution(),
+            favourites_only: state.last_filter_favourites(),
             ..Filters::default()
         }
     } else {

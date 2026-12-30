@@ -42,11 +42,13 @@ pub enum InputAction {
     Apply,
     Flip,
     Reveal,
+    Peek,
     Favourite,
     Effects,
     Studio,
     ColourStudio,
     Widgets,
+    LayoutStudio,
     SceneProperties,
     Playlists,
     Settings,
@@ -89,16 +91,18 @@ pub enum InputAction {
 }
 
 impl InputAction {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 50] = [
         Self::Select,
         Self::Apply,
         Self::Flip,
         Self::Reveal,
+        Self::Peek,
         Self::Favourite,
         Self::Effects,
         Self::Studio,
         Self::ColourStudio,
         Self::Widgets,
+        Self::LayoutStudio,
         Self::SceneProperties,
         Self::Playlists,
         Self::Settings,
@@ -146,11 +150,13 @@ impl InputAction {
             Self::Apply => "enter",
             Self::Flip => "right-click",
             Self::Reveal => "v",
+            Self::Peek => super::trigger::SPACE,
             Self::Favourite => "f",
             Self::Effects => "ctrl+click",
             Self::Studio => "shift+right-click",
             Self::ColourStudio => "c",
             Self::Widgets => "e",
+            Self::LayoutStudio => "shift+l",
             Self::SceneProperties => "shift+w",
             Self::Playlists => "p",
             Self::Settings => "shift+s",
@@ -198,6 +204,8 @@ impl InputAction {
             | Self::TypeNext
             | Self::ModePrev
             | Self::ModeNext
+            | Self::Peek
+            | Self::LayoutStudio
             | Self::RandomApply => InputScope::Picker,
             Self::Autocomplete => InputScope::Fields,
             Self::SearchMode => InputScope::Search,
@@ -209,6 +217,28 @@ impl InputAction {
             | Self::SourceBing => InputScope::Downloads,
             _ => InputScope::Everywhere,
         }
+    }
+
+    pub const fn repeats(self) -> bool {
+        matches!(
+            self,
+            Self::NavLeft
+                | Self::NavRight
+                | Self::NavUp
+                | Self::NavDown
+                | Self::PageBack
+                | Self::PageForward
+                | Self::ColorPrev
+                | Self::ColorNext
+                | Self::FolderPrev
+                | Self::FolderNext
+                | Self::TypePrev
+                | Self::TypeNext
+                | Self::SortPrev
+                | Self::SortNext
+                | Self::ModePrev
+                | Self::ModeNext
+        )
     }
 
     pub const fn targets_card(self) -> bool {

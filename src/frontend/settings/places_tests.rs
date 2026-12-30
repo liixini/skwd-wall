@@ -1,5 +1,6 @@
 use super::*;
 use crate::contracts::settings::keys;
+use crate::frontend::settings::category;
 use crate::frontend::settings::test_source::{FakeSettingsSource, place_source as source};
 
 fn fixtures() -> Vec<FakeSettingsSource> {
@@ -24,30 +25,6 @@ fn no_legacy_places() {
     let legacy: Vec<_> =
         PLACES.iter().filter(|spec| composer(spec.key).is_none()).map(|spec| spec.key).collect();
     assert!(legacy.is_empty(), "{legacy:?}");
-}
-
-#[test]
-fn routes_reach_places() {
-    for (tab, place) in [
-        ("picker", place::LAYOUT),
-        ("search", place::BAR),
-        ("filter", place::BAR),
-        ("position", place::LAYOUT),
-        ("motion", place::LAYOUT),
-        ("displays", place::WALLPAPERS),
-        ("playback", place::WALLPAPERS),
-        ("transitions", place::WALLPAPERS),
-        ("theme", place::COLOURS),
-        ("integrations", place::COLOURS),
-        ("performance", place::SYSTEM),
-        ("language", place::SYSTEM),
-        ("app", place::SYSTEM),
-        ("library", place::LIBRARY),
-        ("keybinds", place::KEYBINDS),
-    ] {
-        assert_eq!(canonical_place(tab), Some(place), "{tab}");
-    }
-    assert_eq!(canonical_place("editorial"), None);
 }
 
 #[test]

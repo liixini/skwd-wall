@@ -204,3 +204,57 @@ fn browser_near_cap_page() {
     assert_eq!(spec.far_cap, far_slots_per_layer(spec.size) * spec.far_initial_layers);
     assert!(spec.far_cap >= 3 * cols * (rows + 1));
 }
+
+fn drawn(tier: u32, layer: u32, uv: [f32; 2]) -> InstanceRaw {
+    let mut body = InstanceRaw::default();
+    body.misc[..2].copy_from_slice(&[tier, layer]);
+    body.uv[..2].copy_from_slice(&uv);
+    body
+}
+
+#[test]
+fn held_tiles_stay() {
+    for id in [0, 13, 65, 66, 131] {
+        let mut atlas = AtlasMap::with_budget(10_000, budget(false));
+        let (uv, _, layer) = atlas.far_uv(id);
+        atlas.hold([drawn(FAR, layer, uv)].iter());
+        let taken: Vec<_> = (0..200).filter_map(|idx| atlas.far.acquire(idx)).collect();
+        assert!(!taken.contains(&id), "{id}");
+        assert_eq!(taken.len() as u32, RGBA_FAR_CAP - 1);
+        atlas.hold(std::iter::empty());
+        assert_eq!(atlas.far.acquire(200), Some(id));
+    }
+}
+
+#[test]
+fn carry_moves_ready_tiles() {
+    let mut atlas = AtlasMap::with_budget(3, budget(false));
+    for idx in 0..3 {
+        atlas.far.acquire(idx);
+    }
+    atlas.far.mark_ready(1);
+    atlas.far.mark_ready(2);
+    let (uv, _, layer) = atlas.far_uv(1);
+    atlas.hold([drawn(FAR, layer, uv)].iter());
+    atlas.carry(2, |idx| (idx != 1).then(|| idx.saturating_sub(1)));
+
+    assert_eq!(atlas.far.ready(1), Some(2));
+    assert!(!atlas.far.is_known(0));
+    assert_eq!(atlas.far.acquire(0), Some(0));
+    atlas.far.pin(1);
+    assert_eq!(atlas.far.acquire(9), None);
+    atlas.hold(std::iter::empty());
+    assert_eq!(atlas.far.acquire(9), Some(1));
+}
+
+#[test]
+fn carry_stays_in_budget() {
+    let mut atlas = AtlasMap::with_budget(3, budget(false));
+    for _ in 0..50 {
+        atlas.hold([drawn(NEAR, 1, [0.0; 2])].iter());
+        atlas.carry(500, |_| None);
+    }
+    assert_eq!(atlas.far.capacity(), RGBA_FAR_CAP);
+    assert_eq!(atlas.far_layers, RGBA_FAR_LAYERS);
+    assert_eq!(atlas.near.capacity(), RGBA_NEAR_CAP);
+}

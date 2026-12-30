@@ -135,6 +135,8 @@ fn decode_row(row: &wall_proto::WallpaperItem, paths: LibraryPaths<'_>) -> Optio
         height: row.height.unwrap_or(0),
         filesize: row.filesize.unwrap_or(0),
         duration_ms: row.duration_ms.unwrap_or(0),
+        scene_clip: row.scene_clip.clone().unwrap_or_default(),
+        poster_ms: row.poster_ms,
     })
 }
 

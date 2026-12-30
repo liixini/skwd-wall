@@ -37,6 +37,18 @@ impl BrowserBar<'_> {
         best.map(|(_, index)| index)
     }
 
+    pub fn marks(&self) -> Vec<(crate::frontend::ui::probe::ControlTag, Rectangle)> {
+        use crate::frontend::ui::probe::Pressable;
+        self.items()
+            .iter()
+            .filter(|(_, action)| !matches!(action, BrowserAct::Label))
+            .filter_map(|(item, action)| {
+                let tag = Self::message(action).control()?;
+                Some((tag, Rectangle::new(Point::new(item.x, item.y), Size::new(item.w, item.h))))
+            })
+            .collect()
+    }
+
     fn message(action: &BrowserAct) -> BrowserIntent {
         match action {
             BrowserAct::Close => BrowserIntent::Close,
@@ -103,12 +115,10 @@ impl canvas::Program<BrowserIntent> for BrowserBar<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if let Some(position) = cursor.position_in(bounds)
-            && Self::hit(&self.items(), position).is_some()
-        {
-            return mouse::Interaction::Pointer;
-        }
-        mouse::Interaction::default()
+        let over = cursor
+            .position_in(bounds)
+            .is_some_and(|position| Self::hit(&self.items(), position).is_some());
+        crate::frontend::components::pointer_when(over)
     }
 }
 

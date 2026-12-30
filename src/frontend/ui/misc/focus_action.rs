@@ -1,6 +1,6 @@
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer, widget};
 use iced::keyboard::{Key, key::Named};
-use iced::{Background, Border, Color, Element, Event, Rectangle, Size, Theme, Vector};
+use iced::{Background, Border, Color, Element, Event, Rectangle, Size, Theme, Vector, touch};
 
 const FOCUS_RULE: f32 = 2.0;
 
@@ -42,6 +42,7 @@ pub struct FocusAction<'a, Message> {
     id: Option<widget::Id>,
     focus_color: Color,
     blur_on_pointer_outside: bool,
+    outside: Option<Message>,
 }
 
 impl<'a, Message> FocusAction<'a, Message> {
@@ -50,7 +51,14 @@ impl<'a, Message> FocusAction<'a, Message> {
         message: Option<Message>,
         focus_color: Color,
     ) -> Self {
-        Self { content, message, id: None, focus_color, blur_on_pointer_outside: false }
+        Self {
+            content,
+            message,
+            id: None,
+            focus_color,
+            blur_on_pointer_outside: false,
+            outside: None,
+        }
     }
 
     pub fn id(mut self, id: widget::Id) -> Self {
@@ -62,11 +70,26 @@ impl<'a, Message> FocusAction<'a, Message> {
         self.blur_on_pointer_outside = true;
         self
     }
+
+    pub fn on_press_outside(mut self, message: Option<Message>) -> Self {
+        self.outside = message;
+        self
+    }
+}
+
+pub fn outside_press<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message>>,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    FocusAction::new(content.into(), None, Color::TRANSPARENT).on_press_outside(message).into()
 }
 
 fn pointer_outside(event: &Event, cursor: mouse::Cursor, bounds: Rectangle) -> bool {
-    matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))
-        && !cursor.is_over(bounds)
+    match event {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => !cursor.is_over(bounds),
+        Event::Touch(touch::Event::FingerPressed { position, .. }) => !bounds.contains(*position),
+        _ => false,
+    }
 }
 
 fn blur_pointer_focus(state: &mut State, event: &Event, cursor: mouse::Cursor, bounds: Rectangle) {
@@ -146,6 +169,11 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for FocusAction<'_, 
     ) {
         if self.blur_on_pointer_outside {
             blur_pointer_focus(tree.state.downcast_mut::<State>(), event, cursor, layout.bounds());
+        }
+        if let Some(message) = &self.outside
+            && pointer_outside(event, cursor, layout.bounds())
+        {
+            shell.publish(message.clone());
         }
         if activates(event, tree.state.downcast_ref::<State>().focused)
             && let Some(message) = &self.message

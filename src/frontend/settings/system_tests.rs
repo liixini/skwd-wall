@@ -26,7 +26,7 @@ fn path(row: &Row) -> Option<&str> {
 fn board_sections_lead() {
     let keys: Vec<_> =
         sections(&FakeSettingsSource::default()).iter().map(|section| section.id.key).collect();
-    assert_eq!(keys, [POWER, GPU, LANGUAGE, BUG_REPORT, TRANSFER, EFFICIENCY]);
+    assert_eq!(keys, [POWER, GPU, LANGUAGE, WALLPAPER, BUG_REPORT, TRANSFER, EFFICIENCY]);
 }
 
 #[test]
@@ -136,6 +136,27 @@ fn language_sentence_follows() {
 }
 
 #[test]
+fn backdrop_menu_values() {
+    for (value, label) in [
+        ("", "Selected wallpaper"),
+        ("selected", "Selected wallpaper"),
+        ("applied", "Applied wallpaper"),
+        ("hovered", "Selected wallpaper"),
+    ] {
+        let cfg = FakeSettingsSource::default().with_text(keys::general::SETTINGS_WALLPAPER, value);
+        let backdrop = section(&cfg, WALLPAPER);
+        assert_eq!(
+            plain(&backdrop.say.text),
+            "Settings shows the [0] behind its pages and at the start of the transition preview."
+        );
+        assert_eq!(backdrop.say.rows().collect::<Vec<_>>(), [0]);
+        assert_eq!(backdrop.head.first().and_then(path), Some(keys::general::SETTINGS_WALLPAPER));
+        assert_eq!(backdrop.head[0].control.current_label(), Some(label), "{value}");
+        assert!(!backdrop.has_body());
+    }
+}
+
+#[test]
 fn actions_in_header() {
     let cfg = FakeSettingsSource::default();
     for (key, expected) in [
@@ -233,6 +254,8 @@ fn sentences_keep_slots() {
             );
             assert_eq!(text.matches(&fps).count(), 1, "{tag} {follow}");
         }
+        let backdrop = render(tag, WALLPAPER_SAY, &[(WALLPAPER_SLOT.arg, &fps)]);
+        assert_eq!(backdrop.matches(&fps).count(), 1, "{tag} {backdrop}");
         assert!(render(tag, POWER_SOURCE, &[("source", &fps)]).contains(&fps), "{tag}");
     }
 }

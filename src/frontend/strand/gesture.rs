@@ -87,6 +87,37 @@ impl Strand {
         widget.map(Hit::Widget)
     }
 
+    pub fn controls(&self) -> Vec<(Hit, Rect, bool)> {
+        let mut found = Vec::new();
+        if let (Some(live), Some(frame)) = (self.selected(), self.frame_rect()) {
+            let bar = self.bar(live, frame);
+            found.extend(
+                bar.plates.iter().map(|plate| (Hit::Tool(plate.tool), plate.rect, plate.dim)),
+            );
+            for (corner, sign) in CORNERS.iter().enumerate() {
+                let gem = [
+                    if sign[0] < 0.0 { frame.x } else { frame.right() },
+                    if sign[1] < 0.0 { frame.y } else { frame.bottom() },
+                ];
+                found.push((Hit::Gem(corner), Rect::centred(gem, [2.0 * FRAME.gem_hit; 2]), false));
+            }
+        }
+        if let Some(toast) = self.spool.toast_plates(self.now) {
+            found.push((Hit::Undo, toast.undo_rect(), false));
+        }
+        found.extend(
+            self.spool
+                .items(self.now)
+                .into_iter()
+                .map(|(item, rect)| (Hit::Item(item), rect, false)),
+        );
+        for live in self.widgets.iter().filter(|live| live.dying.is_none()) {
+            found.push((Hit::Widget(live.id), view(self, live).rect, false));
+        }
+        found.retain(|(hit, rect, _)| self.hit(rect.centre()) == Some(*hit));
+        found
+    }
+
     fn press_at(&mut self, at: [f32; 2]) {
         if self.reverting || self.spool.leaving || !self.ready() {
             return;

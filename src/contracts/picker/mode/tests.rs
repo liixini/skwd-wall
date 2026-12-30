@@ -27,3 +27,23 @@ fn unknown_keys_default_slices() {
         assert_eq!(Mode::from_key(key), Mode::Slices);
     }
 }
+
+#[test]
+fn wire_keys_pinned() {
+    let keys: Vec<_> = Mode::ALL.into_iter().map(Mode::as_key).collect();
+    assert_eq!(
+        keys,
+        [
+            "slices",
+            "depth",
+            "hex",
+            "wall",
+            "sandy",
+            "hand",
+            "collection",
+            "lighthouse",
+            "crescents",
+            "bias"
+        ]
+    );
+}

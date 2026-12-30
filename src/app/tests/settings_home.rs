@@ -2,7 +2,7 @@ use skwd_config::{corners, keys};
 
 use super::*;
 use crate::frontend::settings::{
-    ActionId, SettingsFocus, SettingsKey, SettingsMsg, place, setting_changes,
+    ActionId, SettingsFocus, SettingsKey, SettingsMsg, page, place, setting_changes,
 };
 
 fn opened() -> App {
@@ -68,7 +68,7 @@ fn reset_binding_clears() {
     app.config.save_key(keys::keybind::FAVOURITE, json!("ctrl+alt+k"));
     let found = changes(&app);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].place, place::KEYBINDS);
+    assert_eq!(found[0].place, page::KEYBINDS_ALL_KEYS);
     run(&mut app, ActionId::ResetSetting(Box::new(found[0].clone())));
     assert!(changes(&app).is_empty());
     assert_eq!(app.config.str_path(keys::keybind::FAVOURITE), "");
@@ -77,12 +77,13 @@ fn reset_binding_clears() {
 #[test]
 fn links_open_owner() {
     let mut app = opened();
-    let (owner, setting) = (place::AUTOMATION, Some(keys::general::RANDOM_ROTATE));
+    let (owner, setting) =
+        (page::AUTOMATION_ROTATION_AND_SCHEDULE, Some(keys::general::RANDOM_ROTATE));
     run(&mut app, ActionId::OpenPlace { place: owner, setting });
     assert_eq!(app.panels.settings.tab, owner);
-    assert!(app.panels.settings.open_section.is_some());
-    run(&mut app, ActionId::OpenPlace { place: place::COLOURS, setting: None });
-    assert_eq!(app.panels.settings.tab, place::AUTOMATION, "waits for the roll");
+    assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
+    run(&mut app, ActionId::OpenPlace { place: page::COLOURS_PALETTE_SOURCE, setting: None });
+    assert_eq!(app.panels.settings.tab, owner, "waits for the roll");
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab(place::HOME.to_string())));
 }
 
@@ -118,8 +119,7 @@ fn empty_list_closes() {
     let mut app = on_home();
     app.config.save_key(keys::general::RANDOM_ROTATE, json!(true));
     let found = changes(&app);
-    let last = app.place_source().place(place::HOME).sections.len() - 1;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(last)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
     assert!(app.panels.settings.open_section.is_some());
     run(&mut app, ActionId::ResetSetting(Box::new(found[0].clone())));
     assert_eq!(app.panels.settings.open_section, None);
@@ -130,30 +130,35 @@ fn press(app: &mut App, key: SettingsKey) {
 }
 
 #[test]
+fn escape_closes_list_first() {
+    let mut app = on_home();
+    app.config.save_key(keys::general::RANDOM_ROTATE, json!(true));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
+    press(&mut app, SettingsKey::Cancel);
+    assert_eq!(app.panels.settings.open_section, None);
+    assert!(app.panels.settings.open);
+    press(&mut app, SettingsKey::Cancel);
+    assert!(!app.panels.settings.open);
+}
+
+#[test]
 fn keyboard_follows_links() {
     let mut app = on_home();
     let next = SettingsKey::FocusNext { backwards: false };
-    press(&mut app, next);
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
+    app.panels.settings.focus = SettingsFocus::Sections;
+    app.panels.settings.section = 1;
     press(&mut app, next);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
-    press(&mut app, SettingsKey::Activate);
-    assert!(app.panels.settings.search_open, "search row");
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SearchClose));
-    app.panels.settings.focus = SettingsFocus::Sections;
-    app.panels.settings.section = 2;
-    press(&mut app, next);
     press(&mut app, next);
     press(&mut app, SettingsKey::Activate);
-    assert_eq!(app.panels.settings.tab, place::COLOURS);
+    assert_eq!(app.panels.settings.tab, page::SYSTEM_BATTERY);
 }
 
 #[test]
 fn keyboard_resets_rows() {
     let mut app = on_home();
     app.config.save_key(keys::general::RANDOM_ROTATE, json!(true));
-    let last = app.place_source().place(place::HOME).sections.len() - 1;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(last)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
     press(&mut app, SettingsKey::FocusNext { backwards: false });
     assert_eq!(app.panels.settings.focused_control, 0);
     press(&mut app, SettingsKey::Activate);
@@ -212,7 +217,10 @@ fn lists_count() {
     app.config.save_key(keys::library::EXCLUDED_FOLDERS, json!(["/three"]));
     let found = changes(&app);
     let list = |path: &str| found.iter().find(|change| change.path == path);
-    assert_eq!(list(keys::library::FOLDERS).map(|change| change.place), Some(place::LIBRARY));
+    assert_eq!(
+        list(keys::library::FOLDERS).map(|change| change.place),
+        Some(page::LIBRARY_FOLDERS_AND_PROFILES)
+    );
     assert!(list(keys::library::EXCLUDED_FOLDERS).is_some());
     let change = list(keys::library::FOLDERS).expect("folders").clone();
     run(&mut app, ActionId::ResetSetting(Box::new(change)));

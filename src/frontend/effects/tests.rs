@@ -614,6 +614,46 @@ fn nav_horizontal_steps() {
 }
 
 #[test]
+fn nav_steps_onto_crop() {
+    use super::CropAction;
+
+    let defs = vec![
+        definition("flip", "Transform", Vec::new()),
+        definition("round", "Transform", Vec::new()),
+    ];
+    let mut fx = Effects::new(
+        defs,
+        "src".into(),
+        None,
+        0,
+        WallpaperKind::Static,
+        true,
+        100,
+        "static:src".into(),
+    );
+    fx.select_effect("round".into());
+    assert!(fx.nav_horizontal(1).is_none());
+
+    fx.set_crop_size([1920, 1080]);
+    fx.begin_request();
+    assert!(matches!(fx.nav_horizontal(1), Some(EffectsMsg::Crop(CropAction::Focus(true)))));
+    fx.edit_crop(CropAction::Focus(true));
+    assert!(fx.crop_focused());
+    assert!(fx.nav_horizontal(1).is_none());
+    assert!(matches!(fx.nav_horizontal(-1), Some(EffectsMsg::Crop(CropAction::Focus(false)))));
+    fx.edit_crop(CropAction::Focus(false));
+    assert!(!fx.crop_focused());
+
+    fx.edit_crop(CropAction::Focus(true));
+    fx.select_effect("flip".into());
+    assert!(!fx.crop_focused());
+
+    fx.edit_crop(CropAction::Focus(true));
+    fx.replace_source("next".into(), None, 1, WallpaperKind::Static, "static:next".into());
+    assert!(!fx.crop_focused());
+}
+
+#[test]
 fn nav_config_slider_steps() {
     let mut fx = nav_effects();
     fx.select_effect("brightness".into());
@@ -663,6 +703,42 @@ fn apply_holds_then_finishes() {
     assert!(fx.apply_ease() > 0.99);
     assert!(!fx.apply_finished());
 
+    fx.panel.busy = false;
+    for _ in 0..40 {
+        fx.tick(1.0 / 60.0);
+    }
+    assert!(fx.apply_finished());
+}
+
+#[test]
+fn failed_apply_retries() {
+    let mut fx = static_effects();
+    fx.editor.selected_id = "mirror".into();
+    fx.toggle_saved();
+    fx.begin_request();
+    fx.begin_apply();
+    for _ in 0..90 {
+        fx.tick(1.0 / 60.0);
+    }
+    assert!(!fx.apply_finished());
+    fx.fail_request("permission denied");
+    assert!(!fx.panel.committing);
+    assert!(!fx.apply_finished());
+    assert!(fx.status().contains("permission denied"));
+    assert!(fx.status().contains(crate::i18n::tr("effects-save-failed")));
+    assert!(fx.is_saved("mirror"));
+    for _ in 0..40 {
+        fx.tick(1.0 / 60.0);
+    }
+    assert!(fx.apply_ease() <= 0.003);
+
+    fx.begin_request();
+    assert!(fx.status().is_empty());
+    fx.begin_apply();
+    for _ in 0..90 {
+        fx.tick(1.0 / 60.0);
+    }
+    assert!(!fx.apply_finished());
     fx.panel.busy = false;
     for _ in 0..40 {
         fx.tick(1.0 / 60.0);

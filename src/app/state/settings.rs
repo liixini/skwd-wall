@@ -41,6 +41,7 @@ pub(crate) struct FolderUndo {
     pub(crate) kind: crate::contracts::settings::FolderKind,
     pub(crate) index: usize,
     pub(crate) path: String,
+    pub(crate) smb: bool,
 }
 
 pub(crate) struct SideWrite {
@@ -69,8 +70,7 @@ pub(crate) struct WeatherQueue {
 
 pub(crate) struct SettingsState {
     pub(crate) open: bool,
-    pub(crate) layout_studio: bool,
-    pub(crate) layouts: crate::frontend::settings::LayoutsUi,
+    pub(crate) premade: Option<usize>,
     pub(crate) entrance: Tween,
     pub(crate) tab_anim: Tween,
     pub(crate) emblem_anim: Tween,
@@ -91,6 +91,11 @@ pub(crate) struct SettingsState {
     pub(crate) focused_control: usize,
     pub(crate) focused_choice: Option<usize>,
     pub(crate) expanded_details: HashSet<String>,
+    pub(crate) display: Option<String>,
+    pub(crate) pictures: crate::frontend::settings::Pictures,
+    pub(crate) search_index: Option<crate::frontend::settings::SearchIndex>,
+    pub(crate) page_shape: Option<PageShape>,
+    pub(crate) empty_pages: Option<Vec<&'static str>>,
     pub(crate) bar_reveals: HashMap<String, Tween>,
     pub(crate) profile: usize,
     pub(crate) profile_filter: String,
@@ -98,6 +103,7 @@ pub(crate) struct SettingsState {
     pub(crate) folder_undo: Option<FolderUndo>,
     pub(crate) side_writes: Vec<SideWrite>,
     pub(crate) search_open: bool,
+    pub(crate) drawer: bool,
     pub(crate) search_query: String,
     pub(crate) search_results: Vec<SettingsSearchResult>,
     pub(crate) search_total: usize,
@@ -115,9 +121,9 @@ pub(crate) struct SettingsState {
     pub(crate) process_picker_scroll: f32,
     pub(crate) section_anim: Tween,
     pub(crate) control_anim: Tween,
-    pub(crate) inset_target: f32,
     pub(crate) armed: Option<ActionId>,
     pub(crate) we_dirty: bool,
+    pub(crate) we_assets_missing: bool,
     pub(crate) playlist_dirty: bool,
     pub(crate) schedule_dirty: bool,
     pub(crate) weather_refresh: WeatherRefresh,
@@ -134,14 +140,12 @@ pub(crate) struct SettingsState {
     pub(crate) preview_in_flight_path: String,
     pub(crate) preview_allocated_path: String,
     pub(crate) preview_allocation: Option<iced_runtime::image::Allocation>,
-    pub(crate) semantic_importing: bool,
-    pub(crate) folder_picking: bool,
-    pub(crate) semantic_import_status: String,
-    pub(crate) drawing_library: bool,
-    pub(crate) library_job: bool,
+    pub(crate) file_picking: bool,
+    pub(crate) model_task: crate::contracts::settings::ModelTask,
     pub(crate) sddm_themes: Vec<String>,
     pub(crate) sddm_checking: bool,
     pub(crate) sddm_rollback: Option<SddmRollback>,
+    pub(crate) last_change: Option<String>,
 }
 
 impl Default for SettingsState {
@@ -149,13 +153,12 @@ impl Default for SettingsState {
         let motion = MotionProfile::default();
         Self {
             open: false,
-            layout_studio: false,
-            layouts: crate::frontend::settings::LayoutsUi::default(),
+            premade: None,
             entrance: motion.tween(0.0, MotionTier::Standard),
             tab_anim: motion.tween(1.0, MotionTier::Fast),
             emblem_anim: motion.tween(1.0, MotionTier::Fast),
             inputs: HashMap::new(),
-            tab: String::from(crate::frontend::settings::place::LAYOUT),
+            tab: String::from(crate::frontend::settings::place::HOME),
             section: 0,
             open_section: None,
             queued_section: None,
@@ -171,6 +174,11 @@ impl Default for SettingsState {
             focused_control: 0,
             focused_choice: None,
             expanded_details: HashSet::new(),
+            display: None,
+            pictures: HashMap::new(),
+            search_index: None,
+            page_shape: None,
+            empty_pages: None,
             bar_reveals: HashMap::new(),
             profile: 0,
             profile_filter: String::new(),
@@ -178,6 +186,7 @@ impl Default for SettingsState {
             folder_undo: None,
             side_writes: Vec::new(),
             search_open: false,
+            drawer: false,
             search_query: String::new(),
             search_results: Vec::new(),
             search_total: 0,
@@ -195,9 +204,9 @@ impl Default for SettingsState {
             process_picker_scroll: 0.0,
             section_anim: motion.tween(1.0, MotionTier::Standard),
             control_anim: motion.tween(1.0, MotionTier::Fast),
-            inset_target: 0.0,
             armed: None,
             we_dirty: false,
+            we_assets_missing: false,
             playlist_dirty: false,
             schedule_dirty: false,
             weather_refresh: WeatherRefresh::Clean,
@@ -214,14 +223,12 @@ impl Default for SettingsState {
             preview_in_flight_path: String::new(),
             preview_allocated_path: String::new(),
             preview_allocation: None,
-            semantic_importing: false,
-            folder_picking: false,
-            semantic_import_status: String::new(),
-            drawing_library: false,
-            library_job: false,
+            file_picking: false,
+            model_task: crate::contracts::settings::ModelTask::Idle,
             sddm_themes: Vec::new(),
             sddm_checking: false,
             sddm_rollback: None,
+            last_change: None,
         }
     }
 }
@@ -379,4 +386,11 @@ impl SettingsState {
         }
         self.bar_reveals.retain(|_, reveal| reveal.target > 0.0 || reveal.x > 0.0);
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PageShape {
+    pub(crate) tab: String,
+    pub(crate) ids: Vec<crate::frontend::settings::SectionId>,
+    pub(crate) titles: Vec<String>,
 }

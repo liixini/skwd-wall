@@ -48,12 +48,12 @@ settings-playback-paused-process = En pause : { $names } est en cours d'exécu
 settings-playback-paused-fullscreen = En pause : fenêtre plein écran
 settings-playback-paused-focused = En pause : fenêtre ayant le focus
 settings-playback-resuming = En attente de reprise
-settings-playback-no-rule = Aucune règle de pause automatique n'est active
+settings-playback-no-rule = Rien ne met les fonds d’écran en pause pour le moment
 
 settings-paper-layer-label = Couche du fond d'écran
 settings-paper-layer-desc = Couche Wayland pour les vidéos et les scènes. Utilisez Arrière-plan avec la règle place-within-backdrop de Niri pour afficher le fond d'écran actif derrière la vue d'ensemble.
-settings-paper-layer-bottom = Bas (par défaut)
-settings-paper-layer-background = Arrière-plan
+settings-paper-layer-bottom = Bas
+settings-paper-layer-background = Arrière-plan (par défaut)
 settings-paper-layer-top = Haut
 settings-paper-layer-overlay = Superposition
 settings-paper-overview-only-label = Animer uniquement dans la vue d'ensemble Niri

@@ -1,8 +1,7 @@
 use iced::Task;
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, Pending};
 
 use crate::frontend::playlists::PlMsg;
 
@@ -23,6 +22,9 @@ pub(super) fn update(app: &mut App, msg: PlMsg) -> Task<Message> {
         }
         PlMsg::EditPlaylists => {
             if let Some(pl) = app.panels.playlists.as_mut() {
+                if pl.picker {
+                    app.library_session.browse_filter = app.library_session.shown_playlist();
+                }
                 pl.picker = false;
                 pl.browse_pending = false;
                 pl.selected = pl.selected.or_else(|| pl.lists.first().map(|row| row.id));
@@ -46,7 +48,7 @@ pub(super) fn update(app: &mut App, msg: PlMsg) -> Task<Message> {
         }
         PlMsg::Browse(None) => {
             app.panels.playlists = None;
-            app.library_session.playlist_filter = None;
+            app.library_session.set_playlist_filter(None);
             app.change_filters(|_| {});
             app.retick();
             Task::none()
@@ -92,13 +94,13 @@ pub(super) fn update(app: &mut App, msg: PlMsg) -> Task<Message> {
 }
 
 fn pl_member_move(app: &mut App, id: i64, key: &str, delta: i64) -> Task<Message> {
-    app.daemon.client.call("playlist.move", json!({ "id": id, "key": key, "delta": delta }));
+    app.write_playlist("playlist.move", json!({ "id": id, "key": key, "delta": delta }));
     app.refresh_playlist_members(id);
     Task::none()
 }
 
 fn pl_member_remove(app: &mut App, id: i64, key: &str) -> Task<Message> {
-    app.daemon.client.call("playlist.remove", json!({ "id": id, "key": key }));
+    app.write_playlist("playlist.remove", json!({ "id": id, "key": key }));
     app.refresh_playlist_members(id);
     app.refresh_playlists();
     Task::none()
@@ -126,7 +128,7 @@ pub(super) fn pl_new_submit(app: &mut App) -> Task<Message> {
     if name.is_empty() {
         return Task::none();
     }
-    app.daemon.client.call("playlist.create", json!({ "name": name }));
+    app.write_playlist("playlist.create", json!({ "name": name }));
     if let Some(pl) = app.panels.playlists.as_mut() {
         pl.new_buf.clear();
         pl.selected = None;
@@ -173,7 +175,10 @@ fn edit_source(app: &mut App, id: i64, edit: impl FnOnce(&str) -> String) -> Tas
 }
 
 pub(super) fn pl_delete(app: &mut App, id: i64) -> Task<Message> {
-    app.daemon.client.call("playlist.delete", json!({ "id": id }));
+    app.write_playlist("playlist.delete", json!({ "id": id }));
+    if app.library_session.browse_filter == Some(id) {
+        app.library_session.browse_filter = None;
+    }
     if let Some(pl) = app.panels.playlists.as_mut()
         && pl.selected == Some(id)
     {
@@ -193,12 +198,12 @@ pub(super) fn pl_toggle_output(app: &mut App, output: &str, id: i64) -> Task<Mes
     };
     if wildcard_on {
         for out in outputs.iter().filter(|name| name.as_str() != output) {
-            app.daemon.client.call("playlist.assign", json!({ "output": out, "id": id }));
+            app.write_playlist("playlist.assign", json!({ "output": out, "id": id }));
         }
-        app.daemon.client.call("playlist.assign", json!({ "output": "*", "id": 0 }));
+        app.write_playlist("playlist.assign", json!({ "output": "*", "id": 0 }));
     } else {
         let to = if own_on { 0 } else { id };
-        app.daemon.client.call("playlist.assign", json!({ "output": output, "id": to }));
+        app.write_playlist("playlist.assign", json!({ "output": output, "id": to }));
     }
     app.refresh_playlists();
     Task::none()
@@ -215,17 +220,17 @@ pub(super) fn pl_toggle_all(app: &mut App, id: i64) -> Task<Message> {
         return Task::none();
     };
     for out in &explicit {
-        app.daemon.client.call("playlist.assign", json!({ "output": out, "id": 0 }));
+        app.write_playlist("playlist.assign", json!({ "output": out, "id": 0 }));
     }
     let wild = if all_on { 0 } else { id };
-    app.daemon.client.call("playlist.assign", json!({ "output": "*", "id": wild }));
+    app.write_playlist("playlist.assign", json!({ "output": "*", "id": wild }));
     app.refresh_playlists();
     Task::none()
 }
 
 pub(super) fn pl_stop(app: &mut App, id: i64) -> Task<Message> {
     let params = if id > 0 { json!({ "id": id }) } else { json!({}) };
-    app.daemon.client.call("playlist.stop", params);
+    app.write_playlist("playlist.stop", params);
     app.refresh_playlists();
     Task::none()
 }
@@ -240,11 +245,11 @@ pub(super) fn pl_play_now(app: &mut App, id: i64) -> Task<Message> {
         })
         .unwrap_or_default();
     if outs.is_empty() {
-        app.daemon.client.call("playlist.assign", json!({ "output": "*", "id": id }));
-        app.daemon.client.call("wall.playlist.next", json!({ "output": "*" }));
+        app.write_playlist("playlist.assign", json!({ "output": "*", "id": id }));
+        app.write_playlist("wall.playlist.next", json!({ "output": "*" }));
     } else {
         for out in outs {
-            app.daemon.client.call("wall.playlist.next", json!({ "output": out }));
+            app.write_playlist("wall.playlist.next", json!({ "output": out }));
         }
     }
     app.refresh_playlists();
@@ -272,7 +277,7 @@ pub(super) fn card_picker_toggle(app: &mut App, id: i64) -> Task<Message> {
     let Some(key) = app.panels.card_picker.as_ref().map(|cp| cp.key.clone()) else {
         return Task::none();
     };
-    app.daemon.client.call("playlist.toggle", json!({ "id": id, "key": key }));
+    app.write_playlist("playlist.toggle", json!({ "id": id, "key": key }));
     app.refresh_card_memberships();
     if app.panels.playlists.as_ref().and_then(|pl| pl.selected) == Some(id) {
         app.refresh_playlist_members(id);
@@ -316,6 +321,7 @@ pub(super) fn open_playlists(app: &mut App) -> Task<Message> {
     if app.menu_capturing() {
         return Task::none();
     }
+    app.library_session.browse_filter = app.library_session.shown_playlist();
     app.chrome.pane_scrolls.remove("pl.list");
     app.chrome.pane_scrolls.remove("pl.contents");
     app.panels.playlists = Some(crate::frontend::playlists::Playlists::default());
@@ -326,10 +332,7 @@ pub(super) fn open_playlists(app: &mut App) -> Task<Message> {
 }
 
 pub(super) fn close_playlists(app: &mut App) -> Task<Message> {
-    let picker = app.panels.playlists.take().is_some_and(|pl| pl.picker);
-    if !picker && app.library_session.playlist_filter.take().is_some() {
-        app.change_filters(|_| {});
-    }
+    app.close_playlists_panel();
     app.retick();
     Task::none()
 }

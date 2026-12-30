@@ -14,7 +14,7 @@ use crate::i18n::tr;
 
 use super::super::SettingsMsg;
 
-const EDITOR_WIDTH: f32 = super::cut_field::WIDTH;
+const EDITOR_WIDTH: f32 = crate::frontend::ui::cut_field::WIDTH;
 const CAPTION_HEIGHT: f32 = 24.0;
 const CAPTION_WIDTH: f32 = 72.0;
 const CAPTION_SIZE: f32 = 13.0;
@@ -33,7 +33,7 @@ const FINE_SPAN: f64 = 1.0;
 const STEP_TOLERANCE: f64 = 1e-9;
 const DECIMAL_RADIX: f64 = 10.0;
 const MAX_STEP_DECIMALS: usize = 15;
-const ZERO_PLACEHOLDER: &str = "0";
+pub(super) const ZERO_PLACEHOLDER: &str = "0";
 const DECREMENT_LABEL: &str = "−";
 const INCREMENT_LABEL: &str = "+";
 
@@ -176,7 +176,7 @@ pub(crate) fn scrub_bounds(path: &str) -> (f64, f64, f64) {
         })
 }
 
-pub(super) fn scrubs_text(path: &str) -> bool {
+pub(crate) fn scrubs_text(path: &str) -> bool {
     path == keys::matugen::CONTRAST
 }
 
@@ -194,13 +194,32 @@ pub(crate) fn duration_caption(raw: &str) -> Option<String> {
     Some(crate::i18n::tr_args!(key, count => seconds / unit))
 }
 
+pub(crate) const DEGREES: &str = "°";
+
 pub(crate) fn number_caption(key: &str, raw: &str, unit: &str) -> String {
     let automatic = key == crate::contracts::settings::keys::transition::FPS;
     if automatic && number_value(raw, true) == Some(0.0) {
         return tr("settings-transitions-rate-auto").to_string();
     }
     let raw = if raw.trim().is_empty() { ZERO_PLACEHOLDER } else { raw.trim() };
-    if unit.is_empty() { raw.to_string() } else { format!("{raw} {unit}") }
+    let shown = shortened(key, raw);
+    let raw = shown.as_deref().unwrap_or(raw);
+    match unit {
+        "" => raw.to_string(),
+        DEGREES => format!("{raw}{unit}"),
+        _ => format!("{raw} {unit}"),
+    }
+}
+
+fn shortened(key: &str, raw: &str) -> Option<String> {
+    let (_, _, step) = scrub_bounds(key);
+    let decimals = decimal_places(step).max(decimal_places(FINE_STEP));
+    let (_, fraction) = raw.split_once('.')?;
+    if fraction.len() <= decimals {
+        return None;
+    }
+    let value = raw.parse::<f64>().ok()?;
+    Some(format!("{value:.decimals$}"))
 }
 
 pub(super) fn number_editor(spec: NumberSpec<'_>) -> Element<'_, Message> {

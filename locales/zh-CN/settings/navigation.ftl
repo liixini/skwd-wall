@@ -57,13 +57,9 @@ settings-tab-note-displays = 查看每台显示器正在显示的内容，更改
 settings-tab-note-sources = 选择可以在哪里查找和下载新壁纸。
 settings-tab-note-automation = 在壁纸更换前后运行计划和命令。
 settings-tab-note-theme = 选择如何将壁纸颜色应用到桌面的其他部分。
-settings-studio-preview = 预览布局
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = 搜索设置
-settings-studio-title = 调整{ $mode }
-settings-studio-intro = 选择一种布局类别，然后调整整体布局或单个卡片。
-settings-studio-back = < 设置
 settings-control-enabled = 已启用
 settings-control-disabled = 已禁用
 settings-control-confirm = 确认{ $label }
@@ -115,14 +111,12 @@ settings-place-bar = 栏与搜索
 settings-place-wallpapers = 壁纸
 settings-place-keybinds = 快捷键
 settings-place-system = 系统
-settings-place-note-home = 每项设置都只需一次搜索。更改会即时保存。
 settings-place-note-bar = 选择器上方的筛选栏，以及壁纸搜索如何开始。
 settings-place-note-wallpapers = 每台显示器显示什么，以及如何播放、发声和休息。
 settings-place-note-colours = 颜色从哪里来、看起来如何、去往何处，自上而下。
 settings-place-note-library = 你的文件夹、谁能看到哪些，以及 Skwd 保存的文件。
 settings-place-note-automation = 无需你操作就会发生的事：轮换、计划、启动和你自己的命令。
 settings-place-note-system = 选择器性能、电池、语言和帮助。
-settings-place-index-home = 搜索全部，或从最常用的开始。
 settings-place-index-layout = 选择器的形状、位置和打开方式。
 settings-place-index-bar = 选择筛选、搜索选项、语义模型，以及哪些面板保持可见。
 settings-place-index-library = 位置、配置文件、缩略图、缓存和恢复。
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }、{ $second }、{ $third }和{ $fourth }
         [many] { $first }、{ $second }、{ $third }等
     }
+settings-studio-open = 打开“布局”

@@ -40,8 +40,22 @@ struct SandyUniform {
 @group(0) @binding(0) var<uniform> u: SandyUniform;
 @group(0) @binding(1) var near_tex: texture_2d_array<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var prev_tex: texture_2d<f32>;
-@group(0) @binding(4) var prev_out_tex: texture_2d<f32>;
+@group(0) @binding(7) var footage_luma: texture_2d<f32>;
+@group(0) @binding(8) var footage_chroma: texture_2d<f32>;
+@group(0) @binding(9) var outgoing_luma: texture_2d<f32>;
+@group(0) @binding(10) var outgoing_chroma: texture_2d<f32>;
+
+const POINT: vec2<f32> = vec2(0.0);
+
+fn incoming(uv: vec2<f32>, span: vec2<f32>) -> vec3<f32> {
+    let rgb = footage_rgb(footage_luma, footage_chroma, samp, FOOTAGE_PLAYING, uv, span);
+    return srgb_decode(rgb);
+}
+
+fn outgoing(uv: vec2<f32>, span: vec2<f32>) -> vec3<f32> {
+    let rgb = footage_rgb(outgoing_luma, outgoing_chroma, samp, FOOTAGE_OUTGOING, uv, span);
+    return srgb_decode(rgb);
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -87,20 +101,20 @@ fn emit(
     vid: f32,
     vido: f32,
 ) -> VsOut {
-    var out: VsOut;
     let off = quad_off(corner);
     let q = p + off * sz;
     let ndc = vec2(q.x / u.resolution.x * 2.0 - 1.0, 1.0 - q.y / u.resolution.y * 2.0);
-    out.pos = vec4(ndc, 0.0, 1.0);
-    out.col = vec4(col, clamp(a, 0.0, 1.0) * clamp(u.vis, 0.0, 1.0));
-    out.uv = uvc + off * (vec2(1.15, 1.15) / u.grid);
-    out.tex_mix = tex_mix;
-    out.layer = layer;
-    out.layer2 = layer2;
-    out.bmix = bmix;
-    out.vid = vid;
-    out.vido = vido;
-    return out;
+    return VsOut(
+        vec4(ndc, 0.0, 1.0),
+        vec4(col, clamp(a, 0.0, 1.0) * clamp(u.vis, 0.0, 1.0)),
+        uvc + off * (vec2(1.15, 1.15) / u.grid),
+        tex_mix,
+        layer,
+        layer2,
+        bmix,
+        vid,
+        vido,
+    );
 }
 
 @vertex
@@ -286,7 +300,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
         col = textureSampleLevel(near_tex, samp, uvp, i32(u.layer_a), 0.0).rgb;
         let lum = dot(col, vec3(0.299, 0.587, 0.114));
         if (u.video_out > 0.001) {
-            let vcol = textureSampleLevel(prev_out_tex, samp, uvp, 0.0).rgb;
+            let vcol = outgoing(uvp, POINT);
             col = mix(col, vcol, u.video_out);
         }
         vido = u.video_out;
@@ -365,7 +379,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
         }
         col = mix(cb_base, cb_new, cmix);
         if (u.video_in > 0.001) {
-            let vcol = textureSampleLevel(prev_tex, samp, uvp, 0.0).rgb;
+            let vcol = incoming(uvp, POINT);
             col = mix(col, vcol, u.video_in * cmix);
         }
         let lum = dot(cb_old, vec3(0.299, 0.587, 0.114));
@@ -647,6 +661,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let span = footage_span(in.uv);
     var rgb = in.col.rgb;
     if (in.tex_mix > 0.003) {
         var t = textureSampleLevel(near_tex, samp, in.uv, i32(in.layer), 0.0).rgb;
@@ -655,21 +670,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             t = mix(t2, t, in.bmix);
         }
         if (in.vid > 0.003) {
-            let vt = textureSampleLevel(
-                prev_tex,
-                samp,
-                clamp(in.uv, vec2(0.0, 0.0), vec2(1.0, 1.0)),
-                0.0,
-            ).rgb;
+            let vt = incoming(clamp(in.uv, vec2(0.0, 0.0), vec2(1.0, 1.0)), span);
             t = mix(t, vt, in.vid);
         }
         if (in.vido > 0.003) {
-            let vo = textureSampleLevel(
-                prev_out_tex,
-                samp,
-                clamp(in.uv, vec2(0.0, 0.0), vec2(1.0, 1.0)),
-                0.0,
-            ).rgb;
+            let vo = outgoing(clamp(in.uv, vec2(0.0, 0.0), vec2(1.0, 1.0)), span);
             t = mix(t, vo, in.vido);
         }
         rgb = mix(rgb, t, in.tex_mix);

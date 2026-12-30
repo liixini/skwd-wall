@@ -647,7 +647,6 @@ impl SceneCore {
         (self.hand.rig_x.x, self.hand.rig_y.x)
     }
 
-    #[cfg(test)]
     pub(crate) fn hand_dragging(&self) -> bool {
         self.hand.drag.is_some()
     }

@@ -57,13 +57,9 @@ settings-tab-note-displays = Voyez ce que chaque écran affiche, changez son pla
 settings-tab-note-sources = Choisissez où trouver et télécharger de nouveaux fonds d’écran.
 settings-tab-note-automation = Lancez des planifications et des commandes autour des changements de fond d’écran.
 settings-tab-note-theme = Choisissez comment les couleurs du fond d’écran s’appliquent au reste du bureau.
-settings-studio-preview = Aperçu de la disposition
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Rechercher un réglage
-settings-studio-title = Façonner { $mode }
-settings-studio-intro = Choisissez une famille de disposition, puis ajustez toute la disposition ou chaque carte.
-settings-studio-back = < Réglages
 settings-control-enabled = Activé
 settings-control-disabled = Désactivé
 settings-control-confirm = Confirmer { $label }
@@ -115,14 +111,12 @@ settings-place-bar = Barre et recherche
 settings-place-wallpapers = Fonds d’écran
 settings-place-keybinds = Raccourcis
 settings-place-system = Système
-settings-place-note-home = Chaque paramètre est à une recherche près. Les modifications sont enregistrées au fur et à mesure.
 settings-place-note-bar = La barre de filtres au-dessus du sélecteur et le démarrage de la recherche de fonds.
 settings-place-note-wallpapers = Ce que montre chaque écran et comment il joue, sonne et se repose.
 settings-place-note-colours = D’où vient la couleur, à quoi elle ressemble et où elle va, de haut en bas.
 settings-place-note-library = Vos dossiers, qui voit lesquels et les fichiers que Skwd conserve.
 settings-place-note-automation = Ce qui se passe sans vous : rotation, plannings, démarrage et vos propres commandes.
 settings-place-note-system = Performances du sélecteur, batterie, langue et aide.
-settings-place-index-home = Cherchez partout, ou partez de ce que vous utilisez le plus.
 settings-place-index-layout = La forme du sélecteur, sa place et son ouverture.
 settings-place-index-bar = Choisissez les filtres, les options de recherche, les modèles sémantiques et les panneaux qui restent visibles.
 settings-place-index-library = Emplacements, profils, miniatures, caches et récupération.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } et { $fourth }
         [many] { $first }, { $second }, { $third } et d’autres
     }
+settings-studio-open = Ouvrir Mise en page

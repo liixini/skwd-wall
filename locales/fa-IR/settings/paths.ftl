@@ -23,3 +23,6 @@ settings-paths-removed-excluded = پوشهٔ مستثنا حذف شد: { $path }
 settings-paths-watch-polling = پرس‌وجوی دوره‌ای
 settings-paths-watch-error = خواندنی نیست
 settings-paths-watch-error-note = بررسی کنید که سوار شده و خواندنی باشد. پرس‌وجو به تلاش ادامه می‌دهد.
+
+settings-paths-smb-share = اشتراک SMB
+settings-paths-smb-share-desc = یک اشتراک SMB که از قبل سوار شده است را برای پویش بازگشتی علامت بزنید. پوشه‌های استثناشده همچنان از کتابخانه کنار گذاشته می‌شوند.

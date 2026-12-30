@@ -7,6 +7,7 @@ use super::Bezier;
 
 pub const CALM: Bezier = Bezier(0.45, 0.0, 0.55, 1.0);
 pub const CSS_EASE: Bezier = Bezier(0.25, 0.1, 0.25, 1.0);
+pub const LINEAR: Bezier = Bezier(0.0, 0.0, 1.0, 1.0);
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -22,6 +23,22 @@ impl Timing {
 
     pub const fn after(self, delay: Duration) -> Self {
         Self { delay, ..self }
+    }
+
+    pub const fn end(self) -> Duration {
+        self.delay.saturating_add(self.duration)
+    }
+
+    pub fn share(self, elapsed: Duration) -> f32 {
+        if self.duration.is_zero() {
+            return 1.0;
+        }
+        let running = elapsed.saturating_sub(self.delay);
+        (running.as_secs_f32() / self.duration.as_secs_f32()).min(1.0)
+    }
+
+    pub fn at(self, elapsed: Duration) -> f32 {
+        self.curve.at(self.share(elapsed))
     }
 }
 
@@ -63,12 +80,7 @@ impl Transition {
         let Some((start, timing)) = self.run else {
             return false;
         };
-        let elapsed = now.saturating_duration_since(start).saturating_sub(timing.delay);
-        let progress = if timing.duration.is_zero() {
-            1.0
-        } else {
-            (elapsed.as_secs_f32() / timing.duration.as_secs_f32()).min(1.0)
-        };
+        let progress = timing.share(now.saturating_duration_since(start));
         if progress >= 1.0 {
             *self = Self::new(self.target);
             return false;

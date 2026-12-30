@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::animation::{Approach, Spring, Timeline, Tween};
-use super::{MotionProfile, MotionTier};
+use super::tween::{Approach, Spring, Timeline, Tween};
+use super::{MotionProfile, MotionTier, smoothstep, smoothstep_slope};
 
 #[test]
 fn motion_profile_tiers() {
@@ -273,20 +273,20 @@ fn tween_tick_motion() {
 
 #[test]
 fn approach_framerate() {
-    let one = super::animation::approach(0.0, 1.0, 0.032, 0.07);
-    let mut split = super::animation::approach(0.0, 1.0, 0.016, 0.07);
-    split = super::animation::approach(split, 1.0, 0.016, 0.07);
+    let one = super::tween::approach(0.0, 1.0, 0.032, 0.07);
+    let mut split = super::tween::approach(0.0, 1.0, 0.016, 0.07);
+    split = super::tween::approach(split, 1.0, 0.016, 0.07);
     assert!((one - split).abs() < 1e-5);
-    assert_eq!(super::animation::approach(0.5, 0.5, 0.016, 0.07), 0.5);
+    assert_eq!(super::tween::approach(0.5, 0.5, 0.016, 0.07), 0.5);
 }
 
 #[test]
 fn window_smoothstep() {
-    assert_eq!(super::animation::window(0.10, 0.10, 0.35), 0.0);
-    assert_eq!(super::animation::window(0.35, 0.10, 0.35), 1.0);
-    assert_eq!(super::animation::window(0.05, 0.10, 0.35), 0.0);
-    assert_eq!(super::animation::window(0.99, 0.10, 0.35), 1.0);
-    let mid = super::animation::window(0.225, 0.10, 0.35);
+    assert_eq!(super::tween::window(0.10, 0.10, 0.35), 0.0);
+    assert_eq!(super::tween::window(0.35, 0.10, 0.35), 1.0);
+    assert_eq!(super::tween::window(0.05, 0.10, 0.35), 0.0);
+    assert_eq!(super::tween::window(0.99, 0.10, 0.35), 1.0);
+    let mid = super::tween::window(0.225, 0.10, 0.35);
     assert!((mid - 0.5).abs() < 1e-6);
 }
 
@@ -310,4 +310,49 @@ fn anim_ticks_alloc_free() {
     assert_eq!(countalloc::alloc_count() - allocs, 0);
     assert_eq!(countalloc::free_count() - frees, 0);
     assert_eq!(countalloc::live_bytes(), live);
+}
+
+#[test]
+fn ease_in_out_symmetric() {
+    use super::ease_in_out_cubic;
+    assert_eq!(ease_in_out_cubic(0.0), 0.0);
+    assert_eq!(ease_in_out_cubic(1.0), 1.0);
+    assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
+    assert!((ease_in_out_cubic(0.25) + ease_in_out_cubic(0.75) - 1.0).abs() < 1e-6);
+    assert!((ease_in_out_cubic(0.25) - 0.0625).abs() < 1e-6);
+}
+
+#[test]
+fn ease_in_mirrors_out() {
+    use super::{ease_in_cubic, ease_out_cubic};
+    assert_eq!(ease_in_cubic(-1.0), 0.0);
+    assert_eq!(ease_in_cubic(2.0), 1.0);
+    assert!((ease_in_cubic(0.5) - 0.125).abs() < 1e-6);
+    assert!((ease_in_cubic(0.3) + ease_out_cubic(0.7) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn back_ease_overshoots() {
+    use super::{ease_out_back, ease_out_cubic};
+    assert_eq!(ease_out_back(0.0, 1.2), 0.0);
+    assert_eq!(ease_out_back(1.0, 1.2), 1.0);
+    assert!(ease_out_back(0.8, 1.2) > 1.0);
+    assert!((ease_out_back(0.5, 0.0) - ease_out_cubic(0.5)).abs() < 1e-6);
+}
+
+#[test]
+fn omega_duration_round_trips() {
+    let ms = super::spring_duration_ms(22.0);
+    assert!((Spring::for_duration_ms(0.0, ms).duration_ms() - ms).abs() < 0.01);
+}
+
+#[test]
+fn smoothstep_slope_matches() {
+    let step = 1e-3;
+    for t in [0.1, 0.3, 0.5, 0.8] {
+        let rise = (smoothstep(t + step) - smoothstep(t - step)) / (2.0 * step);
+        assert!((smoothstep_slope(t) - rise).abs() < 1e-2, "{t}");
+    }
+    assert_eq!(smoothstep_slope(0.0), 0.0);
+    assert_eq!(smoothstep_slope(1.0), 0.0);
 }

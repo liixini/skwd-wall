@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam クライアント
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = skwd-deck-steamworks と起動中の Steam が必要
 settings-sources-method-steamcmd-hint = steamcmd と一度のログインが必要
+settings-sources-we-assets-missing = 見つからないため、シーンはエフェクトなしで再生されます
 settings-sources-unsplash-hint = unsplash.com/developers で無料
 settings-sources-pexels-hint = pexels.com/api で無料
 settings-sources-bing-hint = トップページの最新 8 枚

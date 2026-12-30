@@ -177,3 +177,7 @@ schedule-weather-snowy = снег
 schedule-weather-stormy = гроза
 schedule-weather-foggy = туман
 schedule-weather-windy = ветрено
+
+schedule-kind-appearance = Оформление системы
+schedule-sentence-appearance = Оформление системы: { $appearance }
+schedule-appearance-none = Без предпочтений

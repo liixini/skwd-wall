@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = موجودہ فائلوں کا بیک اپ 
 
 settings-app-themes-custom-output-status = موجودہ Skwd حسبِ ضرورت آؤٹ پٹ اس ایپ کے رنگ مقرر کرتا ہے
 settings-app-themes-custom-switch = بدلنے کے لیے نیچے منظم تھیم منتخب کریں، یا اپنا حسبِ ضرورت آؤٹ پٹ استعمال کرتے رہنے کے لیے اسے جیسا ہے ویسا چھوڑ دیں۔
+settings-app-themes-potential-conflict = ممکنہ بیرونی رنگوں کی ترتیب
+settings-app-themes-review-action = تبدیلیوں کا جائزہ لیں
+settings-app-themes-confirm-desc = Skwd اپنے رنگ لاگو کرنے سے پہلے موجودہ رنگوں کی ترتیبات محفوظ کرتا ہے۔
+settings-app-themes-keep = موجودہ ترتیب برقرار رکھیں
+settings-app-themes-confirm = Skwd کے رنگ استعمال کریں
+settings-app-themes-confirm-title = { $app } میں Skwd کے رنگ استعمال کریں؟
+settings-app-themes-found-line = لائن { $line } میں { $marker } ملا۔
+settings-app-themes-current-scheme = موجودہ KDE رنگ سکیم: { $scheme }۔

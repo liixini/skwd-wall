@@ -90,3 +90,12 @@ fn embedded_surface_tracks_edge_tilt() {
     assert!((top_left.x - bottom_left.x).abs() < 0.01);
     assert!((top_right.x - bottom_right.x).abs() < 0.01);
 }
+
+#[test]
+fn unfurl_starts_hidden() {
+    let panel = BackPanel { unfurled: Some([500.0, 400.0, 300.0, 20.0]), ..BackPanel::default() };
+    let shut = back_fades(&panel);
+    assert_eq!((shut.surface, shut.content), (0.0, 0.0));
+    let open = back_fades(&BackPanel { progress: 1.0, ..panel });
+    assert_eq!((open.surface, open.content, open.progress), (1.0, 1.0, 1.0));
+}

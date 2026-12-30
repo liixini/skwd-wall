@@ -9,10 +9,12 @@ fn esc_order_permutes_all() {
         match overlay {
             Overlay::Help
             | Overlay::CardPicker
+            | Overlay::TransitionChooser
             | Overlay::AudioPanel
             | Overlay::Playlists
             | Overlay::TagMode
             | Overlay::TagEditing
+            | Overlay::TransitionText
             | Overlay::Detail
             | Overlay::BrowserPreview
             | Overlay::Browser
@@ -26,6 +28,7 @@ fn esc_order_permutes_all() {
             | Overlay::ThemeBar
             | Overlay::TagCloud
             | Overlay::FoldersMenu
+            | Overlay::ClauseMenu
             | Overlay::Settings => {}
         }
         assert_eq!(
@@ -47,14 +50,16 @@ fn esc_order_nesting() {
         |overlay: Overlay| Overlay::ESC_ORDER.iter().position(|&item| item == overlay).unwrap();
     assert!(rank(Overlay::BrowserPreview) < rank(Overlay::Browser));
     assert!(rank(Overlay::TagEditing) < rank(Overlay::Detail));
+    assert!(rank(Overlay::TransitionText) < rank(Overlay::Detail));
     assert!(rank(Overlay::ColourStudio) < rank(Overlay::ThemeBar));
 }
 
 #[test]
 fn obscure_policy_set() {
-    const OBSCURING: [Overlay; 11] = [
+    const OBSCURING: [Overlay; 12] = [
         Overlay::Help,
         Overlay::CardPicker,
+        Overlay::TransitionChooser,
         Overlay::AudioPanel,
         Overlay::Playlists,
         Overlay::Browser,

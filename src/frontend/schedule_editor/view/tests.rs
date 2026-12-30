@@ -72,6 +72,11 @@ fn index_pause_and_context() {
 }
 
 #[test]
+fn rules_stay_whole() {
+    assert!(!include_str!("../view.rs").contains("ellipsize_text("));
+}
+
+#[test]
 fn rule_rows_use_stack_bar() {
     let source = include_str!("../view.rs");
     let folio = include_str!("../../ui/misc/folio.rs");

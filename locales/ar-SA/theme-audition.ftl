@@ -48,12 +48,12 @@ settings-playback-paused-process = موقوف مؤقتًا: { $names } قيد ا
 settings-playback-paused-fullscreen = موقوف مؤقتًا: نافذة بملء الشاشة
 settings-playback-paused-focused = موقوف مؤقتًا: نافذة مركّزة
 settings-playback-resuming = في انتظار الاستئناف
-settings-playback-no-rule = لا توجد قاعدة إيقاف مؤقت تلقائي نشطة
+settings-playback-no-rule = لا شيء يوقف الخلفيات مؤقتًا الآن
 
 settings-paper-layer-label = طبقة الخلفية
 settings-paper-layer-desc = طبقة Wayland للفيديو والمشاهد. استخدم طبقة الخلفية مع قاعدة place-within-backdrop في Niri لعرض الخلفية النشطة خلف النظرة العامة.
-settings-paper-layer-bottom = السفلية (الافتراضي)
-settings-paper-layer-background = الخلفية
+settings-paper-layer-bottom = السفلية
+settings-paper-layer-background = الخلفية (الافتراضي)
 settings-paper-layer-top = العلوية
 settings-paper-layer-overlay = التراكب
 settings-paper-overview-only-label = التحريك في النظرة العامة في Niri فقط

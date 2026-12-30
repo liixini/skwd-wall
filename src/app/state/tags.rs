@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::domain::library::search::TagEntry;
 use crate::frontend::animation::{MotionProfile, MotionTier, Spring, Tween};
@@ -20,10 +21,25 @@ pub(crate) struct TagState {
     pub(crate) sort_az: bool,
     pub(crate) search_mode: SearchMode,
     pub(crate) tag_search: String,
+    pub(crate) pending_value: Option<PendingValue>,
     pub(crate) cloud_entrance: Tween,
     pub(crate) cloud_scroll: Spring,
     pub(crate) semantic: SemanticSearchState,
     pub(crate) cloud_cache: RefCell<Option<(u64, Rc<Vec<TagEntry>>)>>,
+    pub(crate) entry_cache: RefCell<Option<TypedEntry>>,
+    pub(crate) ghost_room: crate::frontend::tagcloud::SeenRoom,
+}
+
+pub(crate) struct PendingValue {
+    pub(crate) mode: SearchMode,
+    pub(crate) text: String,
+    pub(crate) due: Instant,
+}
+
+pub(crate) struct TypedEntry {
+    pub(crate) text: String,
+    pub(crate) revision: u64,
+    pub(crate) excluding: Option<bool>,
 }
 
 #[derive(Default)]
@@ -72,10 +88,13 @@ impl Default for TagState {
             sort_az: false,
             search_mode: SearchMode::Tags,
             tag_search: String::new(),
+            pending_value: None,
             cloud_entrance: motion.tween(0.0, MotionTier::Standard),
             cloud_scroll: motion.spring(0.0, MotionTier::Standard),
             semantic: SemanticSearchState::default(),
             cloud_cache: RefCell::new(None),
+            entry_cache: RefCell::new(None),
+            ghost_room: Rc::default(),
         }
     }
 }
@@ -83,6 +102,10 @@ impl Default for TagState {
 impl TagState {
     pub(crate) fn with_search_mode(search_mode: SearchMode) -> Self {
         Self { search_mode, ..Self::default() }
+    }
+
+    pub(crate) fn value_due(&self) -> Option<Instant> {
+        self.pending_value.as_ref().map(|pending| pending.due)
     }
 
     pub(crate) fn set_motion_profile(&mut self, motion: MotionProfile) {

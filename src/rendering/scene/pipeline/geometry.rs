@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 
-use crate::contracts::rendering::{InstanceRaw, SandySnap};
+use crate::contracts::rendering::{
+    HOLE, HOLE_RADIUS, INSTANCE_FLAGS, InstanceRaw, SECTOR, SECTOR_HUB_X, SECTOR_HUB_Y, SandySnap,
+};
 
+pub(super) const QUAD_VERTICES: u32 = 6;
 pub const PROJECTED: u32 = 128;
 pub const RIBBON_COLUMNS: u32 = 4096;
 pub const GHOST: u32 = 8192;
@@ -42,10 +45,10 @@ pub(super) fn sandy_target_dimensions(
     (width, height)
 }
 
-pub(super) fn draw_sandy<'pass>(
-    pass: &mut wgpu::RenderPass<'pass>,
-    pipeline: &'pass wgpu::RenderPipeline,
-    bind_group: &'pass wgpu::BindGroup,
+pub(super) fn draw_sandy(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipeline: &wgpu::RenderPipeline,
+    bind_group: &wgpu::BindGroup,
     snapshot: &SandySnap,
 ) {
     pass.set_pipeline(pipeline);
@@ -76,6 +79,16 @@ pub(super) fn scale_instances(
         instance.params[0] *= surface_scale;
         instance.params[1] *= surface_scale;
         instance.shape[0] *= surface_scale;
+        if instance.misc[INSTANCE_FLAGS] & SECTOR != 0 {
+            for value in &mut instance.shape[SECTOR_HUB_X..] {
+                *value *= surface_scale;
+            }
+        }
+        if instance.misc[INSTANCE_FLAGS] & HOLE != 0 {
+            for value in &mut instance.quad_l[..=HOLE_RADIUS] {
+                *value *= surface_scale;
+            }
+        }
         if instance.misc[3] & PROJECTED != 0 {
             for value in
                 instance.quad_a.iter_mut().chain(&mut instance.quad_b).chain(&mut instance.quad_l)
@@ -101,6 +114,14 @@ pub(super) fn place_instances(
     for instance in &mut placed {
         instance.rect[0] += ox;
         instance.rect[1] += oy;
+        if instance.misc[INSTANCE_FLAGS] & SECTOR != 0 {
+            instance.shape[SECTOR_HUB_X] += ox;
+            instance.shape[SECTOR_HUB_Y] += oy;
+        }
+        if instance.misc[INSTANCE_FLAGS] & HOLE != 0 {
+            instance.quad_l[0] += ox;
+            instance.quad_l[1] += oy;
+        }
         if instance.misc[3] & PROJECTED != 0 {
             for quad in [&mut instance.quad_a, &mut instance.quad_b] {
                 quad[0] += ox;

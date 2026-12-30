@@ -39,7 +39,9 @@ fn chrome_signature_buckets() {
     let with_back = chrome_signature(&[chrome], Some(&back), &pal);
     assert_ne!(base, with_back);
     let disabled = BackPanel {
-        removal: crate::frontend::scene::RemovalAction::UnsubscribeUnavailable,
+        removal: crate::frontend::scene::RemovalAction::UnsubscribeBlocked(
+            crate::frontend::scene::UnsubscribeBlock::Client,
+        ),
         ..back.clone()
     };
     let enabled =
@@ -143,9 +145,10 @@ fn back_layout_no_overlap() {
             String::from("sunset"),
             String::from("golden hour"),
             String::from("mountains"),
-        ],
-        kind_label: String::from("static"),
-        fields: vec![(String::from("Size"), String::from("3840x2160"))],
+        ]
+        .into(),
+        kind_label: "static",
+        fields: vec![(String::from("Size"), String::from("3840x2160"))].into(),
         ..Default::default()
     };
     let lay = super::back_layout(&panel);
@@ -204,15 +207,16 @@ fn landscape_caption_deck() {
         embedded: true,
         static_img: true,
         overview_available: true,
-        title: String::from("wallhaven-6ly5g6"),
-        kind_label: String::from("Image"),
+        title: "wallhaven-6ly5g6".into(),
+        kind_label: "Image",
         fields: vec![
             (String::from("Resolution"), String::from("1920 x 1080")),
             (String::from("Size"), String::from("169 KB")),
             (String::from("Modified"), String::from("2026-08-10")),
             (String::from("Applied"), String::from("1 times")),
-        ],
-        tags: vec![String::from("anime")],
+        ]
+        .into(),
+        tags: vec![String::from("anime")].into(),
         ..Default::default()
     };
     let layout = super::back_layout(&panel);
@@ -260,7 +264,7 @@ fn tag_input_morph() {
         hh: 220.0,
         progress: 1.0,
         embedded: true,
-        tags: vec![String::from("nature"), String::from("sunset")],
+        tags: vec![String::from("nature"), String::from("sunset")].into(),
         ..Default::default()
     };
     let open = BackPanel { add_open: 1.0, ..closed.clone() };
@@ -295,13 +299,14 @@ fn dense_tag_overflow() {
         skew: 72.0,
         progress: 1.0,
         embedded: true,
-        tags,
-        kind_label: String::from("Image"),
+        tags: tags.into(),
+        kind_label: "Image",
         fields: vec![
             (String::from("Resolution"), String::from("4492 x 1560")),
             (String::from("Size"), String::from("4.2 MB")),
             (String::from("Modified"), String::from("2026-08-06")),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let layout = super::back_layout(&panel);
@@ -332,9 +337,9 @@ fn sloped_deck_skew_inset() {
         skew,
         progress: 1.0,
         embedded: true,
-        kind_label: String::from("Image"),
-        fields: vec![(String::from("Resolution"), String::from("1920 x 1080"))],
-        tags: vec![String::from("anime")],
+        kind_label: "Image",
+        fields: vec![(String::from("Resolution"), String::from("1920 x 1080"))].into(),
+        tags: vec![String::from("anime")].into(),
         ..Default::default()
     };
     let straight = super::back_layout(&panel(0.0));
@@ -353,13 +358,14 @@ fn cramped_tag_row_overflow() {
         hh: 150.0,
         progress: 1.0,
         add_open: 1.0,
-        kind_label: String::from("Image"),
+        kind_label: "Image",
         fields: vec![
             (String::from("Resolution"), String::from("3840 x 2160")),
             (String::from("Size"), String::from("8.2 MB")),
             (String::from("Modified"), String::from("2026-08-06")),
             (String::from("Applied"), String::from("3 times")),
-        ],
+        ]
+        .into(),
         tags: (0..12).map(|index| format!("descriptive tag {index}")).collect(),
         ..Default::default()
     };
@@ -387,14 +393,16 @@ fn external_back_left_rail() {
         progress: 1.0,
         static_img: true,
         overview_available: true,
-        kind_label: String::from("Image"),
+        kind_label: "Image",
         fields: vec![
             (String::from("Resolution"), String::from("3840 x 2160")),
             (String::from("Size"), String::from("8.2 MB")),
             (String::from("Modified"), String::from("2026-08-26")),
             (String::from("Applied"), String::from("9 times")),
-        ],
-        tags: vec![String::from("nature"), String::from("editorial"), String::from("monochrome")],
+        ]
+        .into(),
+        tags: vec![String::from("nature"), String::from("editorial"), String::from("monochrome")]
+            .into(),
         ..Default::default()
     };
     let layout = super::back_layout(&panel);
@@ -447,7 +455,8 @@ fn compact_back_sections() {
             (String::from("Size"), String::from("5.2 MB")),
             (String::from("Modified"), String::from("2026-07-23")),
             (String::from("Applied"), String::from("9 times")),
-        ],
+        ]
+        .into(),
         tags: (0..8).map(|index| format!("tag {index}")).collect(),
         ..Default::default()
     };
@@ -549,8 +558,8 @@ fn back_layout_mirrors_about_the_card() {
             embedded: true,
             static_img: true,
             overview_available: true,
-            tags: vec![String::from("anime"), String::from("sunset"), String::from("city")],
-            fields: vec![(String::from("Size"), String::from("1 MB"))],
+            tags: vec![String::from("anime"), String::from("sunset"), String::from("city")].into(),
+            fields: vec![(String::from("Size"), String::from("1 MB"))].into(),
             ..Default::default()
         },
         BackPanel {
@@ -560,8 +569,8 @@ fn back_layout_mirrors_about_the_card() {
             hh: 150.0,
             progress: 1.0,
             embedded: true,
-            tags: vec![String::from("nature"), String::from("golden hour")],
-            fields: vec![(String::from("Size"), String::from("3840x2160"))],
+            tags: vec![String::from("nature"), String::from("golden hour")].into(),
+            fields: vec![(String::from("Size"), String::from("3840x2160"))].into(),
             ..Default::default()
         },
         BackPanel {
@@ -574,8 +583,8 @@ fn back_layout_mirrors_about_the_card() {
             overview_available: true,
             reset_thumbnail: true,
             revealable: true,
-            tags: vec![String::from("nature"), String::from("editorial")],
-            fields: vec![(String::from("Resolution"), String::from("3840 x 2160"))],
+            tags: vec![String::from("nature"), String::from("editorial")].into(),
+            fields: vec![(String::from("Resolution"), String::from("3840 x 2160"))].into(),
             ..Default::default()
         },
     ];
@@ -652,8 +661,8 @@ fn mirrored_back_hit_resolves_same_target() {
         embedded: true,
         static_img: true,
         overview_available: true,
-        tags: vec![String::from("anime"), String::from("sunset")],
-        fields: vec![(String::from("Size"), String::from("1 MB"))],
+        tags: vec![String::from("anime"), String::from("sunset")].into(),
+        fields: vec![(String::from("Size"), String::from("1 MB"))].into(),
         ..Default::default()
     };
     let flat = BackPanel { skew: 0.0, edge_tilt: 0.0, ..panel.clone() };
@@ -699,4 +708,81 @@ fn hide_beside_favourite() {
     assert_eq!(ltr.hide.1, ltr.fav.1);
     assert!(ltr.fav.0 - ltr.hide.0 > button);
     assert!(rtl.hide.0 - rtl.fav.0 > button);
+}
+
+#[test]
+fn prepare_state_repaints() {
+    use crate::frontend::scene::{BackPanel, CardPrepare};
+    use crate::frontend::theme::Palette;
+    use crate::frontend::ui::chrome_signature;
+
+    let pal = Palette::default();
+    let signature = |prepare| {
+        chrome_signature(
+            &[],
+            Some(&BackPanel { prepare: Some(prepare), ..Default::default() }),
+            &pal,
+        )
+    };
+    assert_ne!(signature(CardPrepare::Unprepared), signature(CardPrepare::SubjectFirst));
+    assert_ne!(signature(CardPrepare::SubjectFirst), signature(CardPrepare::Prepared));
+}
+
+#[test]
+fn unfurl_repaints() {
+    use crate::frontend::scene::BackPanel;
+    use crate::frontend::theme::Palette;
+    use crate::frontend::ui::chrome_signature;
+
+    let pal = Palette::default();
+    let signature = |depth| {
+        let panel =
+            BackPanel { unfurled: Some([500.0, 400.0, 300.0, depth]), ..Default::default() };
+        chrome_signature(&[], Some(&panel), &pal)
+    };
+    assert_ne!(signature(40.0), signature(80.0));
+}
+
+#[test]
+fn tilt_widens_bounds() {
+    let screen = iced::Size::new(1280.0, 768.0);
+    let flat = crate::frontend::scene::RenderSnapshot {
+        chrome: vec![chrome_at(0, 30.0)],
+        ..Default::default()
+    };
+    let tilted = crate::frontend::scene::RenderSnapshot {
+        chrome: vec![crate::frontend::scene::Chrome { edge_tilt: -24.0, ..chrome_at(0, 30.0) }],
+        ..Default::default()
+    };
+    let flat = super::chrome_bounds(&flat, screen);
+    let tilted = super::chrome_bounds(&tilted, screen);
+    assert!(flat.y < 300.0 - 80.0 && flat.y + flat.height > 300.0 + 80.0);
+    assert_eq!(tilted.height - flat.height, 24.0);
+    assert_eq!(tilted.width, flat.width);
+}
+
+#[test]
+fn bounds_stay_onscreen() {
+    let screen = iced::Size::new(450.0, 768.0);
+    let render = crate::frontend::scene::RenderSnapshot {
+        chrome: vec![chrome_at(1, 0.0), chrome_at(1, 0.0)],
+        ..Default::default()
+    };
+    let bounds = super::chrome_bounds(&render, screen);
+    assert_eq!(bounds.x + bounds.width, 450.0);
+    assert_eq!(
+        super::chrome_bounds(&crate::frontend::scene::RenderSnapshot::default(), screen),
+        iced::Rectangle::default()
+    );
+}
+
+#[test]
+fn back_panel_takes_screen() {
+    let screen = iced::Size::new(1280.0, 768.0);
+    let render = crate::frontend::scene::RenderSnapshot {
+        chrome: vec![chrome_at(0, 0.0)],
+        back: Some(crate::frontend::scene::BackPanel::default()),
+        ..Default::default()
+    };
+    assert_eq!(super::chrome_bounds(&render, screen), iced::Rectangle::with_size(screen));
 }

@@ -1,17 +1,20 @@
-use iced::widget::{canvas, container};
-use iced::{Element, Length};
+use iced::widget::{canvas, container, stack};
+use iced::{Element, Length, Rectangle, Size};
 
 use crate::frontend::scene::layout::Mode;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message};
+use crate::frontend::components::layered;
+use crate::frontend::components::touch::Touched;
 
 const VERTICAL_MARGIN: f32 = 32.0;
+const RAIL_MENU_GAP: f32 = 6.0;
 
 pub(crate) fn bar_intent_message(intent: crate::frontend::ui::BarIntent) -> Message {
     use crate::frontend::ui::{BarAction, BarIntent};
     match intent {
         BarIntent::Hover(hit, menu_hit) => Message::BarHover(hit, menu_hit),
+        BarIntent::Press(cell, action) => Message::BarPress(cell, action),
         BarIntent::Activate(action) => match action {
             BarAction::SetType { next, .. } => Message::SetTypeFilter(next),
             BarAction::Sort(mode) => Message::SetSort(mode),
@@ -19,7 +22,9 @@ pub(crate) fn bar_intent_message(intent: crate::frontend::ui::BarIntent) -> Mess
             BarAction::Resolution(resolution) => Message::SetResolution(resolution),
             BarAction::Favs => Message::ToggleFavourites,
             BarAction::Color(value) => Message::SetColorFilter(value),
-            BarAction::FolderToggle => Message::FolderMenuToggle,
+            BarAction::FolderToggle | BarAction::Clause(crate::frontend::ui::Clause::Folder) => {
+                Message::FolderMenuToggle
+            }
             BarAction::Settings => Message::ToggleSettings,
             BarAction::Stash => Message::Stash,
             BarAction::ShowHidden => Message::ToggleShowHidden,
@@ -42,7 +47,9 @@ pub(crate) fn bar_intent_message(intent: crate::frontend::ui::BarIntent) -> Mess
             BarAction::ThemePinSettings => {
                 Message::Theme(crate::frontend::theme_designer::ThemeMsg::ToggleWallpaperSettings)
             }
+            BarAction::Clause(clause) => Message::ClauseMenu(clause),
         },
+        BarIntent::Choose(action) => Message::BarChoose(action),
         BarIntent::SelectFolder(folder) => Message::SetFolder(folder),
         BarIntent::ToggleFolderMenu => Message::FolderMenuToggle,
         BarIntent::Theme(message) => Message::Theme(message),
@@ -98,6 +105,7 @@ pub(crate) fn bar_show(
         playlists: config.filter_show("playlists"),
         colour_studio: config
             .flag_default_config(skwd_config::keys::filter_bar::SHOW_COLOUR_STUDIO),
+        colour_studio_enabled: crate::app::update::colour_studio::focused_item(app).is_some(),
         widgets: config.flag_default_config(skwd_config::keys::filter_bar::SHOW_WIDGETS),
         hidden: (app.library_session.library.catalog().has_hidden()
             || app.library_session.filters.reveal)
@@ -177,31 +185,32 @@ fn fit_menu_rows(
     if menu_height <= available || model.menu_visible_rows == 0 {
         return;
     }
-    let row_height = crate::frontend::ui::MENU_ROW_H * scale;
+    let row_height = model.menu_pitch(scale);
     let chrome = menu_height - model.menu_visible_rows as f32 * row_height;
     let rows = ((available - chrome) / row_height).floor().max(1.0) as usize;
     model.fit_menu_rows(rows, scale);
+}
+
+fn content_offset(
+    model: &crate::frontend::ui::BarModel,
+    content: &crate::frontend::ui::BarModel,
+) -> (f32, f32) {
+    let first = |model: &crate::frontend::ui::BarModel| {
+        model.items.first().map_or((0.0, 0.0), |item| (item.x, item.y))
+    };
+    let ((content_x, content_y), (expanded_x, expanded_y)) = (first(content), first(model));
+    (content_x - expanded_x, content_y - expanded_y)
 }
 
 fn anchored_bar_origin(
     position: (f32, f32),
     viewport: (f32, f32),
     model: &crate::frontend::ui::BarModel,
-    content: Option<&crate::frontend::ui::BarModel>,
 ) -> (f32, f32) {
     let (vw, vh) = viewport;
-    let (content_w, content_h, offset_x, offset_y) = if let Some(content) = content {
-        let (content_x, content_y) =
-            content.items.first().map_or((0.0, 0.0), |item| (item.x, item.y));
-        let (expanded_x, expanded_y) =
-            model.items.first().map_or((0.0, 0.0), |item| (item.x, item.y));
-        (content.width.min(vw), content.height, content_x - expanded_x, content_y - expanded_y)
-    } else {
-        (model.width.min(vw), model.height, 0.0, 0.0)
-    };
     (
-        (position.0 * vw).min((vw - content_w).max(0.0)) + offset_x,
-        (position.1 * vh).min((vh - content_h).max(0.0)) + offset_y,
+        (position.0 * vw).min((vw - model.width.min(vw)).max(0.0)),
+        (position.1 * vh).min((vh - model.height).max(0.0)),
     )
 }
 
@@ -216,10 +225,16 @@ fn bar_geometry(
     extent: BarExtent,
 ) -> (crate::frontend::ui::BarModel, iced::Rectangle) {
     let (vw, vh) = context.viewport;
-    let mut menu_up = matches!(context.params.mode, Mode::Sandy);
+    let menu_up = matches!(context.params.mode, Mode::Sandy);
     let (ox, oy) = context.config.filter_bar_offset();
     let scale = context.config.ui_scale();
-    let vertical = context.vertical && !menu_up;
+    let ring =
+        (context.params.mode == Mode::Lighthouse).then_some(crate::frontend::ui::RingPlace {
+            edge: context.params.extra.lighthouse.edge,
+            screen: [vw, vh],
+            scale,
+        });
+    let vertical = context.vertical && !menu_up && ring.is_none();
     let position = context.config.filter_bar_position();
     let downloads_enabled = context.config.wallhaven_enabled() || context.config.steam_enabled();
     let mut show = bar_show(app, context.config);
@@ -229,33 +244,51 @@ fn bar_geometry(
     let backend_now = crate::app::update::theme::wallpaper_theme_backend(app);
     let backend_options =
         crate::frontend::ui::backend_menu_options(app.theme.backends.as_deref(), &backend_now);
-    let folder_menu_open = matches!(extent, BarExtent::Expanded)
-        && app.chrome.bar.menu == Some(crate::frontend::ui::MenuKind::Folders);
+    let open_menu = app.chrome.bar.menu.filter(|kind| {
+        matches!(extent, BarExtent::Expanded) && *kind != crate::frontend::ui::MenuKind::Backends
+    });
     let backend_menu_open = matches!(extent, BarExtent::Expanded)
         && app.chrome.bar.menu == Some(crate::frontend::ui::MenuKind::Backends);
     let theme_bar = app
         .theme
         .bar_open
         .then(|| theme_bar_model(app, &backend_now, backend_menu_open, backend_options.len()));
-    let tasks = app.daemon.tasks.bar_tasks();
-    let build_model = |menu_up| {
-        let mut model = crate::frontend::ui::build_bar_with_tasks(
-            &app.library_session.filters,
-            &app.library_session.folder_options,
-            folder_menu_open,
-            app.library_session.visible_count,
-            app.library_session.library.catalog().items.len(),
-            scale,
-            downloads_enabled,
+    let tasks = crate::app::helpers::upgrade::bar_tasks(app);
+    let filters = shown_filters(app);
+    let style =
+        crate::frontend::ui::BarVisualStyle::from_key(&context.config.filter_bar_visual_style());
+    let sentence = style == crate::frontend::ui::BarVisualStyle::Sentence;
+    let faceted = (sentence || style == crate::frontend::ui::BarVisualStyle::Facets)
+        && !vertical
+        && ring.is_none();
+    let folders: &[String] = if sentence { &app.library_session.folder_options } else { &[] };
+    let axes = faceted.then(|| crate::frontend::ui::facet_axes(&show, folders));
+    let counts = axes.as_ref().map(|axes| app.facet_counts(filters, axes.clone()));
+    let facets = axes
+        .as_ref()
+        .zip(counts.as_deref())
+        .map(|(axes, counts)| crate::frontend::ui::BarFacets { axes, counts, style });
+    let input = crate::frontend::ui::BarInput {
+        filters,
+        folders: &app.library_session.folder_options,
+        show: &show,
+        theme: theme_bar.as_ref(),
+        tasks: &tasks,
+        menu: open_menu,
+        audio: crate::frontend::ui::BarAudio::new(
             app.panels.audio_active,
-            !app.panels.audio_playing,
-            &show,
-            if vertical { f32::MAX } else { (vw - 24.0).max(1.0) },
-            menu_up,
-            context.config.flag_default_config(skwd_config::keys::general::RANDOM_ROTATE),
-            theme_bar.as_ref(),
-            &tasks,
-        );
+            app.panels.audio_playing,
+        ),
+        downloads: downloads_enabled,
+        random_on: context.config.flag_default_config(skwd_config::keys::general::RANDOM_ROTATE),
+        menu_up,
+        scale,
+        max_width: if vertical || ring.is_some() { f32::MAX } else { (vw - 24.0).max(1.0) },
+        facets,
+    };
+    let build_model = |menu_up| {
+        let mut model =
+            crate::frontend::ui::build_bar(crate::frontend::ui::BarInput { menu_up, ..input });
         if vertical {
             let reserve = if position.is_some() {
                 crate::frontend::ui::MENU_CHROME_H + crate::frontend::ui::MENU_ROW_H * scale
@@ -271,37 +304,56 @@ fn bar_geometry(
         model
     };
     let mut model = build_model(menu_up);
-    let content = if position.is_some()
-        && matches!(extent, BarExtent::Expanded)
-        && (folder_menu_open || backend_menu_open)
-    {
-        Some(bar_geometry(app, context, BarExtent::Content).0)
-    } else {
-        None
-    };
-    if let (Some((_, y)), Some(content)) = (position, content.as_ref()) {
+    if let Some(place) = ring.as_ref() {
+        let origin = crate::frontend::ui::ringify_bar(&mut model, place);
+        let rect = iced::Rectangle::new(origin, iced::Size::new(model.width, model.height));
+        return (model, rect);
+    }
+    let menu_open = open_menu.is_some() || backend_menu_open;
+    if matches!(extent, BarExtent::Expanded) && menu_open && !vertical {
+        let (content, closed) = bar_geometry(app, context, BarExtent::Content);
+        let closed = crate::app::update::arrange::placement::resolve(
+            app,
+            crate::frontend::arrange::Target::Bar,
+            closed,
+        );
         let menu_height = (model.height - content.height).max(0.0);
-        let (up, available) = menu_side(y, vh, content.height, menu_height, menu_up);
+        let (up, available) = menu_side(closed.y / vh, vh, content.height, menu_height, menu_up);
         if up != menu_up {
-            menu_up = up;
-            model = build_model(menu_up);
+            model = build_model(up);
         }
         fit_menu_rows(&mut model, available, content.height, scale);
+        let (offset_x, offset_y) = content_offset(&model, &content);
+        let rect = iced::Rectangle {
+            x: closed.x + offset_x,
+            y: closed.y + offset_y,
+            width: model.width.min(vw),
+            height: model.height,
+        };
+        return (model, rect);
     }
     let (bar_w, bar_h) = (model.width.min(vw), model.height);
-    let gap = 8.0 * scale;
+    let gap = crate::app::scene::WALL_BAR_GAP * scale;
     let (left, top) = if let Some(position) = position {
-        anchored_bar_origin(position, (vw, vh), &model, content.as_ref())
+        anchored_bar_origin(position, (vw, vh), &model)
     } else if menu_up {
         (
             (((vw - bar_w) * 0.5) + ox).max(0.0),
             (vh - crate::frontend::scene::sandy::BAR_GAP - bar_h + oy).max(0.0),
         )
     } else if vertical && context.params.mode == Mode::Grid {
-        let group_w = bar_w + gap + context.params.grid.total_w();
+        let rail_w = if matches!(extent, BarExtent::Expanded) {
+            bar_geometry(app, context, BarExtent::Content).1.width
+        } else {
+            bar_w
+        };
+        let span = context.params.grid.span_w(app.scene.grid_capacity().0);
+        let fade = app.chrome.filter_bar_fade();
+        let group = crate::frontend::scene::layout::wall_group(vw, rail_w, gap, span, fade);
+        let left = group.bar_x + ox;
         (
-            (((vw - group_w) * 0.5) + ox).max(0.0),
-            (((vh - context.params.grid.total_h()) * 0.5) + oy).max(0.0),
+            if fade < 1.0 { left } else { left.max(0.0) },
+            (((vh - context.params.grid.total_h().max(bar_h)) * 0.5) + oy).max(0.0),
         )
     } else if vertical {
         ((16.0 + ox).max(0.0), (((vh - bar_h) * 0.5) + oy).max(0.0))
@@ -324,13 +376,79 @@ pub(crate) fn filter_bar_target(
     vh: f32,
 ) -> (crate::frontend::ui::BarModel, iced::Rectangle) {
     let context = super::layout::LayoutContext::current(app, (vw, vh));
-    let (model, rect) = bar_geometry(app, &context, BarExtent::Expanded);
-    let rect = crate::app::update::arrange::placement::resolve(
-        app,
-        crate::frontend::arrange::Target::Bar,
-        rect,
-    );
+    let (mut model, mut rect) = bar_geometry(app, &context, BarExtent::Expanded);
+    if model.ring.is_some() {
+        return (model, rect);
+    }
+    let rail = context.vertical && context.params.mode != Mode::Sandy;
+    if rail || app.chrome.bar.menu.is_none() {
+        rect = crate::app::update::arrange::placement::resolve(
+            app,
+            crate::frontend::arrange::Target::Bar,
+            rect,
+        );
+    }
+    if rail {
+        hang_menu(app, (vw, vh), &mut model, &mut rect);
+    } else {
+        widen_for_list(app, (vw, vh), &mut model, &mut rect);
+    }
     (model, rect)
+}
+
+fn hang_menu(
+    app: &App,
+    (vw, vh): (f32, f32),
+    model: &mut crate::frontend::ui::BarModel,
+    rect: &mut Rectangle,
+) {
+    if app.chrome.bar.menu.is_none() {
+        return;
+    }
+    let chrome = crate::frontend::ui::MENU_CHROME_H;
+    let fitting = (vh - chrome) / model.menu_pitch(app.config.ui_scale());
+    model.menu_visible_rows = model.menu_visible_rows.min(fitting.max(1.0) as usize);
+    let (program, _) = filter_bar_program(app, vw, vh, (model.clone(), *rect));
+    let (Some(menu), Some(anchor)) = (program.menu_size(), program.menu_anchor()) else { return };
+    let gap = RAIL_MENU_GAP * app.config.ui_scale();
+    let reach = menu.width + gap;
+    let past = vw - rect.x - rect.width;
+    let side = if past >= reach || past >= rect.x {
+        (rect.x + rect.width + gap).min(vw - menu.width)
+    } else {
+        rect.x - reach
+    }
+    .max(0.0);
+    let top = (rect.y + anchor.y).min(vh - menu.height).max(0.0);
+    let (x, y) = (rect.x.min(side), rect.y.min(top));
+    let width = (rect.x + rect.width).max(side + menu.width) - x;
+    let height = (rect.y + rect.height).max(top + menu.height) - y;
+    model.translate(crate::frontend::ui::mirror_x(rect.x - x, rect.width, width), rect.y - y);
+    let left = crate::frontend::ui::mirror_x(side - x, menu.width, width);
+    model.menu_slot = Some(Rectangle::new(iced::Point::new(left, top - y), menu));
+    (model.width, model.height) = (width, height);
+    *rect = Rectangle { x, y, width, height };
+}
+
+fn widen_for_list(
+    app: &App,
+    (vw, vh): (f32, f32),
+    model: &mut crate::frontend::ui::BarModel,
+    rect: &mut Rectangle,
+) {
+    if model.sentence().is_none_or(|sentence| sentence.open.is_none()) {
+        return;
+    }
+    let (program, _) = filter_bar_program(app, vw, vh, (model.clone(), *rect));
+    let Some(width) = program.popup().map(|popup| popup.rect.width) else { return };
+    if width <= model.width {
+        return;
+    }
+    let lead = ((width - model.width) * 0.5).max(rect.x + width - vw).min(rect.x).max(0.0);
+    model.translate(lead, 0.0);
+    model.width = width;
+    rect.x -= lead;
+    rect.width = width;
 }
 
 pub(crate) fn filter_bar_geometry(
@@ -344,6 +462,9 @@ pub(crate) fn filter_bar_geometry(
         return bar_geometry(app, &context, extent);
     }
     let (model, rect) = filter_bar_target(app, vw, vh);
+    if model.ring.is_some() {
+        return (model, rect);
+    }
     let shown = app
         .panels
         .arrange
@@ -358,25 +479,90 @@ pub(crate) fn filter_bar_geometry(
     (model, rect)
 }
 
-pub(super) fn filter_bar_layer(app: &App, vw: f32, vh: f32) -> Element<'_, Message> {
-    let (model, bounds) = filter_bar_geometry(app, vw, vh, crate::app::view::BarExtent::Expanded);
+pub(crate) fn dial_layout(
+    app: &App,
+    context: &super::layout::LayoutContext<'_>,
+) -> Option<crate::frontend::ui::RingLayout> {
+    if context.params.mode != Mode::Lighthouse {
+        return None;
+    }
+    let (model, rect) = bar_geometry(app, context, BarExtent::Content);
+    bar_ring(&model, rect)
+}
+
+pub(crate) fn current_dial(
+    app: &App,
+    viewport: (f32, f32),
+) -> Option<crate::frontend::ui::RingLayout> {
+    dial_layout(app, &super::layout::LayoutContext::current(app, viewport))
+}
+
+pub(crate) fn bar_ring(
+    model: &crate::frontend::ui::BarModel,
+    rect: iced::Rectangle,
+) -> Option<crate::frontend::ui::RingLayout> {
+    let mut ring = model.ring.clone()?;
+    ring.translate(rect.x, rect.y);
+    Some(ring)
+}
+
+pub(crate) fn dial_motion(app: &App) -> crate::frontend::scene::lighthouse::Dial {
+    app.scene.lighthouse_dial().unwrap_or(crate::frontend::scene::lighthouse::Dial::REST)
+}
+
+fn shown_filters(app: &App) -> &crate::domain::library::filter::Filters {
+    app.library_session.shown_filters(app.scene.lighthouse_face().is_some())
+}
+
+fn dial_face(app: &App) -> crate::frontend::ui::DialFace {
+    let session = &app.library_session;
+    let listed = session.filtered.len();
+    let (rank, total) =
+        app.scene.lighthouse_face().unwrap_or(((app.scene.current + 1).min(listed), listed));
+    crate::frontend::ui::DialFace {
+        dial: dial_motion(app),
+        reveal: app.chrome.filter_bar_rings.x,
+        rank,
+        total,
+        folder: crate::frontend::ui::folder_caption(
+            &shown_filters(app).folder,
+            &session.folder_options,
+        ),
+        flash: app.chrome.bar.flash.map(|flash| flash.cell),
+    }
+}
+
+pub(crate) fn filter_bar_program(
+    app: &App,
+    vw: f32,
+    vh: f32,
+    geometry: (crate::frontend::ui::BarModel, iced::Rectangle),
+) -> (crate::frontend::ui::FilterBar<'_>, iced::Rectangle) {
+    let dial = bar_ring(&geometry.0, geometry.1).map(|_| dial_face(app));
+    let visual_style = geometry.0.drawn_style(crate::frontend::ui::BarVisualStyle::from_key(
+        &app.config.filter_bar_visual_style(),
+    ));
+    let (mut model, mut bounds) = geometry;
+    if dial.is_some() {
+        model.translate(bounds.x, bounds.y);
+        (model.width, model.height) = (vw, vh);
+        bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(vw, vh));
+    }
+    let pinned = dial.is_some();
+    let reveal = if pinned { 1.0 } else { app.chrome.filter_bar_fade() };
+    let covered = app.detail_open() && !pinned;
+    app.chrome
+        .bar
+        .cache
+        .track_studio(crate::app::update::colour_studio::focused_item(app).is_some());
     let backend_now = crate::app::update::theme::wallpaper_theme_backend(app);
     let backend_options =
         crate::frontend::ui::backend_menu_options(app.theme.backends.as_deref(), &backend_now);
     let folder_menu_open = app.chrome.bar.menu == Some(crate::frontend::ui::MenuKind::Folders);
     let backend_menu_open = app.chrome.bar.menu == Some(crate::frontend::ui::MenuKind::Backends);
     let scale = app.config.ui_scale();
-    let menu_count = if folder_menu_open {
-        app.library_session.folder_options.len()
-    } else if backend_menu_open {
-        backend_options.len()
-    } else {
-        0
-    };
-    let menu_max_scroll = menu_count.saturating_sub(model.menu_visible_rows) as f32
-        * crate::frontend::ui::MENU_ROW_H
-        * scale;
-    let bar: Element<'_, crate::frontend::ui::BarIntent> = canvas(crate::frontend::ui::FilterBar {
+    let filters = shown_filters(app);
+    let mut program = crate::frontend::ui::FilterBar {
         model,
         hover: app.chrome.bar.hover,
         menu_open: folder_menu_open,
@@ -387,23 +573,43 @@ pub(super) fn filter_bar_layer(app: &App, vw: f32, vh: f32) -> Element<'_, Messa
         folder_options: &app.library_session.folder_options,
         folder_hidden: &app.library_session.folder_hidden,
         folder_roots: &app.library_session.folder_roots,
-        selected_folder: &app.library_session.filters.folder,
-        menu_scroll: app.chrome.bar.menu_scroll.x.clamp(0.0, menu_max_scroll),
+        selected_folder: &filters.folder,
+        menu_scroll: 0.0,
         theme_swatch: &app.theme.swatch,
         pal: &app.theme.palette,
         cache: app.chrome.bar.cache.canvas(),
         scale,
-        fade: app.scene.open_fade()
-            * app.chrome.filter_bar_fade()
-            * if app.detail_open() { 0.0 } else { 1.0 },
-        visual_style: crate::frontend::ui::BarVisualStyle::from_key(
-            &app.config.filter_bar_visual_style(),
-        ),
-    })
-    .width(Length::Fixed(bounds.width))
-    .height(Length::Fixed(bounds.height))
-    .into();
-    let bar = bar.map(bar_intent_message);
+        fade: app.scene.chrome_fade() * reveal * if covered { 0.0 } else { 1.0 },
+        visual_style,
+        dial,
+    };
+    program.menu_scroll = app.chrome.bar.menu_scroll.x.clamp(0.0, program.menu_max_scroll());
+    (program, bounds)
+}
+
+pub(super) fn filter_bar_layer(
+    app: &App,
+    vw: f32,
+    vh: f32,
+    geometry: (crate::frontend::ui::BarModel, iced::Rectangle),
+) -> Element<'_, Message> {
+    let (program, bounds) = filter_bar_program(app, vw, vh, geometry);
+    let tip = program.tip();
+    let bar: Element<'_, crate::frontend::ui::BarIntent> = canvas(Touched::taps(program))
+        .width(Length::Fixed(bounds.width))
+        .height(Length::Fixed(bounds.height))
+        .into();
+    let mut bar = stack![layered(bar.map(bar_intent_message))];
+    if let Some((anchor, label, face)) = tip {
+        let left = crate::frontend::ui::mirror_x(bounds.x, bounds.width, vw);
+        let side = crate::frontend::ui::inward(Rectangle { x: left, ..bounds }, Size::new(vw, vh));
+        let look = crate::frontend::ui::TipLook {
+            palette: &app.theme.palette,
+            scale: app.config.ui_scale(),
+            face,
+        };
+        bar = bar.push(crate::frontend::ui::tip_spot(anchor, label, side, look));
+    }
     container(bar)
         .width(Length::Fill)
         .align_x(crate::frontend::ui::start())
@@ -411,7 +617,22 @@ pub(super) fn filter_bar_layer(app: &App, vw: f32, vh: f32) -> Element<'_, Messa
         .into()
 }
 
+pub(crate) fn filter_bar_rail(app: &App, vw: f32, vh: f32) -> Option<f32> {
+    let context = super::layout::LayoutContext::current(app, (vw, vh));
+    let beside = (app.chrome.filter_bar_shown()
+        || app.chrome.filter_bar_fade() > crate::app::state::BAR_FADE_FLOOR)
+        && app.chrome.filter_bar_vertical
+        && app.config.filter_bar_position().is_none()
+        && !matches!(context.params.mode, Mode::Sandy | Mode::Lighthouse);
+    beside.then(|| bar_geometry(app, &context, BarExtent::Content).1.width)
+}
+
 pub(crate) fn filter_bar_footprint(app: &App, vw: f32, vh: f32) -> (bool, f32, f32) {
+    let context = super::layout::LayoutContext::current(app, (vw, vh));
+    if let Some(ring) = dial_layout(app, &context) {
+        let hub = ring.hub_bounds(iced::Size::new(vw, vh));
+        return (ring.vertical, hub.width, hub.height);
+    }
     let menu_up = matches!(app.scene.mode, Mode::Sandy);
     let vertical = app.chrome.filter_bar_vertical && !menu_up;
     let (_, bounds) = filter_bar_geometry(app, vw, vh, crate::app::view::BarExtent::Content);

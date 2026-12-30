@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
 const TICK_STALL: Duration = Duration::from_millis(300);
+const FIRST_STEP: f32 = 1.0 / 60.0;
+const MAX_STEP: f32 = 0.05;
 
 fn frame_due(last: Option<Instant>, now: Instant, min: Duration) -> bool {
     match last {
@@ -54,6 +56,22 @@ pub(crate) fn rephase_animation_deadline(
         return last_tick.and_then(|last| last.checked_add(current)).unwrap_or(now).max(now);
     }
     next.unwrap_or(now)
+}
+
+pub(crate) fn tick_origin(
+    loop_active: bool,
+    last: Option<Instant>,
+    armed: Option<Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    if loop_active {
+        return last;
+    }
+    Some(armed.map_or(now, |at| at.min(now)))
+}
+
+pub(crate) fn tick_step(since: Option<Instant>, now: Instant) -> f32 {
+    since.map_or(FIRST_STEP, |prev| now.duration_since(prev).as_secs_f32().min(MAX_STEP))
 }
 
 pub(crate) fn retick_due(

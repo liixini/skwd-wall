@@ -29,6 +29,7 @@ fn sp(slice_w: f32, spacing: f32, count: usize) -> SliceParams {
         edge_tilt: 0.0,
         visible_count: count,
         corners: CardCorners::round(8.0),
+        borders: CardBorders::defaults(&skwd_config::borders::SLICES),
         wobble: false,
         wobble_strength: 1.0,
         parallax: false,
@@ -122,6 +123,8 @@ fn hit(skew: f32, hex: bool) -> Hit {
         hex_shape: HexShape::Hexagon,
         triangle_direction: 0,
         quad: None,
+        sector: None,
+        disc: None,
     }
 }
 
@@ -451,4 +454,34 @@ fn reads_config_corners() {
     assert_eq!(CardCorners::read(&same), CardCorners::round(1.0));
     let straight = Corners { style: CornerStyle::Straight, ..each };
     assert_eq!(CardCorners::read(&straight), CardCorners::default());
+}
+
+#[test]
+fn borders_read_and_fit() {
+    use skwd_config::borders::{self, Borders};
+    assert_eq!(CardBorders::defaults(&borders::HEX), CardBorders { card: 1.5, selected: 3.0 });
+    let read = CardBorders::read(&Borders { card: 4.0, selected: 9.0 });
+    assert_eq!(read, CardBorders { card: 4.0, selected: 9.0 });
+    assert_eq!(read.fitted(40.0, 6.0), CardBorders { card: 4.0, selected: 5.0 });
+    assert_eq!(read.fitted(0.5, 0.5), CardBorders::default());
+    assert_eq!(read.scaled(0.5), CardBorders { card: 2.0, selected: 4.5 });
+}
+
+#[test]
+fn hover_never_thinner() {
+    let thin = CardBorders { card: 0.0, selected: 3.0 };
+    let thick = CardBorders { card: 5.0, selected: 3.0 };
+    assert_eq!((thin.hover(2.0), thick.hover(2.0)), (2.0, 5.0));
+    assert_eq!((thin.frame(1.0, 0.5), thin.frame(1.0, 1.0)), (2.0, 3.0));
+}
+
+#[test]
+fn borders_morph_and_settle() {
+    let mut borders = CardBorders { card: 1.0, selected: 3.0 };
+    let target = CardBorders { card: 0.0, selected: 8.0 };
+    borders.morph_toward(target, 0.5);
+    assert_eq!(borders, CardBorders { card: 0.5, selected: 5.5 });
+    assert!(!borders.settled_to(target));
+    borders.morph_toward(target, 1.0);
+    assert!(borders.settled_to(target));
 }

@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
+use wall_rules::schedule::APPEARANCE_VERSION;
 
 use crate::domain::schedule::{
-    ConditionKind, ConditionNode, DayNight, GroupOperator, RuleRow, block_requires_v2,
-    format_block, order_rows, parse_block, parse_block_version, priority_for_position,
+    ConditionKind, ConditionNode, DayNight, GroupOperator, RuleRow, block_version, format_block,
+    order_rows, parse_block, parse_block_version, priority_for_position,
 };
 
 fn decode_node(
@@ -47,7 +48,8 @@ fn decode_condition(rule: &Value) -> ConditionNode {
     let Some(value) = rule.get("condition") else {
         return ConditionNode::all(vec![parse_block("condition:missing")]);
     };
-    let Some(version @ (1 | 2)) = value.get("version").and_then(Value::as_u64) else {
+    let Some(version @ (1..=APPEARANCE_VERSION)) = value.get("version").and_then(Value::as_u64)
+    else {
         return ConditionNode::all(vec![parse_block("condition:version")]);
     };
     let mut remaining = 256;
@@ -60,10 +62,12 @@ fn decode_condition(rule: &Value) -> ConditionNode {
     ConditionNode::all(vec![parse_block("condition:v1")])
 }
 
-fn node_requires_v2(node: &ConditionNode) -> bool {
+fn node_version(node: &ConditionNode) -> u64 {
     match &node.kind {
-        ConditionKind::Predicate(block) => block_requires_v2(block),
-        ConditionKind::Group { children, .. } => children.iter().any(node_requires_v2),
+        ConditionKind::Predicate(block) => block_version(block),
+        ConditionKind::Group { children, .. } => {
+            children.iter().map(node_version).max().unwrap_or(1)
+        }
     }
 }
 
@@ -106,7 +110,7 @@ pub fn encode_schedule_rows(rows: &[RuleRow]) -> Vec<Value> {
     rows.iter()
         .enumerate()
         .map(|(index, row)| {
-            let version = if node_requires_v2(&row.condition) { 2 } else { 1 };
+            let version = node_version(&row.condition);
             json!({
                 "priority": priority_for_position(index),
                 "name": row.name,

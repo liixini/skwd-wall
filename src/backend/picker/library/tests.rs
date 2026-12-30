@@ -2,7 +2,7 @@
 
 use super::state::TagUpdate;
 use super::{LibraryState, RenameMetadata};
-use crate::domain::library::catalog::{Catalog, Wallpaper, WallpaperKind};
+use crate::domain::library::catalog::{Catalog, Wallpaper, WallpaperColor, WallpaperKind};
 
 fn static_wallpaper(key: &str, name: &str) -> Wallpaper {
     Wallpaper {
@@ -120,6 +120,56 @@ fn rename_file_first_match() {
         RenameMetadata::default(),
     );
     assert!(!state.insert(static_wallpaper("reserved", "reserved.png")));
+}
+
+#[test]
+fn rename_keeps_catalog_state() {
+    let old = "static:a.png";
+    let mut catalog = Catalog { items: vec![static_wallpaper(old, "a.png")], ..Catalog::default() };
+    catalog.tags.insert(old.into(), vec!["forest".into()]);
+    catalog.colors.insert(old.into(), WallpaperColor { hue: 3 });
+    catalog.weather.insert(old.into(), vec!["rain".into()]);
+    catalog.favourites.insert(old.into());
+    catalog.hidden.insert(old.into());
+    catalog.profile_hidden.insert(old.into());
+    catalog.profile_excluded.insert(old.into());
+    let mut state = LibraryState::default();
+    state.replace(catalog);
+
+    state.rename_file("a.png", "b.png", "/wallpapers/b.png", RenameMetadata::default());
+
+    let new = "static:b.png";
+    let catalog = state.catalog();
+    assert_eq!(catalog.tags[new], ["forest"]);
+    assert_eq!(catalog.colors[new].hue, 3);
+    assert_eq!(catalog.weather[new], ["rain"]);
+    for keys in
+        [&catalog.favourites, &catalog.hidden, &catalog.profile_hidden, &catalog.profile_excluded]
+    {
+        assert_eq!(keys.iter().collect::<Vec<_>>(), [new]);
+    }
+    assert!(!catalog.tags.contains_key(old));
+    assert_eq!(state.tag_revision(), 2);
+}
+
+#[test]
+fn video_projects_share_titles() {
+    let video = |key: &str| Wallpaper {
+        key: key.to_string(),
+        name: String::from("Rain"),
+        kind: WallpaperKind::Video,
+        video_file: format!("/workshop/{key}/rain.mp4"),
+        ..Wallpaper::default()
+    };
+    let mut state = loaded_state();
+
+    assert!(state.insert(video("we:201")));
+    assert!(state.insert(video("we:202")));
+    assert!(!state.insert(video("we:202")));
+    assert!(state.insert(static_wallpaper("static:Rain", "Rain")));
+    assert!(state.remove_by_key("we:201"));
+    assert!(state.insert(video("we:201")));
+    assert_eq!(state.catalog().items.len(), 5);
 }
 
 #[test]

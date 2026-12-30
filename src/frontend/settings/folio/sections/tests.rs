@@ -1,5 +1,9 @@
+mod boards;
+mod displays;
+mod edges;
 mod home;
 mod library;
+mod notes;
 mod search;
 
 use std::collections::{HashMap, HashSet};
@@ -11,20 +15,25 @@ use crate::contracts::daemon::{
     AppThemeStatus, AppThemesResult, OutputStatus, PlaybackStatus, WeatherSource, WeatherStatus,
 };
 use crate::contracts::media::MediaKind;
-use crate::contracts::settings::drawing::{PackState, Phase, Status};
+use crate::contracts::settings::drawing::{
+    Coverage, CpuTimeout, PackState, Phase, SlowCause, Status,
+};
+use crate::contracts::settings::transitions::{self, Plan, Played, Reason};
+use crate::contracts::settings::{ModelTask, ModelWork};
 use crate::domain::input::{InputAction, InputMap};
 
-use super::{TokenSide, switch_identity, token_key, token_side};
+use super::{TokenSide, editor_width, switch_identity, token_key, token_side, unsplit};
 use crate::contracts::settings::SettingsSource;
 use crate::frontend::settings::test_source::FakeSettingsSource;
 use crate::frontend::settings::{
-    CalmCtx, ChromeCtx, Control, FocusCtx, FoldersCtx, Group, GroupKind, KeysCtx, PageSnapshot,
-    ProfilesCtx, Row, Section, SectionId, SettingsFocus, SourceCtx, WorkbenchInput, place_keys,
-    settings_workbench,
+    Art, CalmCtx, ChromeCtx, Control, Counted, FocusCtx, FoldersCtx, Group, GroupKind, KeysCtx,
+    PageSnapshot, Pictures, ProfilesCtx, Row, RuntimeStatus, Section, SectionId, SettingsFocus,
+    SourceCtx, WorkbenchInput, place_keys, settings_workbench,
 };
 use crate::frontend::ui::UI_FONT;
 use crate::frontend::ui::calm::render_tests::board;
-use crate::i18n::{Script, set_language};
+use crate::i18n::{Script, pin_language};
+use paper_control::transitions::{SCULPT_ULTRA, SPELLED_OUT_ULTRA};
 
 const OUT: &str = "SKWD_SETTINGS_OUT";
 const LANG: &str = "SKWD_LANG";
@@ -54,8 +63,6 @@ const MODEL_PATHS: [&str; 2] = [
     "/home/someone/.local/share/skwd/models/siglip2-large/semantic-pack.json",
     "/home/someone/.local/share/skwd/models/pe-core-l14-336/semantic-pack.json",
 ];
-const INTERIM: [&str; 2] =
-    ["settings-section-wallpaper-efficiency", "settings-general-general-card"];
 
 #[test]
 fn token_keys_split_sides() {
@@ -133,30 +140,20 @@ fn flipped_toggles_keep_identity() {
 
 fn source<'a>(cfg: &'a dyn SettingsSource, values: &'a HashMap<String, String>) -> SourceCtx<'a> {
     SourceCtx {
-        layout_premade: None,
         config: cfg,
         values,
         themes: &[],
         folders: &[],
         backends: &[],
-        outputs: &[],
-        output_statuses: &[],
-        output_previews: Box::leak(Box::default()),
-        library_watch: None,
-        app_themes: None,
-        playback: None,
-        weather: None,
-        weather_pending: false,
-        playlists: &[],
-        sddm_themes: &[],
-        drawing: None,
-        drawing_selection: None,
-        drawing_view_count: 0,
-        drawing_library: false,
-        connected: false,
+        runtime: RuntimeStatus {
+            previews: Some(Box::leak(Box::default())),
+            ..RuntimeStatus::default()
+        },
         thumbnail_task: None,
+        clip_task: None,
         drawing_task: None,
-        analysis: String::new(),
+        model_task: ModelTask::Idle,
+        empty_pages: &[],
     }
 }
 
@@ -165,19 +162,37 @@ fn live_source<'a>(
     values: &'a HashMap<String, String>,
     live: &Live<'a>,
 ) -> SourceCtx<'a> {
+    let base = source(cfg, values);
     SourceCtx {
-        output_statuses: live.statuses,
-        drawing: live.drawing,
-        drawing_selection: live.drawing.map(|status| status.key.as_str()),
         folders: live.shelf.folders,
-        library_watch: live.shelf.watch,
-        playback: live.playback,
-        connected: live.connected,
-        app_themes: live.apps,
         backends: live.backends,
-        sddm_themes: live.sddm,
-        ..source(cfg, values)
+        model_task: live.model_task.cloned().unwrap_or_default(),
+        runtime: RuntimeStatus {
+            statuses: live.statuses,
+            drawing: live.drawing,
+            drawing_selection: live.drawing.map(|_| harbour()),
+            library_watch: live.shelf.watch,
+            playback: live.playback,
+            plan: live.plan,
+            coverage: live.coverage,
+            connected: live.connected,
+            app_themes: live.apps,
+            sddm_themes: live.sddm,
+            previews: live.previews.or(base.runtime.previews),
+            pictures: live.pictures.or(base.runtime.pictures),
+            display: live.display,
+            ..base.runtime
+        },
+        ..base
     }
+}
+
+fn weathered<'a>(
+    mut ctx: SourceCtx<'a>,
+    weather: Option<&'a crate::contracts::daemon::WeatherStatus>,
+) -> SourceCtx<'a> {
+    ctx.runtime.weather = weather;
+    ctx
 }
 
 fn seeded(cfg: &dyn SettingsSource, place: &str, live: &Live<'_>) -> HashMap<String, String> {
@@ -213,18 +228,6 @@ fn seeded(cfg: &dyn SettingsSource, place: &str, live: &Live<'_>) -> HashMap<Str
     values
 }
 
-thread_local! {
-    static STRIP_UI: std::cell::Cell<crate::frontend::settings::LayoutsUi> = const {
-        std::cell::Cell::new(crate::frontend::settings::LayoutsUi {
-            confirm: None,
-            armed: false,
-            premade: None,
-            renaming: false,
-            rejected: false,
-        })
-    };
-}
-
 struct Shot<'a> {
     place: &'static str,
     cfg: &'a FakeSettingsSource,
@@ -245,7 +248,14 @@ struct Live<'a> {
     apps: Option<&'a AppThemesResult>,
     backends: &'a [String],
     sddm: &'a [String],
+    model_task: Option<&'a ModelTask>,
+    plan: Option<&'a Plan>,
+    coverage: Option<&'a Counted>,
     search: Option<&'a search::Probe<'a>>,
+    previews: Option<&'a HashMap<String, Art>>,
+    pictures: Option<&'a Pictures>,
+    display: Option<u8>,
+    drawer: bool,
 }
 
 thread_local! {
@@ -342,6 +352,9 @@ impl Operation for Extent {
     }
 
     fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if id == Some(&self.target) {
+            self.found = Some(bounds);
+        }
         if id.is_some() && id == self.last.as_ref() {
             self.bottom = bounds.y + bounds.height;
         }
@@ -385,7 +398,6 @@ fn capture_in(
     probes: &mut [&mut dyn Probe],
 ) -> Measure {
     let Shot { place, cfg, open, pop, edit, weather } = *shot;
-    let layouts = STRIP_UI.with(std::cell::Cell::get);
     let mut values = seeded(cfg, place, live);
     let found = live.search.and_then(|probe| probe.found);
     let landed = live.search.and_then(|probe| probe.landed);
@@ -400,8 +412,7 @@ fn capture_in(
     let switch = SWITCH.take();
     let view = || {
         settings_workbench(WorkbenchInput {
-            layouts,
-            source: SourceCtx { weather, ..live_source(cfg, &values, live) },
+            source: weathered(live_source(cfg, &values, live), weather),
             focus: FocusCtx {
                 keyboard_focus: landed.map_or(SettingsFocus::Index, |_| SettingsFocus::Controls),
                 focused_control: landed.map_or(0, |(_, row)| row),
@@ -435,6 +446,7 @@ fn capture_in(
             emblem_transition: 1.0,
             previous: switch.as_ref().map(|(old, _)| old),
             tab: place,
+            drawer: live.drawer,
             search_open: found.is_some(),
             search_query: found.map_or("", |found| found.query),
             search_results: found.map_or(&[], |found| found.results),
@@ -448,8 +460,14 @@ fn capture_in(
     if let Some(out) = out {
         crate::frontend::headless::capture(size, UI_FONT, out, view);
     }
-    let sections = SourceCtx { weather, ..live_source(cfg, &values, live) }.place(place).sections;
-    let last = sections.last().map(|section| super::section_widget_id(section.id));
+    let composed = weathered(live_source(cfg, &values, live), weather).place(place);
+    let paged = composed.paged() || place == crate::frontend::settings::place::HOME;
+    let sections = composed.sections;
+    let last = if paged {
+        Some(super::super::page::body_id())
+    } else {
+        sections.last().map(|section| super::section_widget_id(section.id))
+    };
     let target = crate::frontend::settings::settings_reading_id();
     let bodies = sections.iter().map(|section| super::body_scroll_id(section.id)).collect();
     let mut extent = Extent::new(target, last, bodies);
@@ -458,9 +476,11 @@ fn capture_in(
         probe.run(size, view());
     }
     let scroller = extent.found.expect("reading scroller");
+
+    let used = extent.used();
     Measure {
         view: scroller.height,
-        used: extent.used(),
+        used,
         visible: extent.visible(),
         hidden: extent.hidden,
         heights: extent.heights,
@@ -468,14 +488,55 @@ fn capture_in(
 }
 
 #[test]
+#[ignore = "manual offscreen render of the places Layout took rows from"]
+fn render_moved() {
+    use crate::frontend::settings::place;
+    let [out] = crate::infrastructure::tool_env::tool_env([OUT]);
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    let cfg = FakeSettingsSource::default();
+    let empty = HashMap::new();
+    for language in
+        crate::i18n::LANGUAGES.iter().filter(|language| RENDERED.contains(&language.tag))
+    {
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
+        for place in [place::LAYOUT, place::BAR, place::WALLPAPERS, place::SYSTEM] {
+            let sections = source(&cfg, &empty).place(place).sections;
+            let opens =
+                std::iter::once(None).chain(sections.iter().map(|section| Some(section.id)));
+            for open in opens {
+                let key = open.map_or("closed", |id| id.key);
+                let shot = Shot { place, cfg: &cfg, open, pop: None, edit: None, weather: None };
+                capture(&shot, Some(&format!("{out}/{}-{place}-{key}.png", language.tag)));
+            }
+        }
+    }
+    pin_language(None);
+}
+
+const RENDERED: [&str; 3] = ["en-US", "ar-SA", "ja-JP"];
+
+#[test]
+#[ignore = "manual offscreen render of the Overview and every settings page"]
+fn render_pages() {
+    let (out, _gpu) = localized();
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    let cfg = FakeSettingsSource::default();
+    let pages = std::iter::once(crate::frontend::settings::place::HOME)
+        .chain(crate::frontend::settings::page_keys());
+    for place in pages {
+        let shot = Shot { place, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
+        capture(&shot, Some(&format!("{out}/{place}.png")));
+    }
+}
+
+#[test]
 #[ignore = "manual offscreen render of every settings place"]
 fn render_places() {
-    let out = std::env::var(OUT).expect(OUT);
-    set_language("en-US");
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Latin).into());
+    let [out] = crate::infrastructure::tool_env::tool_env([OUT]);
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    pin_language(Some("en-US"));
+    crate::shell::use_bundled_fonts(Script::Latin);
     let cfg = FakeSettingsSource::default();
     let empty = HashMap::new();
     for place in place_keys() {
@@ -495,7 +556,7 @@ fn render_places() {
 #[ignore = "manual offscreen render of the System place"]
 fn render_system() {
     use crate::contracts::settings::keys;
-    let out = localized();
+    let (out, _gpu) = localized();
     let cfg = system(true);
     let place = crate::frontend::settings::place::SYSTEM;
     let empty = HashMap::new();
@@ -529,15 +590,13 @@ fn render_system() {
     }
 }
 
-fn localized() -> String {
+fn localized() -> (String, crate::frontend::headless::Shared) {
+    let [out] = crate::infrastructure::tool_env::tool_env([OUT]);
     let tag = std::env::var(LANG).unwrap_or_else(|_| String::from("en-US"));
     let language = crate::i18n::LANGUAGES.iter().find(|language| language.tag == tag).expect("tag");
-    set_language(language.tag);
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(language.script).into());
-    std::env::var(OUT).expect(OUT)
+    pin_language(Some(language.tag));
+    crate::shell::use_bundled_fonts(language.script);
+    (out, crate::frontend::headless::share(crate::frontend::ui::UI_FONT))
 }
 
 fn shot(cfg: &FakeSettingsSource) -> Shot<'_> {
@@ -576,7 +635,7 @@ fn automation(count: usize) -> FakeSettingsSource {
 fn render_automation() {
     use crate::contracts::settings::keys;
     use crate::frontend::settings::test_source::weather_status;
-    let out = localized();
+    let (out, _gpu) = localized();
     let cfg = automation(2);
     let empty = HashMap::new();
     let sections =
@@ -619,6 +678,31 @@ fn render_automation() {
         .with_flag(keys::general::RANDOM_ROTATE, false)
         .with_flag(keys::schedule::ENABLED, false);
     take("automation-off", &shot(&off));
+    let page = crate::frontend::settings::page_key::AUTOMATION_AFTER_EACH_CHANGE;
+    for count in [0, 2, 9] {
+        let listed = automation(count);
+        take(&format!("after-each-change-{count}"), &Shot { place: page, ..shot(&listed) });
+        let open = Some(crate::frontend::settings::COMMANDS_LIST);
+        take(
+            &format!("after-each-change-{count}-list"),
+            &Shot { place: page, open, ..shot(&listed) },
+        );
+    }
+    let outputs = SectionId::new(
+        crate::frontend::settings::page_key::COLOURS_APP_THEMES,
+        "settings-row-app-themes-outputs",
+    );
+    let lists = FakeSettingsSource::default()
+        .with_array_len(keys::integrations::LIST, 2)
+        .with_text("integrations.0.name", "kitty")
+        .with_text("integrations.1.name", "foot")
+        .with_array_len(keys::semantic::MODELS, 2)
+        .with_text("semantic.models.0.name", "Large")
+        .with_text("semantic.models.1.name", "Small");
+    let app_themes = crate::frontend::settings::page_key::COLOURS_APP_THEMES;
+    take("lists-outputs", &Shot { place: app_themes, open: Some(outputs), ..shot(&lists) });
+    let describe = crate::frontend::settings::page_key::PICKER_FIND_BY_DESCRIPTION;
+    take("lists-models", &Shot { place: describe, ..shot(&lists) });
     std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
 }
 
@@ -626,7 +710,7 @@ fn render_automation() {
 #[ignore = "manual offscreen render of the Sources place"]
 fn render_sources() {
     use crate::contracts::settings::keys;
-    let out = localized();
+    let (out, _gpu) = localized();
     let place = crate::frontend::settings::place::SOURCES;
     let cfg = FakeSettingsSource::default().with_flag(keys::sources::BING_ENABLED, true);
     let shot = |cfg| Shot { place, cfg, open: None, pop: None, edit: None, weather: None };
@@ -765,7 +849,7 @@ fn quiet_bar() -> FakeSettingsSource {
 #[ignore = "manual offscreen render of the Bar place"]
 fn render_bar() {
     use crate::contracts::settings::keys;
-    let out = localized();
+    let (out, _gpu) = localized();
     let place = crate::frontend::settings::place::BAR;
     let cfg = busy_bar();
     let shot = |cfg| Shot { place, cfg, open: None, pop: None, edit: None, weather: None };
@@ -796,26 +880,17 @@ fn render_bar() {
         let pop = Some(token_key(path, 0, TokenSide::Body));
         take(&format!("bar-{name}-menu"), &Shot { open: filter, pop, ..shot(&cfg) });
     }
-    let sizes = ids[1];
-    let add = sections[1]
-        .rows()
-        .find(|row| row.look.cell == crate::frontend::settings::Cell::Menu)
-        .and_then(|row| row.control.token())
-        .expect("add menu");
-    let pop = Some(token_key(&add, 0, TokenSide::Body));
-    take("bar-add-menu", &Shot { open: sizes, pop, ..shot(&cfg) });
-    let edit = Some(token_key("filterBar.resolutionPresets.0.from", 1, TokenSide::Body));
-    take("bar-height-editor", &Shot { open: sizes, edit, ..shot(&cfg) });
     let quiet = quiet_bar();
     take("bar-quiet", &shot(&quiet));
-    for open in [sizes, ids[3]] {
+    let model = ids[ids.len() - 1];
+    for open in [ids[1], model] {
         let key = open.map_or("", |id| id.key);
         take(&format!("bar-quiet-{key}"), &Shot { open, ..shot(&quiet) });
     }
     let off = floats_off_bar();
     take("bar-floats-off", &Shot { open: filter, ..shot(&off) });
     let long = long_model_bar();
-    take("bar-long-model", &Shot { open: ids[3], ..shot(&long) });
+    take("bar-long-model", &Shot { open: model, ..shot(&long) });
     std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
 }
 
@@ -856,6 +931,16 @@ fn long_outputs() -> Vec<OutputStatus> {
     shown
 }
 
+fn harbour() -> &'static crate::domain::library::catalog::Wallpaper {
+    static HARBOUR: std::sync::LazyLock<crate::domain::library::catalog::Wallpaper> =
+        std::sync::LazyLock::new(|| crate::domain::library::catalog::Wallpaper {
+            key: String::from("harbour-dusk.jpg"),
+            name: String::from("harbour-dusk.jpg"),
+            ..Default::default()
+        });
+    &HARBOUR
+}
+
 fn pack(phase: Phase, pack: PackState) -> Status {
     Status {
         pack,
@@ -891,10 +976,11 @@ fn busy_wallpapers() -> FakeSettingsSource {
         .with_flag(keys::playback::FOCUSED, true)
         .with_flag(keys::playback::PROCESS_ENABLED, true)
         .with_flag(keys::playback::MUTE_ON_OTHER_AUDIO, true)
-        .with_flag(keys::drawing::ENABLED, true)
+        .with_text(keys::transition::SHADER, crate::contracts::settings::transitions::DRAWING)
         .with_text(keys::playback::PROCESSES, "steam*, mpv")
 }
 
+#[derive(Default)]
 struct FitState {
     name: String,
     cfg: FakeSettingsSource,
@@ -906,6 +992,9 @@ struct FitState {
     apps: Option<AppThemesResult>,
     backends: Vec<String>,
     sddm: Vec<String>,
+    model_task: ModelTask,
+    plan: Option<Plan>,
+    coverage: Option<Counted>,
 }
 
 impl FitState {
@@ -920,7 +1009,14 @@ impl FitState {
             apps: self.apps.as_ref(),
             backends: &self.backends,
             sddm: &self.sddm,
+            model_task: Some(&self.model_task),
+            plan: self.plan.as_ref(),
+            coverage: self.coverage.as_ref(),
             search: None,
+            previews: Some(displays::previews(&self.name)),
+            pictures: None,
+            display: None,
+            drawer: false,
         }
     }
 }
@@ -959,14 +1055,7 @@ fn key_state(name: &str, bindings: &[(InputAction, &str)]) -> FitState {
     FitState {
         name: name.to_string(),
         cfg: FakeSettingsSource::default().with_bindings(map),
-        weather: None,
-        statuses: Vec::new(),
-        drawing: None,
-        playback: None,
-        connected: false,
-        apps: None,
-        backends: Vec::new(),
-        sddm: Vec::new(),
+        ..FitState::default()
     }
 }
 
@@ -1022,15 +1111,229 @@ fn wallpaper_state(
     FitState {
         name: name.to_string(),
         cfg,
-        weather: None,
         statuses: outputs(count),
         drawing: phase.map(|phase| pack(phase, PackState::Available)),
         playback: Some(pause_status()),
-        connected: false,
-        apps: None,
-        backends: Vec::new(),
-        sddm: Vec::new(),
+        ..FitState::default()
     }
+}
+
+const NO_GPU_NIRI: &str = "no-gpu-niri";
+const GPU_PACK: &str = "/usr/share/skwd-deck/models/drawing/pack.json";
+const LIGHT_PACK: &str = "/usr/share/skwd-deck/models/drawing-light/pack.json";
+const GPU_PACK_BYTES: u64 = 322 * 1024 * 1024;
+const LIGHT_PACK_BYTES: u64 = 565 * 1024 * 1024;
+
+fn gpu_states() -> Vec<FitState> {
+    use crate::contracts::settings::drawing::PackIssue;
+    use crate::contracts::settings::keys;
+    let drawn = busy_wallpapers;
+    let processor = || {
+        drawn()
+            .with_flag(keys::drawing::CPU_CONFIRMED, true)
+            .with_text(keys::drawing::DEVICE, "cpu")
+    };
+    let gpu = |phase, pack_state| Status {
+        pack_path: GPU_PACK.into(),
+        pack_bytes: GPU_PACK_BYTES,
+        policy: wall_proto::drawing::PackPolicy { gpu_first: true, ..Default::default() },
+        ..pack(phase, pack_state)
+    };
+    let missing = Status {
+        policy: wall_proto::drawing::PackPolicy {
+            issue: Some(PackIssue::GpuRequired),
+            gpu_first: true,
+            light_fallback: false,
+        },
+        error: Some(PackIssue::GpuRequired.to_string()),
+        ..gpu(Phase::Failed, PackState::Invalid)
+    };
+    let light = Status {
+        pack_path: LIGHT_PACK.into(),
+        pack_bytes: LIGHT_PACK_BYTES,
+        ..pack(Phase::Ready, PackState::Available)
+    };
+    let fresh = missing.clone();
+    let refused = Status {
+        error: Some(format!("{GPU_PACK}: missing field `models` at line 14 column 3")),
+        ..gpu(Phase::Failed, PackState::Invalid)
+    };
+    let slow = |cause| {
+        let timeout = CpuTimeout { limit_seconds: 300, cause };
+        Status {
+            error: Some(timeout.to_string()),
+            cpu_timeout: Some(timeout),
+            ..gpu(Phase::Failed, PackState::Available)
+        }
+    };
+    let short = SlowCause::LowMemory { free_mib: 3102, check_mib: 4096, as_v101: None };
+    [
+        ("gpu-found", drawn(), gpu(Phase::Ready, PackState::Available)),
+        ("no-gpu", drawn(), missing),
+        ("on-processor", processor(), gpu(Phase::Preparing, PackState::Available)),
+        ("light-files", drawn(), light),
+        ("refused-files", drawn(), refused),
+        ("slow-low-memory", processor(), slow(short)),
+        ("slow-few-cores", processor(), slow(SlowCause::FewCores { cores: 2 })),
+        ("slow-unknown", processor(), slow(SlowCause::TimeLimit)),
+    ]
+    .into_iter()
+    .map(|(name, cfg, status)| FitState {
+        drawing: Some(status),
+        ..wallpaper_state(name, cfg, 3, None)
+    })
+    .chain(niri_gpu_states(&fresh))
+    .chain(undetected_states())
+    .chain([failed_selection()])
+    .chain(noted_states())
+    .collect()
+}
+
+fn undetected_states() -> [FitState; 3] {
+    use crate::contracts::settings::keys;
+    let some = PlaybackStatus { fullscreen_supported: true, ..PlaybackStatus::default() };
+    let lone = busy_wallpapers().with_flag(keys::playback::PROCESS_ENABLED, false);
+    [
+        ("no-detection", busy_wallpapers(), PlaybackStatus::default()),
+        ("no-detection-lone", lone, PlaybackStatus::default()),
+        ("some-detection", busy_wallpapers(), some),
+    ]
+    .map(|(name, cfg, status)| FitState {
+        playback: Some(status),
+        ..wallpaper_state(name, cfg, 3, None)
+    })
+}
+
+fn noted_states() -> Vec<FitState> {
+    use crate::contracts::settings::keys;
+    let audible = || busy_wallpapers().with_flag(keys::wallpaper::MUTE, false);
+    let plan = |played: &str, reason| Plan {
+        pin: None,
+        played: Played {
+            wanted: transitions::DRAWING.into(),
+            played: played.into(),
+            reason,
+            side: None,
+        },
+    };
+    let coverage = Coverage { ready: 2140, total: 3403, stale: 1200 };
+    let planned = |name, plan| FitState {
+        plan: Some(plan),
+        coverage: Some(Counted::Known(coverage)),
+        ..wallpaper_state(name, busy_wallpapers(), 3, None)
+    };
+    let played = |name, playback| FitState {
+        playback: Some(playback),
+        ..wallpaper_state(name, audible(), 3, None)
+    };
+    let outputs = || OUTPUTS.map(|(name, ..)| name.to_string()).to_vec();
+    vec![
+        planned("transition-unprepared", plan("crossfade", Reason::NotPrepared)),
+        planned("transition-unreadable", plan(transitions::NONE, Reason::SourceUnavailable)),
+        played("sound-ducked", PlaybackStatus { audio_ducked: true, ..pause_status() }),
+        played(
+            "sound-undetected",
+            PlaybackStatus { other_audio_supported: false, ..pause_status() },
+        ),
+        played(
+            "pause-process",
+            PlaybackStatus {
+                processes: vec!["steam".into(), "gamescope-wl".into()],
+                outputs: outputs(),
+                ..pause_status()
+            },
+        ),
+        played(
+            "pause-window",
+            PlaybackStatus { automatic_paused: true, outputs: outputs(), ..pause_status() },
+        ),
+    ]
+}
+
+fn failed_selection() -> FitState {
+    let status = Status {
+        key: harbour().key.clone(),
+        error: Some(
+            "harbour-dusk.jpg: the image is damaged after 41% (unexpected end of file)".into(),
+        ),
+        ..pack(Phase::Failed, PackState::Available)
+    };
+    FitState {
+        drawing: Some(status),
+        ..wallpaper_state("selected-failed", busy_wallpapers(), 3, None)
+    }
+}
+
+fn weather_states() -> Vec<FitState> {
+    use crate::contracts::daemon::WeatherState;
+    use crate::contracts::settings::keys;
+    use crate::frontend::settings::test_source::weather_status;
+    let following = |source: &str| {
+        automation(2)
+            .with_flag(keys::weather::ENABLED, true)
+            .with_text(keys::weather::SOURCE, source)
+    };
+    let nowhere = following(keys::weather::SOURCE_OUTDOORS)
+        .with_text(keys::general::LOCALE, "")
+        .with_text(keys::schedule::LATITUDE, "")
+        .with_text(keys::schedule::LONGITUDE, "");
+    let mut stale = weather_status(WeatherSource::Outdoors);
+    stale.status = WeatherState::Unavailable;
+    stale.weather.clear();
+    stale.outdoors.as_mut().expect("outdoors").stale = true;
+    let mut held = weather_status(WeatherSource::Outdoors);
+    held.outdoors.as_mut().expect("outdoors").outputs[0].held = true;
+    let state = |source, status| WeatherStatus { status, ..weather_status(source) };
+    let outdoors = || following(keys::weather::SOURCE_OUTDOORS);
+    let playlists = || following(keys::weather::SOURCE_PLAYLISTS);
+    let search = || following(keys::weather::SOURCE_SEMANTIC);
+    [
+        ("weather-nowhere", nowhere, None),
+        ("weather-down", outdoors(), Some(stale)),
+        ("weather-held", outdoors(), Some(held)),
+        (
+            "weather-loading",
+            playlists(),
+            Some(state(WeatherSource::Playlists, WeatherState::Loading)),
+        ),
+        (
+            "weather-no-playlist",
+            playlists(),
+            Some(state(WeatherSource::Playlists, WeatherState::Missing)),
+        ),
+        (
+            "weather-no-search",
+            search(),
+            Some(state(WeatherSource::Semantic, WeatherState::SearchUnavailable)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, cfg, weather)| FitState { weather, ..wallpaper_state(name, cfg, 0, None) })
+    .collect()
+}
+
+fn model_states() -> Vec<FitState> {
+    let error = || String::from("semantic-pack.json: checksum mismatch for text_model.onnx");
+    [
+        ("import-failed", ModelTask::Failed(ModelWork::Import, error())),
+        ("import-progress", ModelTask::Running(ModelWork::Import)),
+        ("delete-failed", ModelTask::Failed(ModelWork::Delete, "permission denied".into())),
+        ("delete-done", ModelTask::Done("Model deleted.".into())),
+    ]
+    .into_iter()
+    .map(|(name, model_task)| FitState {
+        model_task,
+        ..wallpaper_state(name, long_model_bar(), 0, None)
+    })
+    .collect()
+}
+
+fn niri_gpu_states(missing: &Status) -> Vec<FitState> {
+    let fresh = Status { cache_bytes: 0, ..missing.clone() };
+    vec![FitState {
+        drawing: Some(fresh),
+        ..wallpaper_state(NO_GPU_NIRI, FakeSettingsSource::default().with_niri(true), 0, None)
+    }]
 }
 
 fn wallpaper_states() -> Vec<FitState> {
@@ -1060,11 +1363,17 @@ fn wallpaper_states() -> Vec<FitState> {
     let mut missing = wallpaper_state("blocked", plain(), 3, None);
     missing.drawing =
         Some(Status { pack_path: String::new(), ..pack(Phase::Idle, PackState::Missing) });
+    let mut removing = wallpaper_state("removing", niri(), 4, Some(Phase::Preparing));
+    removing.drawing = Some(Status {
+        stage: crate::contracts::settings::drawing::stage::REMOVING.to_string(),
+        exclude: Some(crate::contracts::settings::drawing::CacheSide::Drawing),
+        ..pack(Phase::Preparing, PackState::Available)
+    });
     let mut absent = wallpaper_state("no-displays", plain(), 0, None);
     absent.connected = true;
     let mut long = wallpaper_state("long-names", plain(), 4, ready);
     long.statuses = long_outputs();
-    vec![
+    let mut states = vec![
         wallpaper_state("default", plain(), 0, None),
         wallpaper_state("busy", busy_wallpapers(), 2, ready),
         wallpaper_state("niri-preparing", niri(), 4, Some(Phase::Preparing)),
@@ -1078,6 +1387,36 @@ fn wallpaper_states() -> Vec<FitState> {
             3,
             ready,
         ),
+        wallpaper_state(
+            "photo-cutout-custom",
+            plain()
+                .with_text(keys::transition::SHADER, "photo-cutout")
+                .with_text("transition.colors.photo-cutout.source", "custom"),
+            3,
+            ready,
+        ),
+        wallpaper_state(
+            "drawing-cutout",
+            plain()
+                .with_text(
+                    keys::transition::SHADER,
+                    crate::contracts::settings::transitions::DRAWING,
+                )
+                .with_text(keys::transition::OTHERWISE, "photo-cutout")
+                .with_text("transition.colors.photo-cutout.source", "custom"),
+            3,
+            ready,
+        ),
+        wallpaper_state(
+            "colours-random",
+            plain().with_text(
+                keys::transition::SHADER,
+                crate::contracts::settings::transitions::RANDOM,
+            ),
+            3,
+            ready,
+        ),
+        wallpaper_state("colours-custom", plain().with_colour_sources("custom"), 3, ready),
         wallpaper_state(
             "transitions-off",
             plain().with_flag(keys::transition::ENABLED, false),
@@ -1095,6 +1434,24 @@ fn wallpaper_states() -> Vec<FitState> {
         ),
         wallpaper_state("wipe", wipe(), 3, ready),
         wallpaper_state("sand", sand(), 3, ready),
+        wallpaper_state(
+            "subject-first",
+            plain().with_text(keys::transition::SHADER, "topo-lines"),
+            3,
+            ready,
+        ),
+        wallpaper_state(
+            "sculpt-ultra",
+            plain().with_text(keys::transition::SHADER, SCULPT_ULTRA),
+            3,
+            ready,
+        ),
+        wallpaper_state(
+            "spelled-out-ultra",
+            plain().with_text(keys::transition::SHADER, SPELLED_OUT_ULTRA),
+            3,
+            ready,
+        ),
         wallpaper_state("four", plain(), 4, ready),
         wallpaper_state("quiet", quiet, 3, ready),
         wallpaper_state(
@@ -1110,9 +1467,13 @@ fn wallpaper_states() -> Vec<FitState> {
             ready,
         ),
         missing,
+        removing,
         absent,
         long,
-    ]
+    ];
+    states.extend(gpu_states());
+    states.extend([displays::owner(), displays::remembered()]);
+    states
 }
 
 fn state_named(states: &[FitState], name: &str) -> usize {
@@ -1124,7 +1485,7 @@ fn state_named(states: &[FitState], name: &str) -> usize {
 fn render_wallpapers() {
     use crate::contracts::settings::keys;
     use crate::frontend::settings::category as cat;
-    let out = localized();
+    let (out, _gpu) = localized();
     let place = crate::frontend::settings::place::WALLPAPERS;
     let states = wallpaper_states();
     let mut heights = Vec::new();
@@ -1145,13 +1506,8 @@ fn render_wallpapers() {
     let body = |path: &str| Some(token_key(path, 0, TokenSide::Body));
     take("wallpapers", "niri-ready", None, None);
     for name in ["niri-ready", "niri-awww-preparing"] {
-        let sections = SourceCtx {
-            output_statuses: &states[state_named(&states, name)].statuses,
-            drawing: states[state_named(&states, name)].drawing.as_ref(),
-            ..source(&states[state_named(&states, name)].cfg, &HashMap::new())
-        }
-        .place(place)
-        .sections;
+        let fit = &states[state_named(&states, name)];
+        let sections = live_source(&fit.cfg, &HashMap::new(), &fit.live()).place(place).sections;
         for found in sections {
             let prefix = if name == "niri-ready" { "wallpapers" } else { "wallpapers-crowded" };
             take(&format!("{prefix}-{}", found.id.key), name, Some(found.id), None);
@@ -1175,11 +1531,19 @@ fn render_wallpapers() {
     }
     take("wallpapers-sand", "sand", motion, None);
     take("wallpapers-studio", "photo-cutout", motion, None);
+    take("wallpapers-subject-first", "subject-first", motion, None);
+    take(
+        "wallpapers-subject-first-menu",
+        "subject-first",
+        None,
+        sentence(keys::transition::SHADER),
+    );
     take("wallpapers-trn-off", "transitions-off", None, None);
     take("wallpapers-trn-off-open", "transitions-off", motion, None);
     take("wallpapers-shader-menu", "sand", None, sentence(keys::transition::SHADER));
     take("wallpapers-wheel", "niri-ready", drawing, body(keys::drawing::PAPER_COLOR));
     take("wallpapers-preparing", "niri-preparing", drawing, None);
+    take("wallpapers-removing", "removing", drawing, None);
     take("wallpapers-blocked", "blocked", None, None);
     take("wallpapers-blocked-open", "blocked", drawing, None);
     take(
@@ -1189,6 +1553,16 @@ fn render_wallpapers() {
         Some(crate::frontend::settings::live_key("DP-1")),
     );
     take("wallpapers-placement-menu", "niri-ready", displays, body("display.fillModes.DP-1"));
+    take("wallpapers-owner", displays::OWNER, displays, None);
+    take(
+        "wallpapers-owner-placement-menu",
+        displays::OWNER,
+        displays,
+        body("display.fillModes.DP-3"),
+    );
+    let more = Some(crate::frontend::settings::live_key("DP-1"));
+    take("wallpapers-owner-more-menu", displays::OWNER, displays, more);
+    take("wallpapers-owner-remembered", displays::REMEMBERED_STATE, displays, None);
     for (name, path) in
         [("gpu", keys::performance::GPU_DEVICE), ("scaling", keys::we_render::SCALING)]
     {
@@ -1209,6 +1583,11 @@ fn render_wallpapers() {
     take("wallpapers-four-open", "four", displays, None);
     take("wallpapers-long-open", "long-names", displays, None);
     take("wallpapers-drawing-open", "niri-ready", drawing, None);
+    for state in ["gpu-found", "no-gpu", "on-processor", "light-files"] {
+        take(&format!("wallpapers-{state}-open"), state, drawing, None);
+    }
+    let preparing = section(cat::TRANSITIONS, crate::frontend::settings::PREPARING_SECTION);
+    take("wallpapers-preparing-open", "gpu-found", preparing, None);
     take("wallpapers-quiet", "quiet", None, None);
     take("wallpapers-plasma-static", "plasma-static", lock, None);
     std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
@@ -1217,7 +1596,7 @@ fn render_wallpapers() {
 #[test]
 #[ignore = "manual offscreen render of the Keybinds place"]
 fn render_keybinds() {
-    let out = localized();
+    let (out, _gpu) = localized();
     let place = crate::frontend::settings::place::KEYBINDS;
     let states = key_states();
     let mut heights = Vec::new();
@@ -1229,6 +1608,35 @@ fn render_keybinds() {
         heights.push(format!("{name}: used {used:.0} of {view:.0}"));
     }
     std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
+}
+
+#[test]
+#[ignore = "manual offscreen render of the Keybinds pages"]
+fn render_key_pages() {
+    use crate::frontend::settings::page::{KEYBINDS_ALL_KEYS, KEYBINDS_SECOND_KEYS_AND_RESET};
+    let (out, _gpu) = localized();
+    let cfg = FakeSettingsSource::default();
+    let shot = |place| Shot { place, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
+    for place in [KEYBINDS_ALL_KEYS, KEYBINDS_SECOND_KEYS_AND_RESET] {
+        capture(&shot(place), Some(&format!("{out}/{place}.png")));
+    }
+    let studio = crate::contracts::settings::keys::keybind::LAYOUT_STUDIO;
+    let keys = KeysCtx { capture: Some((studio, 0)), ..KeysCtx::default() };
+    let listening = format!("{out}/{KEYBINDS_ALL_KEYS}-listening.png");
+    capture_live(&shot(KEYBINDS_ALL_KEYS), &Live { keys, ..Live::default() }, Some(&listening));
+    let query = "open layout";
+    let source = crate::frontend::settings::test_source::place_source(&cfg);
+    let index = crate::frontend::settings::search_index(&source);
+    let hits = crate::frontend::settings::search_hits(query, &index, &source);
+    let found = super::super::search_page::Found {
+        query,
+        results: &hits.shown,
+        total: hits.total,
+        at: None,
+    };
+    let probe = search::Probe { found: Some(found), landed: None };
+    let live = Live { search: Some(&probe), ..Live::default() };
+    capture_live(&shot(KEYBINDS_ALL_KEYS), &live, Some(&format!("{out}/search-layout-studio.png")));
 }
 
 fn layout_cfg(mode: &str) -> FakeSettingsSource {
@@ -1244,59 +1652,20 @@ fn layout_state(name: &str, cfg: FakeSettingsSource) -> FitState {
     FitState {
         name: name.to_string(),
         cfg: cfg.with_layouts(&LAYOUT_NAMES, Some(0), 0),
-        weather: None,
-        statuses: Vec::new(),
-        drawing: None,
-        playback: None,
-        connected: false,
-        apps: None,
-        backends: Vec::new(),
-        sddm: Vec::new(),
+        ..FitState::default()
     }
 }
 
-const CORNERED: [crate::contracts::picker::Mode; 5] = [
-    crate::contracts::picker::Mode::Slices,
-    crate::contracts::picker::Mode::Hand,
-    crate::contracts::picker::Mode::Grid,
-    crate::contracts::picker::Mode::Depth,
-    crate::contracts::picker::Mode::Collection,
-];
-const CORNER_STATES: [(skwd_config::corners::CornerStyle, bool); 5] = [
-    (skwd_config::corners::CornerStyle::Straight, true),
-    (skwd_config::corners::CornerStyle::Round, true),
-    (skwd_config::corners::CornerStyle::Round, false),
-    (skwd_config::corners::CornerStyle::Chamfered, true),
-    (skwd_config::corners::CornerStyle::Chamfered, false),
-];
-
 fn layout_states() -> Vec<FitState> {
-    use crate::contracts::settings::keys::{launch, selector as sel, video_preview};
+    use crate::contracts::settings::keys::selector as sel;
     let mut states: Vec<FitState> = crate::contracts::picker::Mode::ALL
         .iter()
         .map(|mode| layout_state(mode.as_key(), layout_cfg(mode.as_key())))
         .collect();
-    for mode in CORNERED {
-        let keys = mode.corners().expect("corner keys");
-        for (style, same) in CORNER_STATES {
-            let each = if same { "" } else { "-each" };
-            let name = format!("{}-{}{each}", mode.as_key(), style.key());
-            let cfg = layout_cfg(mode.as_key())
-                .with_text(keys.style, style.key())
-                .with_flag(keys.same, same);
-            states.push(layout_state(&name, cfg));
-        }
-    }
-    states.push(layout_state("hex-bent", layout_cfg("hex").with_text(sel::HEX_CURVE, "cylinder")));
-    states.push(layout_state(
-        "wall-cylinder",
-        layout_cfg("wall").with_text(sel::GRID_LAYOUT, "cylinder"),
-    ));
-    states.push(layout_state("still", layout_cfg("slices").with_text(launch::ANIMATION, "none")));
-    states.push(layout_state(
-        "no-video",
-        layout_cfg("slices").with_flag(video_preview::ENABLED, false),
-    ));
+    let placed = layout_cfg("sandy")
+        .with_flag(sel::FRAME_ENABLED, true)
+        .with_flag(sel::TAG_CLOUD_POSITION_ENABLED, true);
+    states.push(layout_state("placed", placed));
     let mut named = layout_state("long-name", layout_cfg("sandy"));
     named.cfg = named.cfg.with_layouts(&[LONG_LAYOUT], Some(0), 12);
     states.push(named);
@@ -1307,86 +1676,6 @@ fn layout_states() -> Vec<FitState> {
     lost.cfg = lost.cfg.with_layouts(&LAYOUT_NAMES, None, 0);
     states.push(lost);
     states
-}
-
-#[test]
-#[ignore = "manual offscreen render of the Layout place"]
-fn render_layout() {
-    use crate::contracts::settings::keys::{launch, motion, selector as sel, system};
-    use crate::frontend::settings::layout_place::{
-        ATMOSPHERE, CARDS, CORNERS, FLOW, OPENING, PLACEMENT, RIBBONS, RING, SAND, SHAPE, STYLE,
-    };
-    use crate::frontend::settings::{LayoutPending, LayoutsUi, PREMADE_KEY, strip_key};
-    let out = localized();
-    let place = crate::frontend::settings::place::LAYOUT;
-    let states = layout_states();
-    let mut heights = Vec::new();
-    let mut take = |name: &str, state: &str, open: Option<&'static str>, pop: Option<u64>| {
-        let fit = &states[state_named(&states, state)];
-        let open = open.map(|key| SectionId::new(crate::frontend::settings::category::PICKER, key));
-        let shot = Shot { place, cfg: &fit.cfg, open, pop, edit: None, weather: None };
-        let (view, used) = capture_live(&shot, &fit.live(), Some(&format!("{out}/{name}.png")));
-        heights.push(format!("{name}: used {used:.0} of {view:.0}"));
-    };
-    for state in ["slices", "hex", "wall", "sandy", "hand", "depth", "collection"] {
-        take(&format!("closed-{state}"), state, None, None);
-        take(&format!("shape-{state}"), state, Some(SHAPE), None);
-    }
-    take("style", "slices", Some(STYLE), None);
-    take("corners", "slices", Some(CORNERS), None);
-    take("corners-same", "slices-round", Some(CORNERS), None);
-    take("corners-each", "slices-round-each", Some(CORNERS), None);
-    take("corners-cut", "slices-chamfered", Some(CORNERS), None);
-    take("corners-cut-each", "slices-chamfered-each", Some(CORNERS), None);
-    take("ribbons-cut-each", "hand-chamfered-each", Some(RIBBONS), None);
-    take("wall-cut-each", "wall-chamfered-each", Some(SHAPE), None);
-    take("ribbons", "hand", Some(RIBBONS), None);
-    take("ribbons-straight", "hand-straight", Some(RIBBONS), None);
-    take("ribbons-round", "hand-round", Some(RIBBONS), None);
-    take("atmosphere", "hand", Some(ATMOSPHERE), None);
-    take("sand", "sandy", Some(SAND), None);
-    take("flow", "sandy", Some(FLOW), None);
-    take("ring", "sandy", Some(RING), None);
-    take("hex-bent", "hex-bent", Some(SHAPE), None);
-    take("wall-cylinder", "wall-cylinder", Some(SHAPE), None);
-    for state in ["slices", "sandy", "depth"] {
-        take(&format!("placement-{state}"), state, Some(PLACEMENT), None);
-    }
-    take("cards", "slices", Some(CARDS), None);
-    take("cards-no-video", "no-video", Some(CARDS), None);
-    take("opening", "slices", Some(OPENING), None);
-    take("opening-still", "still", Some(OPENING), None);
-    take("dirty", "dirty", None, None);
-    take("long-name", "long-name", None, None);
-    let sentence = |path: &str| Some(token_key(path, 0, TokenSide::Sentence));
-    for (name, path) in [
-        ("mode", sel::DISPLAY_MODE),
-        ("premade", PREMADE_KEY),
-        ("effect", sel::FLIP_EFFECT),
-        ("filter", motion::FILTER_SWAP_SPEED),
-        ("monitor", system::MONITOR),
-        ("start", sel::START_POSITION),
-        ("anim", launch::ANIMATION),
-        ("pace", motion::LAUNCH_SPEED),
-    ] {
-        take(&format!("menu-{name}"), "slices", None, sentence(path));
-    }
-    take("menu-corner", "slices", None, sentence(skwd_config::corners::SLICES.style));
-    take("menu-strip", "slices", None, Some(strip_key()));
-    take("menu-strip-dirty", "dirty", None, Some(strip_key()));
-    let ui = LayoutsUi { confirm: Some(LayoutPending::Switch(1)), ..LayoutsUi::default() };
-    STRIP_UI.with(|cell| cell.set(ui));
-    take("menu-confirm", "dirty", None, Some(strip_key()));
-    STRIP_UI.with(|cell| cell.set(LayoutsUi { armed: true, ..LayoutsUi::default() }));
-    take("menu-armed", "slices", None, Some(strip_key()));
-    STRIP_UI.with(|cell| cell.set(LayoutsUi { rejected: true, ..LayoutsUi::default() }));
-    take("rejected", "dirty", None, None);
-    STRIP_UI.with(|cell| cell.set(LayoutsUi::default()));
-    take("lost-menu", "lost", None, Some(strip_key()));
-    STRIP_UI.with(|cell| cell.set(LayoutsUi { renaming: true, ..LayoutsUi::default() }));
-    take("renaming", "slices", None, None);
-    STRIP_UI.with(|cell| cell.set(LayoutsUi::default()));
-    std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
 }
 
 fn colour_app(id: &str, enabled: bool, state: &str) -> AppThemeStatus {
@@ -1403,6 +1692,10 @@ fn colour_app(id: &str, enabled: bool, state: &str) -> AppThemeStatus {
         can_enable: state != "not-installed",
         can_disable: enabled,
         can_adopt: false,
+        confirmation: None,
+        conflicting_output: None,
+        review_matches: Vec::new(),
+        review_scheme: None,
         template_path: format!("~/.config/skwd/templates/{id}.tmpl"),
         customized: false,
         can_disconnect: enabled,
@@ -1450,16 +1743,12 @@ fn colour_state(name: &str, cfg: FakeSettingsSource) -> FitState {
     FitState {
         name: name.to_string(),
         cfg,
-        weather: None,
-        statuses: Vec::new(),
-        drawing: None,
-        playback: None,
         connected: true,
         apps: Some(board_apps()),
         backends: ["matugen", "wallust", "pywal", "iris", "noctalia", "dms", "caelestia", "end4"]
             .map(str::to_string)
             .to_vec(),
-        sddm: Vec::new(),
+        ..FitState::default()
     }
 }
 
@@ -1558,7 +1847,7 @@ fn colour_states() -> Vec<FitState> {
 fn render_colours() {
     use crate::contracts::settings::keys;
     use crate::frontend::settings::category as cat;
-    let out = localized();
+    let (out, _gpu) = localized();
     let place = crate::frontend::settings::place::COLOURS;
     let states = colour_states();
     let mut heights = Vec::new();
@@ -1662,6 +1951,11 @@ fn fit_states(place: &str) -> Vec<FitState> {
     if place == crate::frontend::settings::place::COLOURS {
         return colour_states();
     }
+    let more = match place {
+        crate::frontend::settings::place::AUTOMATION => weather_states(),
+        crate::frontend::settings::place::BAR => model_states(),
+        _ => Vec::new(),
+    };
     plain_states(place)
         .into_iter()
         .enumerate()
@@ -1669,14 +1963,9 @@ fn fit_states(place: &str) -> Vec<FitState> {
             name: format!("state {at}"),
             cfg,
             weather,
-            statuses: Vec::new(),
-            drawing: None,
-            playback: None,
-            connected: false,
-            apps: None,
-            backends: Vec::new(),
-            sddm: Vec::new(),
+            ..FitState::default()
         })
+        .chain(more)
         .collect()
 }
 
@@ -1685,7 +1974,11 @@ fn plain_states(place: &str) -> Vec<(FakeSettingsSource, Option<WeatherStatus>)>
     use crate::frontend::settings::place::{AUTOMATION, BAR, SOURCES, SYSTEM};
     use crate::frontend::settings::test_source::weather_status;
     match place {
-        SYSTEM => vec![(system(true), None), (system(false), None)],
+        SYSTEM => vec![
+            (system(true), None),
+            (system(false), None),
+            (system(true).with_on_battery(true), None),
+        ],
         BAR => vec![
             (FakeSettingsSource::default(), None),
             (busy_bar(), None),
@@ -1726,126 +2019,45 @@ fn plain_states(place: &str) -> Vec<(FakeSettingsSource, Option<WeatherStatus>)>
     }
 }
 
-use crate::frontend::settings::layout_place;
-
 const WALLPAPERS: &str = crate::frontend::settings::place::WALLPAPERS;
-const BAR: &str = crate::frontend::settings::place::BAR;
-const SEARCH_CARD: &str = "settings-tagging-search-card";
 const DISPLAYS: &str = "settings-tab-displays";
 const AWWW: &str = "settings-section-awww-transition";
-const DRAWING: &str = "settings-wallpapers-drawing";
-const PAUSE: &str = "settings-playback-pause-title";
+const DRAWING: &str = "settings-wallpapers-preparation";
 const NIRI: &str = "settings-wallpapers-niri";
 
-const COLOURS: &str = crate::frontend::settings::place::COLOURS;
-const COLOUR_APPS: &str = "settings-colours-go";
-const COLOUR_OUTPUTS: &str = "settings-app-themes-custom";
-
 const LIBRARY: &str = crate::frontend::settings::place::LIBRARY;
-const LIBRARY_FOLDERS: &str = "settings-section-folders";
-const KEYBINDS: &str = crate::frontend::settings::place::KEYBINDS;
-const KEYS_CLOSED: &str = "closed";
+const OUTPUTS_FOLD: &str = "settings-row-app-themes-outputs";
+const KEYS_PAGE: &str = crate::frontend::settings::page::KEYBINDS_ALL_KEYS;
+const CLOSED: &str = "closed";
 const KEYS_SHEET_ID: SectionId = crate::frontend::settings::KEYS_SHEET;
-const KEYS_SHEET: &str = "settings-section-controls";
-const LIBRARY_PROFILES: &str = "settings-profiles-card";
 
-const LAYOUT: &str = crate::frontend::settings::place::LAYOUT;
 const HOME: &str = crate::frontend::settings::place::HOME;
 const CHANGED: &str = "settings-home-changed";
-const SCROLLS: [Scroll; 83] = [
-    Scroll { place: KEYBINDS, state: "keys-long", section: KEYS_CLOSED, most: 41.0 },
-    Scroll { place: KEYBINDS, state: "keys-long", section: KEYS_SHEET, most: 41.0 },
-    Scroll { place: HOME, state: "home-board", section: CHANGED, most: 56.0 },
-    Scroll { place: HOME, state: "home-armed", section: CHANGED, most: 56.0 },
-    Scroll { place: HOME, state: "home-watch-down", section: CHANGED, most: 56.0 },
-    Scroll { place: HOME, state: "home-eight", section: CHANGED, most: 94.0 },
-    Scroll { place: HOME, state: "home-many", section: CHANGED, most: 646.0 },
-    Scroll { place: COLOURS, state: "every-app", section: COLOUR_APPS, most: 53.0 },
-    Scroll { place: COLOURS, state: "two-outputs", section: COLOUR_OUTPUTS, most: 226.0 },
-    Scroll { place: COLOURS, state: "three-outputs", section: COLOUR_OUTPUTS, most: 462.0 },
-    Scroll { place: BAR, state: "state 1", section: SEARCH_CARD, most: 32.0 },
-    Scroll { place: BAR, state: "state 3", section: SEARCH_CARD, most: 74.0 },
-    Scroll { place: BAR, state: "state 4", section: SEARCH_CARD, most: 32.0 },
-    Scroll { place: LAYOUT, state: "dirty", section: layout_place::PLACEMENT, most: 63.0 },
-    Scroll { place: LAYOUT, state: "dirty", section: layout_place::STYLE, most: 13.0 },
-    Scroll { place: LAYOUT, state: "hand", section: layout_place::PLACEMENT, most: 16.0 },
-    Scroll { place: LAYOUT, state: "hand-straight", section: layout_place::PLACEMENT, most: 16.0 },
-    Scroll { place: LAYOUT, state: "hand-round", section: layout_place::PLACEMENT, most: 16.0 },
+const SCROLLS: [Scroll; 19] = [
+    Scroll { place: HOME, state: "home-armed", section: CHANGED, most: 226.0 },
+    Scroll { place: HOME, state: "home-board", section: CHANGED, most: 226.0 },
+    Scroll { place: HOME, state: "home-eight", section: CHANGED, most: 326.0 },
+    Scroll { place: HOME, state: "home-many", section: CHANGED, most: 1080.0 },
+    Scroll { place: HOME, state: "home-watch-down", section: CHANGED, most: 226.0 },
     Scroll {
-        place: LAYOUT,
-        state: "hand-round-each",
-        section: layout_place::PLACEMENT,
-        most: 16.0,
+        place: "colours-app-themes",
+        state: "three-outputs",
+        section: OUTPUTS_FOLD,
+        most: 123.0,
     },
-    Scroll { place: LAYOUT, state: "hand-chamfered", section: layout_place::PLACEMENT, most: 16.0 },
-    Scroll {
-        place: LAYOUT,
-        state: "hand-chamfered-each",
-        section: layout_place::PLACEMENT,
-        most: 16.0,
-    },
-    Scroll { place: LAYOUT, state: "long-name", section: layout_place::CARDS, most: 15.0 },
-    Scroll { place: LAYOUT, state: "long-name", section: layout_place::PLACEMENT, most: 75.0 },
-    Scroll { place: LAYOUT, state: "long-name", section: layout_place::SHAPE, most: 5.0 },
-    Scroll { place: LAYOUT, state: "long-name", section: layout_place::STYLE, most: 24.0 },
-    Scroll { place: LAYOUT, state: "sandy", section: layout_place::PLACEMENT, most: 63.0 },
-    Scroll { place: LAYOUT, state: "sandy", section: layout_place::STYLE, most: 13.0 },
-    Scroll { place: WALLPAPERS, state: "long-names", section: DISPLAYS, most: 21.0 },
-    Scroll { place: WALLPAPERS, state: "awww-paused", section: DRAWING, most: 152.0 },
-    Scroll { place: LIBRARY, state: "armed", section: LIBRARY_PROFILES, most: 76.0 },
-    Scroll { place: LIBRARY, state: "filtered", section: LIBRARY_PROFILES, most: 43.0 },
-    Scroll { place: LIBRARY, state: "no-match", section: LIBRARY_PROFILES, most: 43.0 },
-    Scroll { place: LIBRARY, state: "armed", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "everything", section: LIBRARY_PROFILES, most: 58.0 },
-    Scroll { place: LIBRARY, state: "everything", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "filtered", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "four-unread", section: LIBRARY_PROFILES, most: 58.0 },
-    Scroll { place: LIBRARY, state: "four-unread", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "long-names", section: LIBRARY_PROFILES, most: 58.0 },
-    Scroll { place: LIBRARY, state: "long-names", section: LIBRARY_FOLDERS, most: 62.0 },
-    Scroll { place: LIBRARY, state: "no-match", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "stocked", section: LIBRARY_PROFILES, most: 49.0 },
-    Scroll { place: LIBRARY, state: "stocked", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "trash-on", section: LIBRARY_PROFILES, most: 58.0 },
-    Scroll { place: LIBRARY, state: "trash-on", section: LIBRARY_FOLDERS, most: 32.0 },
-    Scroll { place: LIBRARY, state: "undo-draft", section: LIBRARY_PROFILES, most: 49.0 },
-    Scroll { place: LIBRARY, state: "undo-draft", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "undo-excluded", section: LIBRARY_PROFILES, most: 49.0 },
-    Scroll { place: LIBRARY, state: "undo-excluded", section: LIBRARY_FOLDERS, most: 41.0 },
-    Scroll { place: LIBRARY, state: "watch-down", section: LIBRARY_PROFILES, most: 46.0 },
-    Scroll { place: LIBRARY, state: "watch-down", section: LIBRARY_FOLDERS, most: 20.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww", section: PAUSE, most: 57.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww", section: DISPLAYS, most: 25.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww", section: DRAWING, most: 128.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww", section: NIRI, most: 41.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww-preparing", section: PAUSE, most: 43.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww-preparing", section: DISPLAYS, most: 82.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww-preparing", section: DRAWING, most: 208.0 },
-    Scroll { place: WALLPAPERS, state: "niri-awww-preparing", section: NIRI, most: 41.0 },
-    Scroll { place: WALLPAPERS, state: "niri-off", section: PAUSE, most: 10.0 },
-    Scroll { place: WALLPAPERS, state: "niri-preparing", section: DISPLAYS, most: 35.0 },
-    Scroll { place: WALLPAPERS, state: "niri-preparing", section: DRAWING, most: 161.0 },
-    Scroll { place: WALLPAPERS, state: "niri-sand", section: PAUSE, most: 10.0 },
-    Scroll { place: WALLPAPERS, state: "niri-stationary", section: PAUSE, most: 10.0 },
-    Scroll { place: WALLPAPERS, state: "quiet", section: PAUSE, most: 10.0 },
-    Scroll { place: WALLPAPERS, state: "blocked", section: DRAWING, most: 25.0 },
-    Scroll { place: WALLPAPERS, state: "busy", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "default", section: DRAWING, most: 9.0 },
-    Scroll { place: WALLPAPERS, state: "four", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "long-names", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "niri-backdrop", section: DRAWING, most: 81.0 },
-    Scroll { place: WALLPAPERS, state: "niri-off", section: DRAWING, most: 56.0 },
-    Scroll { place: WALLPAPERS, state: "niri-ready", section: DRAWING, most: 81.0 },
-    Scroll { place: WALLPAPERS, state: "niri-sand", section: DRAWING, most: 56.0 },
-    Scroll { place: WALLPAPERS, state: "niri-stationary", section: DRAWING, most: 56.0 },
-    Scroll { place: WALLPAPERS, state: "no-displays", section: DRAWING, most: 9.0 },
-    Scroll { place: WALLPAPERS, state: "photo-cutout", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "plasma-follow", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "plasma-static", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "quiet", section: DRAWING, most: 81.0 },
-    Scroll { place: WALLPAPERS, state: "sand", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "transitions-off", section: DRAWING, most: 34.0 },
-    Scroll { place: WALLPAPERS, state: "wipe", section: DRAWING, most: 81.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-clash", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-custom", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-default", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-find", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-listening", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-lit", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-long", section: CLOSED, most: 110.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-menu", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-menu-custom", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-moved", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-rising", section: CLOSED, most: 116.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-second", section: CLOSED, most: 105.0 },
+    Scroll { place: KEYS_PAGE, state: "keys-vim", section: CLOSED, most: 105.0 },
 ];
 
 struct Scroll {
@@ -1879,6 +2091,8 @@ fn places_fit_every_locale() {
     let mut worst = Vec::new();
     let mut over = Vec::new();
     let mut railed = Vec::new();
+    let mut lost = Lost(Vec::new());
+    let mut cut = Vec::new();
     let mut table: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
     let mut ran = 0;
     let only = std::env::var(LANG).ok();
@@ -1886,28 +2100,23 @@ fn places_fit_every_locale() {
         .iter()
         .filter(|language| only.as_deref().is_none_or(|tag| tag == language.tag))
     {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         let only_place = std::env::var(ONLY_PLACE).ok();
-        for place in crate::frontend::settings::places::composed_places()
-            .filter(|place| only_place.as_deref().is_none_or(|only| only == *place))
+        for place in
+            fit_pages().filter(|place| only_place.as_deref().is_none_or(|only| only == *place))
         {
-            let states = fit_states(place);
+            let states = fit_states(owner(place));
             assert!(!states.is_empty(), "{place} has no fit states");
             let mut most = (0.0_f32, String::new());
             for fit in &states {
                 let empty = HashMap::new();
                 let live = fit.live();
-                let ctx = SourceCtx {
-                    weather: fit.weather.as_ref(),
-                    ..live_source(&fit.cfg, &empty, &live)
-                };
+                let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
                 let sections = ctx.place(place).sections;
-                let composed = sections.iter().filter(|section| !INTERIM.contains(&section.id.key));
-                let opens = std::iter::once(None).chain(composed.map(|section| Some(section.id)));
+                let reviewed =
+                    sections.iter().filter(|section| section.id.key == CHANGED || section.fold);
+                let opens = std::iter::once(None).chain(reviewed.map(|section| Some(section.id)));
                 for open in opens {
                     let shot = Shot {
                         place,
@@ -1918,8 +2127,13 @@ fn places_fit_every_locale() {
                         weather: fit.weather.as_ref(),
                     };
                     let Measure { view, used, hidden, .. } =
-                        capture_in(SCREEN, &shot, &live, None, &mut []);
+                        capture_in(SCREEN, &shot, &live, None, &mut [&mut lost]);
                     let key = open.map_or("closed", |id| id.key);
+                    cut.extend(
+                        lost.0.drain(..).map(|row| {
+                            format!("{} {place} {} {key} {row}", language.tag, fit.name)
+                        }),
+                    );
                     if hidden > 0.0 {
                         railed.push(Railed {
                             tag: language.tag,
@@ -1933,7 +2147,7 @@ fn places_fit_every_locale() {
                     let name = format!("{} open {key}", fit.name);
                     let slot = table.entry(format!("{place} {name}")).or_default();
                     *slot = slot.max(used);
-                    if used > view - FIT_MARGIN && FITTED.contains(&place) {
+                    if used > view - FIT_MARGIN {
                         over.push(Over {
                             tag: language.tag,
                             place,
@@ -1952,7 +2166,7 @@ fn places_fit_every_locale() {
         }
     }
     assert!(ran > 0, "no place ran");
-    set_language("en-US");
+    pin_language(None);
     let reach = |scroll: &Scroll, tag: Option<&str>| {
         over.iter()
             .filter(|found| {
@@ -2002,6 +2216,7 @@ fn places_fit_every_locale() {
         std::fs::write(format!("{out}/rails.txt"), rows.join("\n")).expect("rails report");
         let rows: Vec<_> = table.iter().map(|(name, used)| format!("{name}: {used:.0}")).collect();
         std::fs::write(format!("{out}/table.txt"), rows.join("\n")).expect("table report");
+        std::fs::write(format!("{out}/cut.txt"), cut.join("\n")).expect("cut report");
     }
     let unlisted: Vec<_> = over
         .iter()
@@ -2017,6 +2232,7 @@ fn places_fit_every_locale() {
         })
         .collect();
     assert!(unlisted.is_empty(), "{unlisted:#?}");
+    assert!(cut.is_empty(), "{cut:#?}");
     let listed = |found: &Railed| {
         SCROLLS.iter().any(|scroll| {
             scroll.place == found.place
@@ -2045,6 +2261,17 @@ fn places_fit_every_locale() {
     }
 }
 
+fn fit_pages() -> impl Iterator<Item = &'static str> {
+    std::iter::once(crate::frontend::settings::place::HOME)
+        .chain(crate::frontend::settings::page_keys())
+}
+
+fn owner(page: &'static str) -> &'static str {
+    crate::frontend::settings::pages::find(page)
+        .and_then(|(_, found)| found.from.first().copied())
+        .unwrap_or(page)
+}
+
 #[test]
 #[ignore = "offscreen layout probe of the snug trim"]
 fn snug_sections_need_trim() {
@@ -2054,21 +2281,15 @@ fn snug_sections_need_trim() {
         std::collections::BTreeMap::new();
     UNTRIMMED.set(true);
     for language in crate::i18n::LANGUAGES {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         for place in crate::frontend::settings::places::composed_places()
             .filter(|place| FITTED.contains(place))
         {
             for fit in fit_states(place) {
                 let empty = HashMap::new();
                 let live = fit.live();
-                let ctx = SourceCtx {
-                    weather: fit.weather.as_ref(),
-                    ..live_source(&fit.cfg, &empty, &live)
-                };
+                let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
                 for section in
                     ctx.place(place).sections.iter().filter(|section| section.trim != Trim::None)
                 {
@@ -2087,7 +2308,7 @@ fn snug_sections_need_trim() {
         }
     }
     UNTRIMMED.set(false);
-    set_language("en-US");
+    pin_language(Some("en-US"));
     let idle: Vec<_> = needed.iter().filter(|(_, need)| !**need).map(|(key, _)| key).collect();
     assert!(idle.is_empty(), "snug without need: {idle:#?}");
 }
@@ -2108,6 +2329,7 @@ impl Operation for Ids {
 #[ignore = "offscreen layout probe"]
 fn extent_counts_hidden_once() {
     use iced::widget::{Space, column, container, scrollable};
+    let _renderer = crate::frontend::headless::share(UI_FONT);
     let reading = crate::frontend::settings::settings_reading_id();
     let body = iced::widget::Id::new("probe-body");
     let last = iced::widget::Id::new("probe-last");
@@ -2145,6 +2367,7 @@ fn row_ids_unique() {
 #[test]
 #[ignore = "offscreen layout probe"]
 fn echoes_keep_row_ids() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
     let cfg = FakeSettingsSource::default();
     let place = crate::frontend::settings::place::WALLPAPERS;
     let empty = HashMap::new();
@@ -2169,11 +2392,12 @@ fn echoes_keep_row_ids() {
 #[test]
 #[ignore = "offscreen layout probe"]
 fn sheet_rows_have_ids() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
     let place = crate::frontend::settings::place::KEYBINDS;
     let fit = &key_states()[0];
     let empty = HashMap::new();
     let live = fit.live();
-    let sections = SourceCtx { ..live_source(&fit.cfg, &empty, &live) }.place(place).sections;
+    let sections = live_source(&fit.cfg, &empty, &live).place(place).sections;
     let sheet = sections.iter().find(|section| section.id == KEYS_SHEET_ID).expect("sheet");
     let mut ids = Ids(Vec::new());
     let shot = Shot { place, cfg: &fit.cfg, open: None, pop: None, edit: None, weather: None };
@@ -2243,11 +2467,8 @@ fn seen_rows(name: &str) -> Seen {
 #[ignore = "offscreen layout probe"]
 fn keys_scroller_reveals() {
     let _renderer = crate::frontend::headless::share(UI_FONT);
-    set_language("ru-RU");
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Cyrillic).into());
+    pin_language(Some("ru-RU"));
+    crate::shell::use_bundled_fonts(Script::Cyrillic);
     let seen = seen_rows("keys-long");
     let (view, content, scrolled) = seen.view.expect("scroller");
     let hidden: Vec<_> =
@@ -2261,12 +2482,151 @@ fn keys_scroller_reveals() {
     assert_eq!(super::reveal_offset(first.1.y, content.y, scrolled, view.height), None);
     let listening = seen_rows("keys-listening");
     assert!(listening.view.is_some() && !listening.rows.is_empty());
-    set_language("en-US");
+    pin_language(Some("en-US"));
+}
+
+struct Frames {
+    reading: Rectangle,
+    sheet: Rectangle,
+    body: iced::widget::Id,
+}
+
+impl Operation for Frames {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if id == Some(&crate::frontend::settings::settings_reading_id()) {
+            self.reading = bounds;
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&crate::frontend::settings::settings_reading_id()) {
+            self.reading = bounds;
+        }
+        if id == Some(&self.body) {
+            self.sheet = bounds;
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen layout probe"]
+fn sheet_fits_window() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    pin_language(Some("sv-SE"));
+    let states = key_states();
+    let fit = &states[state_named(&states, "keys-long")];
+    let live = fit.live();
+    let shot =
+        Shot { place: KEYS_PAGE, cfg: &fit.cfg, open: None, pop: None, edit: None, weather: None };
+    for size in [SCREEN, Size::new(1920.0, 1080.0)] {
+        let body = super::body_scroll_id(KEYS_SHEET_ID);
+        let mut frames =
+            Frames { reading: Rectangle::default(), sheet: Rectangle::default(), body };
+        capture_in(size, &shot, &live, None, &mut [&mut frames]);
+        let (sheet, reading) = (frames.sheet, frames.reading);
+        assert!(sheet.height > 0.0, "sheet drawn");
+        let bottom = sheet.y + sheet.height;
+        assert!(bottom <= reading.y + reading.height + 0.5, "{sheet:?} {reading:?}");
+    }
+    pin_language(Some("en-US"));
+}
+
+const PENCIL: char = '✎';
+
+struct Phrases(Vec<String>);
+
+impl Probe for Phrases {
+    fn run(&mut self, size: Size, view: iced::Element<'_, crate::app::Message>) {
+        use iced_wgpu::graphics::text::cosmic_text::BufferLine;
+        let mut trees = vec![crate::frontend::headless::laid_tree(size, UI_FONT, view)];
+        while let Some(tree) = trees.pop() {
+            if let Some(paragraph) = crate::frontend::ui::calm::laid(&tree) {
+                let lines = paragraph.buffer().lines.iter();
+                let text: String = lines.map(BufferLine::text).collect();
+                self.0.push(text.chars().filter(|ch| !silent(*ch)).collect());
+            }
+            trees.extend(tree.children);
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen layout probe"]
+fn rtl_paths_apart() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    pin_language(Some("ar-SA"));
+    crate::shell::use_bundled_fonts(Script::Arabic);
+    let place = crate::frontend::settings::page::SOURCES_STEAM_WORKSHOP;
+    let cfg = busy_sources();
+    let shot = Shot { place, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
+    let mut phrases = Phrases(Vec::new());
+    capture_in(SCREEN, &shot, &Live::default(), None, &mut [&mut phrases]);
+    let bare = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+    let shown: Vec<_> = phrases.0.iter().map(|text| bare(text)).collect();
+    for path in STEAM_PATHS {
+        let alone = bare(&format!("{path}{PENCIL}"));
+        assert!(shown.contains(&alone), "{path} {shown:#?}");
+    }
+    pin_language(Some("en-US"));
+}
+
+struct Glyphs(Vec<f32>);
+
+impl Probe for Glyphs {
+    fn run(&mut self, size: Size, view: iced::Element<'_, crate::app::Message>) {
+        use iced::advanced::text::Paragraph as _;
+        use iced_wgpu::graphics::text::cosmic_text::BufferLine;
+        let tree = crate::frontend::headless::laid_tree(size, UI_FONT, view);
+        paragraphs(&tree, &mut |paragraph| {
+            let lines = paragraph.buffer().lines.iter();
+            if lines.map(BufferLine::text).eq([super::super::page::STUDIO_GLYPH]) {
+                self.0.push(paragraph.bounds().width);
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "offscreen layout probe of the Overview in every locale"]
+fn studio_glyph_unsqueezed() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
+    let place = crate::frontend::settings::place::HOME;
+    let fit = &fit_states(place)[0];
+    for language in crate::i18n::LANGUAGES {
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
+        let shot = Shot {
+            place,
+            cfg: &fit.cfg,
+            open: None,
+            pop: None,
+            edit: None,
+            weather: fit.weather.as_ref(),
+        };
+        let mut glyphs = Glyphs(Vec::new());
+        capture_in(SCREEN, &shot, &fit.live(), None, &mut [&mut glyphs]);
+        let room = super::super::appearance::INDEX.glyph_width;
+        let held = glyphs.0.iter().all(|width| *width >= room);
+        assert!(!glyphs.0.is_empty() && held, "{} {:?}", language.tag, glyphs.0);
+    }
+    pin_language(Some("en-US"));
 }
 
 #[test]
 #[ignore = "offscreen layout probe"]
 fn small_window_keeps_floor() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
     let small = Size::new(1000.0, 520.0);
     let viewport = (small.width, small.height);
     let scale = super::super::appearance::sheet_scale(viewport, 1.0);
@@ -2274,8 +2634,7 @@ fn small_window_keeps_floor() {
         let fit = &fit_states(place)[0];
         let empty = HashMap::new();
         let live = fit.live();
-        let ctx =
-            SourceCtx { weather: fit.weather.as_ref(), ..live_source(&fit.cfg, &empty, &live) };
+        let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
         for section in ctx.place(place).sections {
             let shot = Shot {
                 place,
@@ -2307,21 +2666,15 @@ fn labels_keep_words() {
         .iter()
         .filter(|language| only.as_deref().is_none_or(|tag| tag == language.tag))
     {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         for place in crate::frontend::settings::places::composed_places()
             .filter(|place| only_place.as_deref().is_none_or(|only| only == *place))
         {
             for fit in fit_states(place) {
                 let empty = HashMap::new();
                 let live = fit.live();
-                let ctx = SourceCtx {
-                    weather: fit.weather.as_ref(),
-                    ..live_source(&fit.cfg, &empty, &live)
-                };
+                let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
                 for section in ctx.place(place).sections {
                     let shot = Shot {
                         place,
@@ -2341,11 +2694,16 @@ fn labels_keep_words() {
             }
         }
     }
-    set_language("en-US");
+    pin_language(Some("en-US"));
     assert!(squeezed.is_empty(), "{squeezed:#?}");
 }
 
 const LOST_SLACK: f32 = 0.5;
+const WORD_JOINER: char = '\u{2060}';
+const NAME_RUN: usize = 30;
+const WORD_BREAKS: [char; 4] = ['/', '-', '\u{2010}', '\u{2013}'];
+const CJK_MARKS: [std::ops::RangeInclusive<char>; 2] =
+    ['\u{3000}'..='\u{303f}', '\u{ff00}'..='\u{ffef}'];
 
 struct Lost(Vec<String>);
 
@@ -2357,21 +2715,56 @@ impl Probe for Lost {
 }
 
 fn walk_text(tree: &iced::advanced::widget::Tree, found: &mut Vec<String>) {
+    paragraphs(tree, &mut |paragraph| found.extend(lost_text(paragraph)));
+}
+
+fn paragraphs(
+    tree: &iced::advanced::widget::Tree,
+    seen: &mut dyn FnMut(&iced_wgpu::graphics::text::Paragraph),
+) {
     use iced::advanced::text::paragraph::Plain;
     use iced::advanced::widget::tree::Tag;
     use iced_wgpu::graphics::text::Paragraph;
     if tree.tag == Tag::of::<Plain<Paragraph>>() {
-        found.extend(lost_text(tree.state.downcast_ref::<Plain<Paragraph>>().raw()));
+        seen(tree.state.downcast_ref::<Plain<Paragraph>>().raw());
     }
-    found.extend(crate::frontend::ui::calm::laid(tree).and_then(lost_text));
+    if let Some(paragraph) = crate::frontend::ui::calm::laid(tree) {
+        seen(paragraph);
+    }
     for child in &tree.children {
-        walk_text(child, found);
+        paragraphs(child, seen);
     }
 }
 
 fn silent(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+fn mark(ch: char) -> bool {
+    silent(ch) && !ch.is_whitespace()
+}
+
+fn parts(ch: char) -> bool {
+    ch.is_whitespace()
+        || WORD_BREAKS.contains(&ch)
+        || CJK_MARKS.iter().any(|marks| marks.contains(&ch))
+        || super::breaks_anywhere(ch)
+}
+
+fn split_word(buffer: &iced_wgpu::graphics::text::cosmic_text::Buffer) -> Option<String> {
+    let runs: Vec<_> = buffer.layout_runs().collect();
+    runs.iter().zip(runs.iter().skip(1)).find_map(|(run, next)| {
+        let start = run.glyphs.iter().map(|glyph| glyph.start).min()?;
+        let end = run.glyphs.iter().map(|glyph| glyph.end).max()?;
+        let before = run.text[..end].chars().rev().find(|ch| !mark(*ch))?;
+        let after = run.text[end..].chars().find(|ch| !mark(*ch))?;
+        let inside = next.line_i == run.line_i && !parts(before) && !parts(after);
+        let head = &run.text[start..end];
+        let bare = !head.contains(WORD_JOINER) && head.chars().count() < NAME_RUN;
+        let cut = bare || head.trim_end().contains(char::is_whitespace);
+        (inside && cut).then(|| head.to_string())
+    })
 }
 
 fn lost_text(paragraph: &iced_wgpu::graphics::text::Paragraph) -> Option<String> {
@@ -2398,10 +2791,11 @@ fn lost_text(paragraph: &iced_wgpu::graphics::text::Paragraph) -> Option<String>
         })
         .collect();
     let wide = widest > bounds.width + LOST_SLACK;
+    let cut = split_word(buffer);
     let text: Vec<_> = buffer.lines.iter().map(BufferLine::text).collect();
-    (wide || !gone.is_empty()).then(|| {
+    (wide || !gone.is_empty() || cut.is_some()).then(|| {
         format!(
-            "{:?} widest {widest:.1} of {:.1} tall {:.1} of {:.1} lost {gone:?}",
+            "{:?} widest {widest:.1} of {:.1} tall {:.1} of {:.1} lost {gone:?} cut {cut:?}",
             text.join(" / "),
             bounds.width,
             paragraph.min_bounds().height,
@@ -2423,21 +2817,15 @@ fn text_keeps_glyphs() {
         .iter()
         .filter(|language| only.as_deref().is_none_or(|tag| tag == language.tag))
     {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         for place in crate::frontend::settings::places::composed_places()
             .filter(|place| only_place.as_deref().is_none_or(|only| only == *place))
         {
             for fit in fit_states(place) {
                 let empty = HashMap::new();
                 let live = fit.live();
-                let ctx = SourceCtx {
-                    weather: fit.weather.as_ref(),
-                    ..live_source(&fit.cfg, &empty, &live)
-                };
+                let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
                 let sections = ctx.place(place).sections;
                 let opens =
                     std::iter::once(None).chain(sections.iter().map(|section| Some(section.id)));
@@ -2462,7 +2850,7 @@ fn text_keeps_glyphs() {
             }
         }
     }
-    set_language("en-US");
+    pin_language(None);
     println!("text_keeps_glyphs: {shots} shots, {} lost", report.len());
     if let Ok(out) = std::env::var(OUT) {
         let rows: Vec<_> = report.iter().cloned().collect();
@@ -2484,19 +2872,13 @@ fn closed_rows_keep_page() {
         .iter()
         .filter(|language| only.as_deref().is_none_or(|tag| tag == language.tag))
     {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         for place in WRAPPED_ROWS {
             for fit in fit_states(place) {
                 let empty = HashMap::new();
                 let live = fit.live();
-                let ctx = SourceCtx {
-                    weather: fit.weather.as_ref(),
-                    ..live_source(&fit.cfg, &empty, &live)
-                };
+                let ctx = weathered(live_source(&fit.cfg, &empty, &live), fit.weather.as_ref());
                 for section in ctx.place(place).sections {
                     let shot = Shot {
                         place,
@@ -2521,7 +2903,7 @@ fn closed_rows_keep_page() {
             }
         }
     }
-    set_language("en-US");
+    pin_language(Some("en-US"));
 }
 
 fn shown_labels(
@@ -2542,8 +2924,7 @@ fn blank_values(place: &str, fit: &FitState) -> Vec<String> {
     use crate::frontend::settings::Slot;
 
     let values = seeded(&fit.cfg, place, &fit.live());
-    let ctx =
-        SourceCtx { weather: fit.weather.as_ref(), ..live_source(&fit.cfg, &values, &fit.live()) };
+    let ctx = weathered(live_source(&fit.cfg, &values, &fit.live()), fit.weather.as_ref());
     let palette = board();
     let folds = HashSet::new();
     let bars = HashMap::new();
@@ -2576,6 +2957,9 @@ fn blank_values(place: &str, fit: &FitState) -> Vec<String> {
         owner: 0,
         undivided: false,
         trim: crate::frontend::settings::Trim::None,
+        compact_headers: place == WALLPAPERS,
+        paged: false,
+        portrait: false,
     };
     let mut empty = Vec::new();
     let mut check = |what: String, labels: Vec<String>| {
@@ -2621,7 +3005,7 @@ fn blank_values(place: &str, fit: &FitState) -> Vec<String> {
 
 #[test]
 fn no_blank_values() {
-    set_language("en-US");
+    pin_language(Some("en-US"));
     let mut empty = Vec::new();
     for place in crate::frontend::settings::places::composed_places() {
         for fit in fit_states(place) {
@@ -2631,79 +3015,11 @@ fn no_blank_values() {
     assert!(empty.is_empty(), "{empty:#?}");
 }
 
-struct Placed(Vec<(String, Rectangle)>);
-
-impl Operation for Placed {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-
-    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
-        self.0.extend(id.map(|id| (format!("{id:?}"), bounds)));
-    }
-}
-
-const CORNER_VALUES: [&str; 2] = ["64", "6400000000"];
-
-#[test]
-#[ignore = "offscreen layout probe"]
-fn corner_tokens_clear_square() {
-    use crate::frontend::settings::{Cell, layout_place::CORNERS};
-    let _renderer = crate::frontend::headless::share(UI_FONT);
-    let keys = skwd_config::corners::SLICES;
-    let section = SectionId::new(crate::frontend::settings::category::PICKER, CORNERS);
-    let owner = super::section_identity(section);
-    let square = super::BODY.corner_box[0] + super::BODY.corner_gap * 2.0;
-    for language in crate::i18n::LANGUAGES {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
-        for value in CORNER_VALUES {
-            let mut cfg =
-                layout_cfg("slices").with_text(keys.style, "chamfered").with_flag(keys.same, false);
-            for key in keys.values {
-                cfg = cfg.with_text(key, value);
-            }
-            let fit = layout_state("wide-corners", cfg);
-            let empty = HashMap::new();
-            let sections = source(&fit.cfg, &empty).place(LAYOUT).sections;
-            let corners = sections.iter().find(|found| found.id == section).expect("corners");
-            let flat = corners
-                .rows()
-                .position(|row| matches!(row.look.cell, Cell::Corners { .. }))
-                .expect("corner row");
-            let wanted: Vec<_> = (flat..flat + keys.values.len())
-                .map(|at| format!("{:?}", super::row_widget_id(owner, at)))
-                .collect();
-            let open = Some(section);
-            let shot =
-                Shot { place: LAYOUT, cfg: &fit.cfg, open, pop: None, edit: None, weather: None };
-            let mut placed = Placed(Vec::new());
-            capture_in(SCREEN, &shot, &fit.live(), None, &mut [&mut placed]);
-            let mut cells: Vec<Rectangle> = placed
-                .0
-                .iter()
-                .filter(|(id, _)| wanted.contains(id))
-                .map(|(_, bounds)| *bounds)
-                .collect();
-            assert_eq!(cells.len(), wanted.len(), "{}", language.tag);
-            cells.sort_by(|one, two| one.x.total_cmp(&two.x));
-            let (left, right) = cells.split_at(cells.len() / 2);
-            let inner = left.iter().map(|cell| cell.x + cell.width).fold(0.0, f32::max);
-            let outer = right.iter().map(|cell| cell.x).fold(f32::MAX, f32::min);
-            assert!(outer - inner >= square - LOST_SLACK, "{} {value} {cells:?}", language.tag);
-        }
-    }
-    set_language("en-US");
-}
-
 #[test]
 #[ignore = "manual offscreen render of a place switch"]
 fn render_switch() {
     use crate::frontend::settings::place::{AUTOMATION, SYSTEM};
-    let out = localized();
+    let (out, _gpu) = localized();
     let cfg = system(true);
     for (from, to) in [(SYSTEM, AUTOMATION), (AUTOMATION, SYSTEM)] {
         for at in [0.25_f32, 0.5, 0.75] {
@@ -2714,5 +3030,21 @@ fn render_switch() {
                 Shot { place: to, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
             capture(&shot, Some(&format!("{out}/{from}-{to}-{at}.png")));
         }
+    }
+}
+
+#[test]
+fn lone_row_unsplit() {
+    assert_eq!(unsplit(GroupKind::Spread, 1), GroupKind::Wide);
+    assert_eq!(unsplit(GroupKind::Spread, 2), GroupKind::Spread);
+    assert_eq!(unsplit(GroupKind::Column, 1), GroupKind::Column);
+}
+
+#[test]
+fn editor_holds_text() {
+    let size = 12.5;
+    for raw in ["Everything copy", "New profile", "W"] {
+        let text = crate::frontend::ui::cached_line_width(raw, size, UI_FONT);
+        assert!(editor_width(raw, size) >= text + 5.0, "{raw}");
     }
 }

@@ -4,6 +4,9 @@ use crate::frontend::theme::Palette;
 
 use super::model::{Effects, EffectsMode};
 
+const APPLY_ANIMATION: &str = "apply";
+
+#[cfg_attr(test, derive(Debug))]
 pub(in crate::frontend::effects) struct EffectsPanelState {
     pub(in crate::frontend::effects) animation: Timeline,
     pub(in crate::frontend::effects) busy: bool,
@@ -27,7 +30,7 @@ impl EffectsPanelState {
                 .with("list", 0.0, 1.0, motion.approach_tau(MotionTier::Slow))
                 .with("fade", 1.0, 1.0, motion.approach_tau(MotionTier::Slow))
                 .with("bar", 0.0, 1.0, motion.approach_tau(MotionTier::Standard))
-                .with("apply", 0.0, 0.0, motion.approach_tau(MotionTier::Slow)),
+                .with(APPLY_ANIMATION, 0.0, 0.0, motion.approach_tau(MotionTier::Slow)),
             busy: false,
             preview_dirty: false,
             status: String::new(),
@@ -48,7 +51,7 @@ impl EffectsPanelState {
             ("list", MotionTier::Slow),
             ("fade", MotionTier::Slow),
             ("bar", MotionTier::Standard),
-            ("apply", MotionTier::Slow),
+            (APPLY_ANIMATION, MotionTier::Slow),
         ] {
             self.animation.set_tau(name, motion.approach_tau(tier));
         }
@@ -58,8 +61,8 @@ impl EffectsPanelState {
 impl Effects {
     pub fn tick(&mut self, delta_seconds: f32) {
         if self.panel.committing {
-            self.panel.animation.toward("apply", 1.0);
-            if self.panel.animation.get("apply") > 0.99 && !self.panel.busy {
+            self.panel.animation.toward(APPLY_ANIMATION, 1.0);
+            if self.panel.animation.get(APPLY_ANIMATION) > 0.99 && !self.panel.busy {
                 self.panel.apply_hold += delta_seconds;
             }
         }
@@ -99,11 +102,11 @@ impl Effects {
 
     pub fn begin_apply(&mut self) {
         self.panel.committing = true;
-        self.panel.animation.restart("apply", 0.0);
+        self.panel.animation.restart(APPLY_ANIMATION, 0.0);
     }
 
     pub fn apply_ease(&self) -> f32 {
-        self.panel.animation.ease("apply")
+        self.panel.animation.ease(APPLY_ANIMATION)
     }
 
     pub fn apply_finished(&self) -> bool {
@@ -125,11 +128,20 @@ impl Effects {
     pub fn begin_request(&mut self) {
         self.panel.busy = true;
         self.panel.preview_dirty = false;
+        self.panel.status.clear();
     }
 
     pub fn fail_request(&mut self, error: &str) {
+        let committing = self.panel.committing;
         self.panel.busy = false;
         self.panel.preview_dirty = false;
-        self.panel.status = crate::i18n::tr_args!("effects-failed", error => error);
+        self.panel.committing = false;
+        self.panel.apply_hold = 0.0;
+        self.panel.animation.toward(APPLY_ANIMATION, 0.0);
+        self.panel.status = if committing {
+            format!("{}: {error}", crate::i18n::tr("effects-save-failed"))
+        } else {
+            crate::i18n::tr_args!("effects-failed", error => error)
+        };
     }
 }

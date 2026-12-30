@@ -58,9 +58,23 @@ pub fn import_source(
 
 fn choose_source(labels: &PickerLabels) -> Result<Option<PathBuf>, String> {
     const DOWNLOADS: &str = "Downloads";
-    const PACKS: &str =
-        "semantic-pack.json *.skwdmodel *.zip *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.zst *.tzst";
-    let filters = [format!("{} | {PACKS}", labels.packs), format!("{} | *", labels.all_files)];
+    const PACKS: &[&str] = &[
+        "semantic-pack.json",
+        "*.skwdmodel",
+        "*.zip",
+        "*.tar",
+        "*.tar.gz",
+        "*.tgz",
+        "*.tar.xz",
+        "*.txz",
+        "*.tar.zst",
+        "*.tzst",
+    ];
+    const ALL_FILES: &[&str] = &["*"];
+    let filters = [
+        super::file_picker::Filter { name: &labels.packs, patterns: PACKS },
+        super::file_picker::Filter { name: &labels.all_files, patterns: ALL_FILES },
+    ];
     let downloads = home_directory().map(|home| home.join(DOWNLOADS)).filter(|path| path.is_dir());
     super::file_picker::choose(&super::file_picker::FilePicker {
         title: &labels.title,
@@ -96,6 +110,9 @@ fn output_error(output: &Output, operation: &str) -> String {
 }
 
 pub fn delete_model(manifest: &Path, managed_id: Option<&str>) -> Result<(), String> {
+    if super::handoff::intercepted(super::handoff::Handoff::LensRemoval) {
+        return Err(super::handoff::INTERCEPTED.to_owned());
+    }
     let bin = super::semantic::SemanticTooling::helper()?;
     if let Some(id) = managed_id {
         return remove_pack(&bin, &models_directory()?, manifest, id);

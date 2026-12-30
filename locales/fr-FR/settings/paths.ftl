@@ -24,3 +24,6 @@ settings-paths-removed-excluded = Dossier exclu retiré : { $path }
 settings-paths-watch-polling = Interrogation
 settings-paths-watch-error = Illisible
 settings-paths-watch-error-note = Vérifiez qu’il est monté et lisible. L’interrogation continue de réessayer.
+
+settings-paths-smb-share = Partage SMB
+settings-paths-smb-share-desc = Marquez un partage SMB déjà monté pour une analyse récursive. Les dossiers exclus restent hors de la bibliothèque.

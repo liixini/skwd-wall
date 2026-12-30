@@ -25,10 +25,17 @@ fn section(cfg: &dyn SettingsSource, key: &str) -> Section {
     sections_with(cfg, None).into_iter().find(|section| section.id.key == key).expect("section")
 }
 
+fn placed() -> FakeSettingsSource {
+    FakeSettingsSource::default().with_text(keys::general::LOCALE, "Stockholm")
+}
+
+fn told(section: &Section) -> Option<&str> {
+    section.body().find(|row| row.title == "Status").map(Row::hint)
+}
+
 fn location(source: &str, weather: Option<&WeatherStatus>) -> Section {
-    let cfg = FakeSettingsSource::default()
-        .with_flag(keys::weather::ENABLED, true)
-        .with_text(keys::weather::SOURCE, source);
+    let cfg =
+        placed().with_flag(keys::weather::ENABLED, true).with_text(keys::weather::SOURCE, source);
     sections_with(&cfg, weather).swap_remove(2)
 }
 
@@ -107,10 +114,13 @@ fn rotation_rows_bound() {
     assert!(matches!(rotation.say.tokens[0], Slot::Value { form: Form::Duration, .. }));
     assert_eq!(
         group_paths(&rotation),
-        [vec![STATIC, VIDEO, ENGINE, FAVOURED], vec![keys::general::RANDOM_INTERVAL]]
+        [
+            vec![STATIC, VIDEO, ENGINE, FAVOURED],
+            vec![keys::general::RANDOM_INTERVAL, keys::general::RANDOM_NO_REPEAT]
+        ]
     );
     let hints: Vec<_> = rotation.body().map(Row::hint).collect();
-    assert_eq!(hints, ["", "", "", "", "minimum 10 s"]);
+    assert_eq!(hints, ["", "", "", "", "minimum 10 s", ""]);
     assert!(rotation.say.text.contains(VALUE_OPEN) && rotation.say.text.contains(VALUE_CLOSE));
     let off = section(&FakeSettingsSource::default().with_flag(ROTATE, false), ROTATION);
     assert!(off.say.tokens.is_empty());
@@ -152,7 +162,7 @@ fn location_mode_menu() {
         (true, keys::weather::SOURCE_SEMANTIC, None, keys::weather::SOURCE_SEMANTIC),
         (true, keys::weather::SOURCE_OUTDOORS, Some(&outdoors), keys::weather::SOURCE_OUTDOORS),
     ] {
-        let cfg = FakeSettingsSource::default()
+        let cfg = placed()
             .with_flag(keys::weather::ENABLED, enabled)
             .with_text(keys::weather::SOURCE, source);
         let location = sections_with(&cfg, weather).swap_remove(2);
@@ -217,8 +227,8 @@ fn search_mode_body() {
     assert_eq!(footer[0].control.path(), Some(WEATHER_REVIEW_KEY));
     assert_eq!(current(&footer[0]), Some("cloudy"));
     assert!(!actions(footer).iter().any(|id| matches!(id, ActionId::ReviewWeather(_))));
-    assert_eq!(location.say.notes.len(), 1);
-    assert!(location.say.notes[0].contains("grey overcast sky"), "{}", location.say.notes[0]);
+    let told = told(&location).expect("status");
+    assert!(told.contains("grey overcast sky"), "{told}");
 }
 
 #[test]
@@ -238,7 +248,8 @@ fn outdoor_mode_body() {
     assert!(location.rows().all(|row| !matches!(row.control, Control::StackBar { .. })));
     let footer = actions(&location.groups[3].rows);
     assert!(matches!(footer[..], [ActionId::OutdoorCredits(_)]), "{footer:?}");
-    assert!(location.say.notes[0].contains("Outside now: Spring"), "{}", location.say.notes[0]);
+    let told = told(&location).expect("status");
+    assert!(told.contains("Outside now: Spring"), "{told}");
 }
 
 #[test]
@@ -249,13 +260,8 @@ fn location_notes_states() {
     let location = crate::i18n::with_language("en-US", || {
         source.place(place::AUTOMATION).sections.swap_remove(2)
     });
-    assert_eq!(location.say.notes.len(), 1);
-    assert!(location.say.notes[0].starts_with(tr(PENDING)));
-    assert!(
-        location.say.notes[0].contains("Add a city or coordinates"),
-        "{}",
-        location.say.notes[0]
-    );
+    assert_eq!(told(&location), Some(tr(PENDING)));
+    assert!(location.say.notes.is_empty());
 }
 
 #[test]

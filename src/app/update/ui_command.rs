@@ -1,23 +1,40 @@
 use iced::Task;
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{App, DemoSession, LibraryLoad, Message, Pending, SearchMode, begin_card_tag_edit};
 
 use super::settings::settings_toggle;
+use crate::app::state::PageShape;
+use crate::contracts::daemon::NO_TRANSITION;
 use crate::frontend::scene::layout::Mode;
+use crate::infrastructure::runtime::{
+    HIDE_VERB, OPEN_VERB, PROFILE_COMMAND, SHOW_VERB, TOGGLE_VERB, WIDGETS_VERB,
+};
 
 const LAYOUT_OUTPUT_FIELD: &str = "layout_output";
-const WIDGETS_VERB: &str = "widgets";
+const TRANSITION_PANEL: &str = "transition";
 const REMOVAL_FIELD: &str = "removal";
 const OUTDOORS_FIELD: &str = "outdoors";
 const COPY_IMAGE_FIELD: &str = "copy_image";
 const COPY_PATH_FIELD: &str = "copy_path";
 const SETTINGS_FIELD: &str = "settings";
 const DRAWING_FIELD: &str = "drawing";
+const PREPARE_FIELD: &str = "prepare";
+const TRANSITION_TEXT_FIELD: &str = "transition_text";
+const CARD_TEXT_VERB: &str = "card-text";
+const CARD_TEXT_OPEN: &str = "open";
+const CARD_TEXT_INPUT: &str = "input";
+const CARD_TEXT_SUBMIT: &str = "submit";
 const WEATHER_REVIEW_FIELD: &str = "weather_review";
 const BROWSER_ASSET_ACTION: &str = "asset";
 const LIBRARY_FIELD: &str = "library";
+const CONTROLS_FIELD: &str = "controls";
+const FUNCTIONS_FIELD: &str = "functions";
+const DIAL_FIELD: &str = "dial";
+const PEEK_FIELD: &str = "peek";
+const TOAST_FIELD: &str = "toast";
+const DIAL_SCROLL_FIELD: &str = "scroll";
+const DIAL_SPEED_FIELD: &str = "speed";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,7 +72,6 @@ struct ArrangeUiState {
     active: bool,
     ready: bool,
     animating: bool,
-    previewing: bool,
     preview: (bool, u64, u32),
     output: Option<String>,
     selected: Option<String>,
@@ -84,7 +100,8 @@ fn arrange_state(app: &App) -> ArrangeUiState {
         app.scene.viewport.1,
         crate::app::view::BarExtent::Expanded,
     );
-    let search = crate::app::view::tag_cloud_geometry(app, app.scene.viewport.1);
+    let ring = crate::app::view::bar_ring(&model, bar);
+    let search = crate::app::view::tag_cloud_geometry(app, app.scene.viewport.1, ring.as_ref());
     let state = |id: String, rect: crate::domain::strand::Rect| ArrangeButtonState {
         id,
         bounds: [rect.x, rect.y, rect.w, rect.h],
@@ -93,7 +110,6 @@ fn arrange_state(app: &App) -> ArrangeUiState {
         active: session.is_some(),
         ready: session.is_some_and(|session| session.editor.hits_ready()),
         animating: session.is_some_and(|session| session.editor.animating()),
-        previewing: session.is_some_and(|session| session.preview_config.is_some()),
         preview: app.scene.preview_config(),
         output: app.config.layout_output().map(str::to_owned),
         selected: session
@@ -151,9 +167,26 @@ struct DrawingUiState<'a> {
 }
 
 #[derive(serde::Serialize)]
-struct CardDrawingUiState {
+struct CardTransitionUiState {
+    label: String,
+    state: crate::frontend::scene::CardTransition,
+    enabled: bool,
+    bounds: (f32, f32, f32, f32),
+}
+
+#[derive(serde::Serialize)]
+struct CardTextUiState<'a> {
     label: &'static str,
-    state: crate::frontend::scene::DrawingCardState,
+    text: Option<&'a str>,
+    placeholder: &'a str,
+    input: Option<&'a str>,
+    bounds: (f32, f32, f32, f32),
+}
+
+#[derive(serde::Serialize)]
+struct CardPrepareUiState {
+    label: &'static str,
+    state: crate::frontend::scene::CardPrepare,
     enabled: bool,
     bounds: (f32, f32, f32, f32),
 }
@@ -182,7 +215,22 @@ const SETTINGS_OPEN_KEY_FIELD: &str = "open_section_key";
 const SETTINGS_KEYS_FIELD: &str = "section_keys";
 const SETTINGS_TRANSITION_FIELD: &str = "transitioning";
 const VISIBLE_WRAPPED_FIELD: &str = "wrapped";
-const SETTINGS_STUDIO_FIELD: &str = "layout_studio";
+
+fn composed_shape(app: &App) -> PageShape {
+    let place = super::settings::settings_place(app, &app.panels.settings.tab);
+    PageShape {
+        tab: app.panels.settings.tab.clone(),
+        ids: place.sections.iter().map(|section| section.id).collect(),
+        titles: place.sections.into_iter().map(|section| section.title).collect(),
+    }
+}
+
+fn page_shape(app: &App) -> std::borrow::Cow<'_, PageShape> {
+    match &app.panels.settings.page_shape {
+        Some(shape) if shape.tab == app.panels.settings.tab => std::borrow::Cow::Borrowed(shape),
+        _ => std::borrow::Cow::Owned(composed_shape(app)),
+    }
+}
 
 pub(crate) fn ui_state_json(app: &App) -> String {
     let mode = app.scene.mode.as_key();
@@ -213,7 +261,8 @@ pub(crate) fn ui_state_json(app: &App) -> String {
         let layout = crate::frontend::ui::back_layout(panel);
         let actions = layout.actions;
         let action_count = 3
-            + usize::from(actions.drawing.is_some())
+            + usize::from(actions.transition.is_some())
+            + usize::from(actions.prepare.is_some())
             + usize::from(actions.overview.is_some())
             + usize::from(actions.effects.is_some())
             + usize::from(actions.reset_thumbnail.is_some())
@@ -231,10 +280,23 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             "action_deck": { "x": layout.action_deck.0, "y": layout.action_deck.1,
                 "w": layout.action_deck.2, "h": layout.action_deck.3 },
             "actions": action_count,
-            (DRAWING_FIELD): panel.drawing.zip(actions.drawing).map(|(state, rect)| CardDrawingUiState {
+            (DRAWING_FIELD): panel.transition.clone().zip(actions.transition).map(|(state, rect)| CardTransitionUiState {
                 label: state.label(),
-                state,
                 enabled: state.enabled(),
+                state,
+                bounds: crate::frontend::ui::back_bounds(panel, &layout, rect),
+            }),
+            (TRANSITION_TEXT_FIELD): panel.text.as_ref().zip(actions.text).map(|(text, rect)| CardTextUiState {
+                label: crate::frontend::scene::CardText::label(),
+                text: text.saved.as_deref(),
+                placeholder: &text.default,
+                input: app.panels.card_text.as_ref().map(|edit| edit.input.as_str()),
+                bounds: crate::frontend::ui::back_bounds(panel, &layout, rect),
+            }),
+            (PREPARE_FIELD): panel.prepare.zip(actions.prepare).map(|(state, rect)| CardPrepareUiState {
+                label: state.label(),
+                enabled: state.enabled(),
+                state,
                 bounds: crate::frontend::ui::back_bounds(panel, &layout, rect),
             }),
             (REMOVAL_FIELD): RemovalState {label: panel.removal.label(), enabled: panel.removal.enabled(), bounds: crate::frontend::ui::back_bounds(panel, &layout, layout.actions.delete)},
@@ -242,7 +304,7 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             "reveal": layout.actions.reveal.map(|rect| crate::frontend::ui::back_bounds(panel, &layout, rect)),
             (COPY_IMAGE_FIELD): actions.copy_image.map(|rect| crate::frontend::ui::back_bounds(panel, &layout, rect)),
             (COPY_PATH_FIELD): actions.copy_path.map(|rect| crate::frontend::ui::back_bounds(panel, &layout, rect)),
-            "tags": panel.tags,
+            "tags": &*panel.tags,
             "tag_chips": layout.tags.len(),
             "tag_hidden": layout.tag_overflow.map_or(0, |overflow| overflow.4),
             "tag_input_open": panel.add_open > 0.85,
@@ -283,23 +345,22 @@ pub(crate) fn ui_state_json(app: &App) -> String {
         .weather
         .as_ref()
         .filter(|weather| weather.source == crate::contracts::daemon::WeatherSource::Outdoors);
-    let place = super::settings::settings_place(app, &app.panels.settings.tab);
+    let shape = page_shape(app);
     let open_section = app
         .panels
         .settings
         .open_section
-        .and_then(|open| place.sections.iter().position(|section| section.id == open));
+        .and_then(|open| shape.ids.iter().position(|id| *id == open));
     let settings = json!({
         "open": app.panels.settings.open,
         "tab": app.panels.settings.tab,
         "section": app.panels.settings.section,
         (SETTINGS_OPEN_FIELD): open_section,
         (SETTINGS_OPEN_KEY_FIELD): app.panels.settings.open_section.map(|open| open.key),
-        (SETTINGS_KEYS_FIELD): place.sections.iter().map(|section| section.id.key).collect::<Vec<_>>(),
-        (SETTINGS_SECTIONS_FIELD): place.sections.iter().map(|section| section.title.as_str()).collect::<Vec<_>>(),
+        (SETTINGS_KEYS_FIELD): shape.ids.iter().map(|id| id.key).collect::<Vec<_>>(),
+        (SETTINGS_SECTIONS_FIELD): &shape.titles,
         (SETTINGS_TRANSITION_FIELD): app.panels.settings.open && (app.panels.settings.previous.is_some()
             || !app.panels.settings.entrance.settled() || !app.panels.settings.emblem_anim.settled()),
-        (SETTINGS_STUDIO_FIELD): app.panels.settings.layout_studio,
         "control_page": app.panels.settings.control_page,
         "focused_control": app.panels.settings.focused_control,
         "focus": format!("{:?}", app.panels.settings.focus),
@@ -310,7 +371,8 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             selected: app.drawing_selection(),
             scope: app.config.str_path(skwd_config::keys::drawing::SCOPE),
             view_count: app.drawing_view_count(),
-            enabled: app.config.flag_default_config(skwd_config::keys::drawing::ENABLED),
+            enabled: app.config.str_path(skwd_config::keys::transition::SHADER)
+                == wall_proto::transitions::DRAWING,
             pending: app.daemon.pending.values().any(|pending| {
                 matches!(pending, Pending::DrawingStatus | Pending::DrawingAction)
             }),
@@ -326,7 +388,7 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             "rtl": crate::i18n::is_rtl(),
             "available": crate::i18n::LANGUAGES.iter().map(|language| language.tag).collect::<Vec<_>>(),
         },
-        "picker_output": app.runtime_state.picker_output.clone().or_else(|| app.runtime_state.overlay.and_then(crate::shell::picker_output)),
+        "picker_output": app.runtime_state.picker_output(),
         (LAYOUT_OUTPUT_FIELD): app.config.layout_output(),
         "mode": mode,
         "count": app.library_session.filtered.len(),
@@ -342,7 +404,7 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             },
             count: app.library_session.library.catalog().items.len(),
         },
-        "current": app.scene.current,
+        "current": app.acting(),
         "selection": selection,
         "camera": { "x": app.scene.camera_pos(), "target": app.scene.camera_target() },
         "cell": { "w": app.scene.gp.cell_w(), "h": app.scene.gp.cell_h() },
@@ -461,7 +523,7 @@ pub(crate) fn ui_state_json(app: &App) -> String {
         "layout_transition_active": app.scene.layout_transition_active(),
         "loop_active": app.preview_resources.render_loop_active,
         "filter_swap_active": app.scene.filter_swap_active(),
-        "open_fade_settled": app.scene.open_fade_settled(),
+        "open_fade_settled": app.scene.opening_settled(),
         "capturing": app.menu_capturing(),
         "overlay": app.topmost_overlay().map(|ov| format!("{ov:?}")),
         "shown": app.runtime_state.overlay.is_some(),
@@ -481,6 +543,10 @@ pub(crate) fn ui_state_json(app: &App) -> String {
         },
         "settings": settings,
     });
+    state[PEEK_FIELD] = json!(app.scene.peek_held());
+    state[DIAL_FIELD] = json!(app.scene.lighthouse_dial().map(|dial| {
+        json!({ (DIAL_SCROLL_FIELD): dial.scroll, (DIAL_SPEED_FIELD): dial.speed })
+    }));
     state[ARRANGE_FIELD] =
         serde_json::to_value(arrange_state(app)).expect("arrange state serializes");
     state[SETTINGS_FIELD][WEATHER_REVIEW_FIELD] =
@@ -522,6 +588,7 @@ pub(crate) fn ui_state_json(app: &App) -> String {
         member_keys: outdoor.map(|weather| &weather.member_keys),
     });
     state["stashed"] = json!(app.runtime_state.stashed);
+    state[TOAST_FIELD] = json!(app.runtime_state.toast.as_ref().map(|(text, _)| text));
     state["playlist_filter"] = app.library_session.playlist_filter.as_ref().map_or(
         serde_json::Value::Null,
         |(id, name, keys)| json!({"id": id, "name": name, "count": keys.len()}),
@@ -535,20 +602,59 @@ pub(crate) fn ui_state_json(app: &App) -> String {
             },
         );
     state["demo"] = json!({ "library_scope": scope });
+    state[CONTROLS_FIELD] = json!(crate::app::controls::published(app));
     state.to_string()
 }
 
-pub(super) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
+fn ui_functions_json(app: &App) -> String {
+    json!({ (FUNCTIONS_FIELD): crate::app::controls::catalogue(app) }).to_string()
+}
+
+pub(crate) fn ui_query(
+    app: &mut App,
+    query: &str,
+    reply: crate::infrastructure::runtime::Reply,
+) -> Task<Message> {
+    use crate::infrastructure::runtime::{CONTROLS_QUERY, FUNCTIONS_QUERY};
+    app.retick();
+    match query.split_whitespace().next().unwrap_or_default() {
+        FUNCTIONS_QUERY => reply.send(&ui_functions_json(app)),
+        CONTROLS_QUERY => {
+            let probe = crate::frontend::ui::probe::ControlProbe::default();
+            return iced_runtime::task::widget(probe)
+                .map(move |found| Message::ControlsProbed(found, reply.clone()));
+        }
+        _ => {
+            if app.panels.settings.page_shape.is_none() {
+                app.panels.settings.page_shape = Some(composed_shape(app));
+            }
+            reply.send(&ui_state_json(app));
+        }
+    }
+    Task::none()
+}
+
+pub(crate) fn ui_controls_json(
+    app: &App,
+    found: Vec<crate::frontend::ui::probe::Probed>,
+) -> String {
+    json!({ (CONTROLS_FIELD): crate::app::controls::with_probed(app, found) }).to_string()
+}
+
+pub(crate) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
     let verb = cmd.split_whitespace().next().unwrap_or("");
     let arg = cmd[verb.len()..].trim().to_string();
     match verb {
+        WIDGETS_VERB | OPEN_VERB | PROFILE_COMMAND if app.panels.settings.file_picking => {
+            Task::none()
+        }
         WIDGETS_VERB => {
             let shown = crate::app::warm::reappear(app);
             Task::batch([shown, super::strand::open(app)])
         }
-        "toggle" => crate::app::warm::toggle(app),
-        "show" => crate::app::warm::reappear(app),
-        "hide" => crate::app::warm::exit_picker(app),
+        TOGGLE_VERB => crate::app::warm::toggle(app),
+        SHOW_VERB => crate::app::warm::reappear(app),
+        HIDE_VERB => crate::app::warm::exit_picker(app),
         "stash" => crate::app::warm::toggle_stash(app),
         "demo" => match arg.as_str() {
             "begin" => demo_begin(app),
@@ -626,6 +732,9 @@ pub(super) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
                 .or_else(|| place.sections.iter().position(|section| section.id.key == arg))
                 .filter(|_| app.panels.settings.open);
             let Some(section) = found else {
+                if let Some(page) = crate::frontend::settings::section_page(&arg) {
+                    return super::settings::set_settings_tab(app, page);
+                }
                 log::warn!("ui command: no open settings section '{arg}'");
                 return Task::none();
             };
@@ -644,6 +753,7 @@ pub(super) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
             Task::none()
         }
         "tag-edit" => ui_tag_edit(app, &arg),
+        CARD_TEXT_VERB => ui_card_text(app, &arg),
         "tag-mode" if app.runtime_state.demo.is_some() => ui_demo_tag_mode(app, &arg),
         "tag-select" if app.runtime_state.demo.is_some() => ui_demo_tag_select(app, &arg),
         "tag-bulk" if app.runtime_state.demo.is_some() => ui_demo_tag_bulk(app, &arg),
@@ -687,14 +797,7 @@ pub(super) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
                 log::warn!("ui command: settings result {index} is unavailable");
                 return Task::none();
             };
-            super::update_inner(
-                app,
-                Message::Settings(crate::frontend::settings::SettingsMsg::OpenSearchResult(
-                    result.tab,
-                    result.section,
-                    result.row,
-                )),
-            )
+            super::update_inner(app, Message::Settings(result.open()))
         }
         "clear" => {
             app.tags.semantic.search.clear();
@@ -741,8 +844,8 @@ pub(super) fn run_ui_command(app: &mut App, cmd: &str) -> Task<Message> {
             let resolution = if matches!(arg.as_str(), "any" | "") { String::new() } else { arg };
             super::update_inner(app, Message::SetResolution(resolution))
         }
-        "open" => Task::batch([crate::app::warm::reappear(app), ui_open(app, &arg)]),
-        crate::infrastructure::runtime::PROFILE_COMMAND => {
+        OPEN_VERB => Task::batch([crate::app::warm::reappear(app), ui_open(app, &arg)]),
+        PROFILE_COMMAND => {
             let task = crate::app::warm::reappear(app);
             app.show_profile((!arg.is_empty()).then_some(arg));
             task
@@ -807,9 +910,21 @@ fn ui_preset(app: &mut App, arg: &str) -> Task<Message> {
     }
     super::settings_layouts::seed(app);
     app.config.save_named_layout(name);
-    app.invalidate_settings();
     app.retick();
     Task::none()
+}
+
+fn ui_card_text(app: &mut App, arg: &str) -> Task<Message> {
+    let (action, text) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+    match action {
+        CARD_TEXT_OPEN => crate::app::begin_card_text(app),
+        CARD_TEXT_INPUT => super::update_inner(app, Message::CardTextInput(text.to_string())),
+        CARD_TEXT_SUBMIT => super::update_inner(app, Message::CardTextSubmit),
+        other => {
+            log::warn!("ui command: invalid card-text action '{other}'");
+            Task::none()
+        }
+    }
 }
 
 fn ui_tag_edit(app: &mut App, arg: &str) -> Task<Message> {
@@ -886,7 +1001,7 @@ fn ui_demo_tag_select(app: &mut App, arg: &str) -> Task<Message> {
         log::warn!("ui command: 'tag-select' requires tag mode");
         return Task::none();
     }
-    let index = if arg == "current" { Some(app.scene.current) } else { arg.parse::<usize>().ok() };
+    let index = if arg == "current" { Some(app.acting()) } else { arg.parse::<usize>().ok() };
     let Some(index) = index.filter(|index| *index < app.library_session.filtered.len()) else {
         log::warn!("ui command: invalid tag selection '{arg}'");
         return Task::none();
@@ -920,6 +1035,7 @@ fn ui_demo_tag_query(app: &mut App, arg: &str) -> Task<Message> {
         app,
         Message::Tag(crate::frontend::tagcloud::TagMsg::SearchMode(SearchMode::Tags)),
     ));
+    app.tags.tag_search.clear();
     tasks.push(super::update_inner(
         app,
         Message::Tag(crate::frontend::tagcloud::TagMsg::QueryInput(format!("{arg} "))),
@@ -1031,7 +1147,7 @@ fn ui_open(app: &mut App, arg: &str) -> Task<Message> {
             let effect = arg["effects-cached".len()..].trim();
             crate::app::helpers::open_effects_without_preview(
                 app,
-                app.scene.current,
+                app.acting(),
                 crate::frontend::effects::EffectsMode::Studio,
             );
             if !effect.is_empty()
@@ -1048,7 +1164,7 @@ fn ui_open(app: &mut App, arg: &str) -> Task<Message> {
             } else {
                 crate::app::helpers::open_effects(
                     app,
-                    app.scene.current,
+                    app.acting(),
                     crate::frontend::effects::EffectsMode::Displays,
                 );
             }
@@ -1075,6 +1191,7 @@ fn ui_open(app: &mut App, arg: &str) -> Task<Message> {
             crate::app::helpers::theme_designer_open(app);
             Task::none()
         }
+        TRANSITION_PANEL => super::picker::open_transition_picker(app),
         "theme-bar" => super::update_inner(app, Message::ToggleThemePanel),
         "theme-audition" => super::update_inner(app, Message::OpenThemeAudition),
         other => {
@@ -1158,11 +1275,11 @@ fn ui_demo_batch_commit(app: &mut App, id: &str) -> Task<Message> {
     if selector_layout_changed {
         app.apply_layout();
         app.init_settings_inputs();
-        app.invalidate_settings();
     }
     Task::batch(remaining.iter().map(|command| run_ui_command(app, command)))
 }
 
+#[cfg_attr(feature = "obs-trace", tracing::instrument(skip_all))]
 fn ui_set(app: &mut App, path: &str, val: &str) -> Task<Message> {
     if path.is_empty() || val.is_empty() {
         log::warn!("ui command: usage 'set <config.path> <value>'");
@@ -1174,7 +1291,6 @@ fn ui_set(app: &mut App, path: &str, val: &str) -> Task<Message> {
     let parsed = val.parse::<f64>().map_or_else(|_| json!(val), |num| json!(num));
     super::settings_policy::save_value(app, path, &parsed);
     app.apply_layout();
-    app.invalidate_settings();
     Task::none()
 }
 
@@ -1236,7 +1352,7 @@ fn ui_demo_playlist(app: &mut App, raw: &str) -> Task<Message> {
         playlists.members_for = -1;
         playlists.assign.clear();
         playlists.sync_buffers();
-        app.library_session.playlist_filter = None;
+        app.library_session.set_playlist_filter(None);
         app.refilter();
         app.retick();
         return Task::none();
@@ -1479,7 +1595,7 @@ fn ui_demo_audio(app: &mut App, raw: &str) -> Task<Message> {
         panel.set_mon_mute(target, true);
     }
     app.config.set_key(skwd_config::keys::wallpaper::MUTE, json!(true));
-    app.daemon.client.call("wall.set_audio", json!({ "volume": 0, "mute": true }));
+    app.send("wall.set_audio", json!({ "volume": 0, "mute": true }));
     app.panels.audio_playing = false;
     app.chrome.bar.cache.clear();
     app.retick();
@@ -1573,7 +1689,6 @@ fn ui_tune(app: &mut App, path: &str, val: &str) -> Task<Message> {
         return Task::none();
     }
     app.apply_layout();
-    app.invalidate_settings();
     Task::none()
 }
 
@@ -1652,7 +1767,6 @@ fn ui_recolour(app: &mut App, name: &str) -> Task<Message> {
     app.start_fade(&palette);
     app.init_settings_inputs();
     app.chrome.bar.cache.clear();
-    app.invalidate_settings();
     app.retick();
     Task::none()
 }
@@ -1706,7 +1820,7 @@ fn ui_demo_apply(app: &mut App, raw: &str) -> Task<Message> {
         log::warn!("ui command: demo transition applies deliberately exclude WE wallpapers");
         return Task::none();
     }
-    let mut params = crate::app::helpers::apply_params(item, Vec::new());
+    let mut params = crate::app::helpers::apply_params(item, Vec::new(), None);
     let item_path = item.path.clone();
     params["output"] = json!(output);
     params["transition"] = json!(true);
@@ -1722,7 +1836,7 @@ fn ui_demo_apply(app: &mut App, raw: &str) -> Task<Message> {
     {
         session.opening_blur_resolved = true;
     }
-    app.daemon.client.call("wall.apply", params);
+    app.send("wall.apply", params);
     Task::none()
 }
 
@@ -1732,7 +1846,7 @@ fn restore_output_snapshots(app: &mut App, outputs: &[crate::contracts::daemon::
             "type": output.kind.as_key(),
             "output": output.target(),
             "notify": false,
-            "no_transition": true,
+            NO_TRANSITION: true,
             "override_locks": true,
         });
         match output.kind {
@@ -1760,7 +1874,7 @@ fn restore_output_snapshots(app: &mut App, outputs: &[crate::contracts::daemon::
             crate::contracts::media::MediaKind::Other(_)
             | crate::contracts::media::MediaKind::WallpaperEngine => continue,
         }
-        app.daemon.client.call("wall.apply", params);
+        app.send("wall.apply", params);
     }
 }
 
@@ -1824,13 +1938,13 @@ fn ui_demo_stage_blur(app: &mut App, raw: &str) -> Task<Message> {
         session.opening_blur_source = Some(source);
         session.opening_blur_resolved = false;
     }
-    app.daemon.client.call(
+    app.send(
         "wall.apply",
         json!({
             "type": wall_proto::kind::STATIC,
             "path": output,
             "output": "*",
-            "no_transition": true,
+            NO_TRANSITION: true,
             "notify": false,
         }),
     );
@@ -1856,7 +1970,7 @@ fn demo_source_index(app: &mut App) -> Option<usize> {
         }
         index
     } else {
-        app.library_session.filtered.get(app.scene.current).map(|&index| index as usize)
+        app.library_session.filtered.get(app.acting()).map(|&index| index as usize)
     }
 }
 
@@ -2013,7 +2127,7 @@ fn ui_demo_badges(app: &mut App, raw: &str) -> Task<Message> {
 fn selected_key(app: &App) -> String {
     app.library_session
         .filtered
-        .get(app.scene.current)
+        .get(app.acting())
         .and_then(|&index| app.library_session.library.catalog().items.get(index as usize))
         .map_or_else(String::new, |wallpaper| wallpaper.key.clone())
 }
@@ -2144,13 +2258,13 @@ fn demo_end(app: &mut App) -> Task<Message> {
     if !session.opening_blur_resolved
         && let Some(source) = &session.opening_blur_source
     {
-        app.daemon.client.call(
+        app.send(
             "wall.apply",
             json!({
                 "type": wall_proto::kind::STATIC,
                 "path": source,
                 "output": "*",
-                "no_transition": true,
+                NO_TRANSITION: true,
                 "notify": false,
             }),
         );
@@ -2164,7 +2278,7 @@ fn demo_end(app: &mut App) -> Task<Message> {
         app.daemon.client.call("effects.discard", json!({ "preview": path }));
     }
     app.config.restore_transient(session.config);
-    app.daemon.client.call(
+    app.send(
         "wall.set_audio",
         json!({
             "volume": app.config.wallpaper_volume(),

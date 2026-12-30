@@ -1,9 +1,9 @@
 use super::model::{ArrangeMsg, Effect, MIN_FRAME, MIN_WIDTH, Pointer, Step, Target};
-use super::state::{Arrange, Choice, Extra, Hit, Press};
-use crate::domain::strand::{CORNERS, Item, Rect, cells, snap, stretch};
+use super::state::{Arrange, Choice, Hit, Press};
+use super::studio::Object;
+use crate::domain::strand::{CORNERS, Rect, cells, snap, stretch};
 use crate::frontend::strand::draw::selection::corner;
-use crate::frontend::strand::spool::{BeadAt, Strike, Thread, Travel};
-use crate::frontend::strand::tokens::{DRAG_START, FRAME, THREAD, TIMING};
+use crate::frontend::strand::tokens::{DRAG_START, FRAME, KICKS, SIZE, TIMING};
 
 fn distance(one: [f32; 2], other: [f32; 2]) -> f32 {
     (one[0] - other[0]).hypot(one[1] - other[1])
@@ -11,16 +11,20 @@ fn distance(one: [f32; 2], other: [f32; 2]) -> f32 {
 
 impl Arrange {
     pub fn update(&mut self, pointer: Pointer) -> Vec<Effect> {
-        let effects = match pointer {
+        match pointer {
             Pointer::Press(at) => self.press_at(at),
             Pointer::Move(at) => self.move_to(at),
             Pointer::Release(at) => self.release(at),
             Pointer::Leave => self.abandon(),
-        };
-        if !matches!(self.press, Some(Press::Object { moved: true, .. } | Press::Gem { .. })) {
-            self.thread.clear();
         }
-        effects
+    }
+
+    fn on_screen(&self, at: [f32; 2]) -> [f32; 2] {
+        at.map(|value| value * self.zoom)
+    }
+
+    fn slop(&self, at: [f32; 2], start: [f32; 2]) -> bool {
+        distance(at, start) * self.zoom > DRAG_START
     }
 
     pub(crate) fn object_at(&self, at: [f32; 2]) -> Option<Target> {
@@ -30,7 +34,7 @@ impl Arrange {
             .filter(|target| {
                 let pad =
                     if self.selection.id == Some(*target) { FRAME.pad } else { FRAME.widget_pad };
-                self.rect(*target).padded(pad).contains(at)
+                self.rect(*target).padded(pad / self.zoom).contains(at)
             })
             .collect();
         found.sort_by(|one, other| self.rect(*one).area().total_cmp(&self.rect(*other).area()));
@@ -38,47 +42,23 @@ impl Arrange {
     }
 
     pub(crate) fn hit(&self, at: [f32; 2]) -> Option<Hit> {
-        if self.preview {
-            return self.back_rect().contains(at).then_some(Hit::Back);
-        }
-        if let Some(slot) = self.panel().into_iter().find(|slot| slot.rect.contains(at)) {
+        let seen = self.on_screen(at);
+        if let Some(slot) = self.panel().into_iter().find(|slot| slot.rect.contains(seen)) {
             return slot.choice.map(Hit::Choice);
         }
-        if self.hits_ready()
-            && let Some(item @ (Item::Extra(_) | Item::Cancel | Item::Done)) =
-                self.spool.hit(self.now, at)
+        if self.selection.id == Some(Target::Picker)
+            && self.board.resizable
+            && let Some(frame) = self.framed()
         {
-            return Some(Hit::Item(item));
-        }
-        if let (Some(target), Some(frame)) = (self.selection.id, self.framed()) {
-            let bar = self.bar(target, frame);
-            let plate = bar.plates.iter().find(|plate| {
-                self.selection.opening(self.now, plate) > FRAME.hit_open && plate.rect.contains(at)
-            });
-            if let Some(plate) = plate {
-                return Some(Hit::Tool(plate.tool));
-            }
-            if target == Target::Picker && self.board.resizable {
-                for index in 0..CORNERS.len() {
-                    let reach = Rect::centred(corner(frame, index), [2.0 * FRAME.gem_hit; 2]);
-                    if reach.contains(at) {
-                        return Some(Hit::Gem(index));
-                    }
+            let reach = 2.0 * FRAME.gem_hit / self.zoom;
+            for index in 0..CORNERS.len() {
+                if Rect::centred(corner(frame, index), [reach; 2]).contains(at) {
+                    return Some(Hit::Gem(index));
                 }
             }
         }
         if !self.hits_ready() {
             return None;
-        }
-        if let Some(toast) =
-            self.spool.toast_plates(self.now).filter(|toast| toast.up > FRAME.hit_open)
-            && toast.undo_rect().contains(at)
-        {
-            return Some(Hit::Undo);
-        }
-        let thread = self.spool.hit(self.now, at);
-        if thread.is_some() && self.spool.in_zone(at[1]) {
-            return thread.map(Hit::Item);
         }
         if self.selection.id == Some(Target::Bar)
             && let Some(index) =
@@ -86,40 +66,41 @@ impl Arrange {
         {
             return Some(Hit::Button(index));
         }
-        self.object_at(at).map(Hit::Object).or(thread.map(Hit::Item))
+        self.object_at(at).map(Hit::Object)
+    }
+
+    fn live(target: Target) -> bool {
+        matches!(target, Target::Picker | Target::Bar | Target::Search)
+    }
+
+    pub(crate) fn grips(&self, at: [f32; 2]) -> bool {
+        match self.hit(at) {
+            Some(Hit::Object(Target::Picker)) if !self.board.movable => false,
+            Some(Hit::Object(target)) if Self::live(target) => {
+                let band = FRAME.pad / self.zoom;
+                !self.rect(target).padded(-band).contains(at)
+            }
+            Some(_) => true,
+            None => false,
+        }
     }
 
     fn press_at(&mut self, at: [f32; 2]) -> Vec<Effect> {
         self.pointer = at;
-        self.fresh = false;
-        if self.reverting || self.spool.leaving {
+        self.studio.focus = false;
+        if self.reverting || self.leaving {
             return Vec::new();
         }
-        let hit = self.hit(at);
-        let keeps = matches!(hit, Some(Hit::Item(Item::Kind(kind) | Item::Group(kind))) if self.spool.open == Some(kind));
-        if !keeps && !self.preview {
-            let hold = self.spool.wind();
-            self.hold(hold);
-        }
-        self.press = Some(match hit {
+        self.press = Some(match self.hit(at) {
             Some(Hit::Gem(index)) => {
                 let rect = self.objects[Target::Picker.index()].target();
                 self.selection.fold_now(self.now);
                 self.hold(TIMING.fold);
-                Press::Gem { corner: index, anchor: corner(rect, (index + 2) % 4), snapped: false }
+                let [x, y] = corner(rect, index);
+                let anchor = corner(rect, (index + 2) % 4);
+                Press::Gem { corner: index, anchor, offset: [at[0] - x, at[1] - y], snapped: false }
             }
-            Some(hit @ (Hit::Tool(_) | Hit::Undo | Hit::Choice(_) | Hit::Back)) => {
-                Press::Plate(hit)
-            }
-            Some(hit @ Hit::Item(Item::Extra(_) | Item::Cancel | Item::Done)) => Press::Plate(hit),
-            Some(Hit::Item(Item::Kind(kind) | Item::Group(kind))) => {
-                let hold = self.spool.unspool(kind);
-                self.hold(hold);
-                Press::Kind
-            }
-            Some(Hit::Item(Item::Bead(kind, style))) => {
-                Press::Bead { bead: (kind, style), start: at, pulling: false }
-            }
+            Some(hit @ Hit::Choice(_)) => Press::Plate(hit),
             Some(Hit::Button(index)) => {
                 let id = self.board.buttons[index].id.clone();
                 Press::Button { id, start: at, moved: false }
@@ -128,18 +109,21 @@ impl Arrange {
                 if self.selection.id != Some(target) {
                     self.select(target);
                 }
+                if !self.grips(at) {
+                    self.studio.object = Object::of(target).unwrap_or(self.studio.object);
+                    self.studio.focus = target == Target::Picker;
+                    return Vec::new();
+                }
                 let centre = self.rect(target).centre();
                 let grab = [centre[0] - at[0], centre[1] - at[1]];
                 Press::Object { target, grab, start: at, moved: false }
             }
             None => {
-                if !self.preview {
-                    self.deselect();
-                }
+                self.deselect();
+                self.studio.object = Object::Transitions;
                 Press::Empty
             }
         });
-        self.relayout();
         Vec::new()
     }
 
@@ -152,7 +136,7 @@ impl Arrange {
         let mut effects = Vec::new();
         let press = match press {
             Press::Object { target, grab, start, moved } => {
-                let moved = moved || distance(at, start) > DRAG_START;
+                let moved = moved || self.slop(at, start);
                 if moved {
                     if self.selection.fold.is_none() {
                         self.selection.fold_now(self.now);
@@ -163,33 +147,18 @@ impl Arrange {
                 }
                 Press::Object { target, grab, start, moved }
             }
-            Press::Gem { corner: index, anchor, snapped } => {
-                let (effect, snapped) = self.resize(index, anchor, at, snapped);
+            Press::Gem { corner: index, anchor, offset, snapped } => {
+                let held = [at[0] - offset[0], at[1] - offset[1]];
+                let (effect, snapped) = self.resize(index, anchor, held, snapped);
                 effects.push(effect);
-                Press::Gem { corner: index, anchor, snapped }
+                Press::Gem { corner: index, anchor, offset, snapped }
             }
             Press::Button { id, start, moved } => {
-                let moved = moved || distance(at, start) > DRAG_START;
+                let moved = moved || self.slop(at, start);
                 if moved {
-                    effects.push(Effect::Reorder(id.clone(), at));
-                    let bead = self.bead_of(&id);
-                    self.zone(at, bead);
+                    effects.push(Effect::Reorder { id: id.clone(), grab: start, at });
                 }
                 Press::Button { id, start, moved }
-            }
-            Press::Bead { bead, start, pulling } => {
-                let ready = self.pullable(bead) && distance(at, start) > DRAG_START;
-                let id = self.bead_id(bead).map(str::to_owned);
-                match id {
-                    Some(id) if pulling => effects.push(Effect::Reorder(id, at)),
-                    Some(id) if ready => effects.push(Effect::Show(id, Some(at))),
-                    _ => {}
-                }
-                let pulling = pulling || ready;
-                if pulling {
-                    self.zone(at, Some(bead));
-                }
-                Press::Bead { bead, start, pulling }
             }
             other => other,
         };
@@ -203,23 +172,6 @@ impl Arrange {
             self.hover = hit.map(|hit| (hit, self.now));
             self.hold(TIMING.label);
         }
-        if let Some(Hit::Item(Item::Kind(kind) | Item::Group(kind))) = hit {
-            let hold = self.spool.unspool(kind);
-            self.hold(hold);
-        }
-        self.size_beads(None);
-    }
-
-    pub(crate) fn size_beads(&mut self, dropping: Option<BeadAt>) {
-        let hovered = match self.hover {
-            Some((Hit::Item(Item::Bead(kind, style)), _)) => Some((kind, style)),
-            _ => None,
-        };
-        let kind = match self.hover {
-            Some((Hit::Item(Item::Kind(kind) | Item::Group(kind)), _)) => Some(kind),
-            _ => None,
-        };
-        self.spool.size_beads(hovered, kind, dropping);
     }
 
     fn others(&self, target: Target) -> Vec<Rect> {
@@ -266,14 +218,9 @@ impl Arrange {
         self.guided(stretched.guides);
         self.hold(TIMING.readout);
         let object = &mut self.objects[Target::Picker.index()];
-        let feel = if snapped && !was {
-            Some(crate::frontend::strand::tokens::KICKS.click_zeta)
-        } else {
-            None
-        };
-        if let Some(zeta) = feel {
-            object.w.zeta(zeta);
-            object.h.zeta(zeta);
+        if snapped && !was {
+            object.w.zeta(KICKS.click_zeta);
+            object.h.zeta(KICKS.click_zeta);
         }
         let Some(grid) = self.board.grid else {
             object.aim(stretched.rect);
@@ -295,27 +242,18 @@ impl Arrange {
         (Effect::Grid(rect, found), clicked || snapped)
     }
 
-    fn zone(&mut self, at: [f32; 2], dropping: Option<BeadAt>) {
-        let inside = self.spool.in_zone(at[1]);
-        let key = dropping.filter(|_| inside);
-        if key != self.spool.drop.map(|(bead, _)| bead) {
-            self.spool.drop = key.map(|bead| (bead, self.now));
-            self.hold(TIMING.label);
-        }
-        self.spool.sag_toward(at, key.is_some());
-        self.size_beads(key);
+    fn off_bar(&self, at: [f32; 2]) -> bool {
+        !self.rect(Target::Bar).padded(FRAME.pad / self.zoom).contains(at)
     }
 
     fn release(&mut self, at: [f32; 2]) -> Vec<Effect> {
         self.pointer = at;
         let Some(press) = self.press.take() else { return Vec::new() };
-        let dropping = self.spool.drop.take().is_some();
-        let inside = self.spool.in_zone(at[1]);
         let mut effects = Vec::new();
         match press {
             Press::Plate(hit) => {
                 if self.hit(at) == Some(hit) {
-                    effects = self.press_plate(hit);
+                    effects = Self::press_plate(hit);
                 }
             }
             Press::Object { target, moved: true, .. } => {
@@ -325,8 +263,8 @@ impl Arrange {
             }
             Press::Gem { .. } => {
                 let object = &mut self.objects[Target::Picker.index()];
-                object.w.zeta(crate::frontend::strand::tokens::SIZE.zeta);
-                object.h.zeta(crate::frontend::strand::tokens::SIZE.zeta);
+                object.w.zeta(SIZE.zeta);
+                object.h.zeta(SIZE.zeta);
                 let rect = object.target();
                 let step = if self.board.grid.is_some() { Step::Grid } else { Step::Size };
                 effects.push(Effect::Commit(
@@ -337,132 +275,35 @@ impl Arrange {
                 self.unfurl();
             }
             Press::Button { id, moved: true, .. } => {
-                if dropping || inside {
-                    effects.push(Effect::Hide(id.clone()));
-                    self.hidden(&id, at);
-                } else {
-                    effects.push(Effect::Drop);
-                }
+                effects.push(if self.off_bar(at) { Effect::Hide(id) } else { Effect::Drop });
             }
-            Press::Bead { bead, pulling: true, .. } => {
-                if dropping || inside {
-                    effects.push(Effect::Abandon);
-                    self.spool.travels.push(Travel { bead, from: at, at: self.now });
-                    self.hold(TIMING.travel);
-                } else {
-                    effects.push(Effect::Drop);
-                    self.spool.threads.push(Thread {
-                        bead,
-                        strike: Strike::Retract { from: at },
-                        at: self.now,
-                    });
-                    self.select(Target::Bar);
-                    self.hold(TIMING.retract);
-                }
-            }
-            Press::Bead { bead, .. } => effects = self.click_bead(bead),
-            Press::Object { .. } | Press::Button { .. } | Press::Kind | Press::Empty => {}
+            Press::Object { .. } | Press::Button { .. } | Press::Empty => {}
         }
         self.guides.clear();
         self.guide_seen.clear();
-        self.spool.sag_toward(at, false);
-        self.size_beads(None);
-        self.relayout();
         effects
     }
 
-    pub(crate) fn hidden(&mut self, id: &str, from: [f32; 2]) {
-        let Some(bead) = self.bead_of(id) else { return };
-        let title = self.board.shelves[bead.0].beads[bead.1].title.clone();
-        self.spool.travels.push(Travel {
-            bead,
-            from,
-            at: self.now + TIMING.collapse * TIMING.travel_lead,
-        });
-        self.spool.sag.catch_at = Some(self.now + TIMING.travel * TIMING.catch_at);
-        let hold = self.spool.toast(self.now, bead, super::labels::hidden(&title));
-        self.fresh = true;
-        self.hold(hold.max(TIMING.travel + TIMING.collapse));
+    pub(crate) fn clicked(&self, pointer: Pointer) -> Option<[f32; 2]> {
+        let Pointer::Release(at) = pointer else { return None };
+        let still = matches!(
+            self.press,
+            Some(
+                Press::Button { moved: false, .. }
+                    | Press::Object { target: Target::Bar, moved: false, .. }
+            )
+        );
+        still.then_some(at)
     }
 
-    fn click_bead(&mut self, bead: BeadAt) -> Vec<Effect> {
-        let Some(id) = self.bead_id(bead).map(str::to_owned) else { return Vec::new() };
-        let target = Target::floating(&id).unwrap_or(Target::Bar);
-        if self.shown_bead(bead) {
-            self.select(target);
-            self.spool.kick(bead, crate::frontend::strand::tokens::KICKS.select, false);
-            return Vec::new();
-        }
-        self.shoot = Some((id.clone(), bead));
-        self.select(target);
-        vec![Effect::Show(id, None)]
-    }
-
-    pub(crate) fn strike(&mut self, bead: BeadAt, rect: Rect) {
-        self.spool.threads.push(Thread {
-            bead,
-            strike: Strike::Shoot { to: [rect.centre()[0], rect.bottom() + THREAD.tip_gap] },
-            at: self.now,
-        });
-        self.hold(TIMING.shoot + TIMING.retract);
-    }
-
-    fn press_plate(&mut self, hit: Hit) -> Vec<Effect> {
-        match hit {
-            Hit::Tool(tool) => self.act(tool),
-            Hit::Undo => self.step(true),
-            Hit::Back => self.back(),
-            Hit::Item(Item::Cancel) => self.revert(),
-            Hit::Item(Item::Done) => vec![Effect::Message(ArrangeMsg::Done)],
-            Hit::Item(Item::Extra(index)) => match self.extras().get(index) {
-                Some(Extra::Preview) => self.enter_preview(),
-                Some(Extra::Displays) if self.board.copy.is_some() => {
-                    vec![Effect::Message(ArrangeMsg::CloseDisplays)]
-                }
-                Some(Extra::Displays) => vec![Effect::Message(ArrangeMsg::OpenDisplays)],
-                None => Vec::new(),
-            },
-            Hit::Choice(choice) => self.choose(choice),
-            Hit::Gem(_) | Hit::Item(_) | Hit::Object(_) | Hit::Button(_) => Vec::new(),
-        }
-    }
-
-    fn choose(&self, choice: Choice) -> Vec<Effect> {
-        let message = match choice {
-            Choice::Recipient(index) => {
-                let Some(copy) = &self.board.copy else { return Vec::new() };
-                let Some(recipient) = copy.recipients.get(index) else { return Vec::new() };
-                ArrangeMsg::ReviewDisplay(recipient.name.clone())
-            }
-            Choice::Fit => ArrangeMsg::FitDisplay,
-            Choice::Reconnect => {
-                let on = self
-                    .board
-                    .copy
-                    .as_ref()
-                    .and_then(|copy| copy.review.as_ref())
-                    .is_some_and(|review| review.save_disconnected);
-                ArrangeMsg::AllowDisconnected(!on)
-            }
-            Choice::Apply => ArrangeMsg::ApplyDisplay,
-            Choice::Skip => ArrangeMsg::SkipDisplay,
-            Choice::Forget => {
-                let Some(review) = self.board.copy.as_ref().and_then(|copy| copy.review.as_ref())
-                else {
-                    return Vec::new();
-                };
-                ArrangeMsg::ForgetDisplay(review.output.clone())
-            }
-            Choice::Keep => ArrangeMsg::ResolveConflict(true),
-            Choice::Saved => ArrangeMsg::ResolveConflict(false),
-            Choice::Consent => ArrangeMsg::ConfirmDisconnected,
-        };
-        vec![Effect::Message(message)]
+    fn press_plate(hit: Hit) -> Vec<Effect> {
+        let Hit::Choice(choice) = hit else { return Vec::new() };
+        vec![Effect::Message(ArrangeMsg::ResolveConflict(choice == Choice::Keep))]
     }
 
     pub(crate) fn unfurl(&mut self) {
         self.selection.unfurl(self.now);
-        self.hold(TIMING.unfurl + TIMING.bar_delay + TIMING.stagger * BAR_PLATES);
+        self.hold(TIMING.unfurl);
     }
 
     fn abandon(&mut self) -> Vec<Effect> {
@@ -471,14 +312,10 @@ impl Arrange {
             return Vec::new();
         };
         self.guides.clear();
-        self.spool.drop = None;
-        self.spool.sag_toward(self.pointer, false);
-        self.size_beads(None);
         match press {
             Press::Object { moved: true, .. }
             | Press::Gem { .. }
-            | Press::Button { moved: true, .. }
-            | Press::Bead { pulling: true, .. } => {
+            | Press::Button { moved: true, .. } => {
                 self.unfurl();
                 vec![Effect::Abandon]
             }
@@ -486,5 +323,3 @@ impl Arrange {
         }
     }
 }
-
-const BAR_PLATES: f32 = 6.0;

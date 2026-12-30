@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use skwd_config::picker_layout::{Size, Target};
+use wall_proto::helm::{EXPORT_CONNECTOR, EXPORT_OUTPUT, EXPORT_VIEWPORT, VIEWPORT_SEPARATOR};
+
+use super::config::Writer;
+use super::handoff::{Handoff, INTERCEPTED, intercepted};
 
 const HELM_NAME: &str = "skwd-helm";
 const PACK_EXTENSION: &str = "skwdpack";
 
-pub struct Labels<'a> {
-    pub export_title: &'a str,
-    pub import_title: &'a str,
-}
+const PACK_FILENAME: &str = "skwd-settings.skwdpack";
 
 fn helm() -> PathBuf {
     std::env::current_exe()
@@ -39,40 +42,68 @@ fn pack_path(path: PathBuf) -> PathBuf {
     }
 }
 
-pub fn export(labels: &Labels<'_>) -> Result<Option<PathBuf>, String> {
-    let suggested = home().unwrap_or_else(|| PathBuf::from(".")).join("skwd-settings.skwdpack");
-    let Some(destination) = super::file_picker::save(labels.export_title, &suggested)? else {
-        return Ok(None);
-    };
+fn screen_args(target: Option<&Target>) -> Vec<String> {
+    let Some(target) = target else { return Vec::new() };
+    let mut args = vec![String::from(EXPORT_OUTPUT), target.output.clone()];
+    if let Some(connector) = &target.connector {
+        args.extend([String::from(EXPORT_CONNECTOR), connector.clone()]);
+    }
+    if target.viewport.valid() {
+        let Size { width, height } = target.viewport;
+        args.extend([
+            String::from(EXPORT_VIEWPORT),
+            format!("{width}{VIEWPORT_SEPARATOR}{height}"),
+        ]);
+    }
+    args
+}
+
+pub fn save(title: &str) -> Result<Option<PathBuf>, String> {
+    let suggested = home().unwrap_or_else(|| PathBuf::from(".")).join(PACK_FILENAME);
+    super::file_picker::save(title, &suggested)
+}
+
+pub fn export(destination: PathBuf, target: Option<&Target>) -> Result<PathBuf, String> {
     let destination = pack_path(destination);
+    if intercepted(Handoff::HelmExport) {
+        return Err(INTERCEPTED.to_owned());
+    }
+    Writer::shared().drain();
     let output = Command::new(helm())
         .arg("export")
         .arg("--out")
         .arg(&destination)
         .arg("--name")
         .arg("Skwd settings")
+        .args(screen_args(target))
         .output()
         .map_err(|error| format!("start configuration export: {error}"))?;
     checked(&output, "export configuration")?;
-    Ok(Some(destination))
+    Ok(destination)
 }
 
-pub fn import(labels: &Labels<'_>) -> Result<Option<PathBuf>, String> {
-    let selected = super::file_picker::choose(&super::file_picker::FilePicker {
-        title: labels.import_title,
+pub fn choose(title: &str) -> Result<Option<PathBuf>, String> {
+    super::file_picker::choose(&super::file_picker::FilePicker {
+        title,
         directory: true,
         filters: &[],
         start: home().as_deref(),
-    })?;
-    let Some(source) = selected else { return Ok(None) };
+    })
+}
+
+pub fn import(source: &Path) -> Result<PathBuf, String> {
+    if intercepted(Handoff::HelmImport) {
+        return Err(INTERCEPTED.to_owned());
+    }
+    Writer::shared().drain();
     let output = Command::new(helm())
         .arg("import")
-        .arg(&source)
+        .arg(source)
         .arg("--merge")
         .output()
         .map_err(|error| format!("start configuration import: {error}"))?;
     checked(&output, "import configuration")?;
-    Ok(Some(source))
+    Ok(source.to_path_buf())
 }
 
 #[cfg(test)]

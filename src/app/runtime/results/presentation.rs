@@ -1,6 +1,13 @@
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::scene::Backdrop;
+use crate::app::{App, PALETTE_CACHE_CAP, Pending};
 use crate::contracts::media::MediaKind;
+use crate::contracts::settings::keys::selector;
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct Desktop {
+    pub(in crate::app) at: std::time::Duration,
+    pub(in crate::app) held: bool,
+}
 
 impl App {
     pub(super) fn on_theme_previews(
@@ -82,6 +89,14 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn banner_output(&self) -> Option<&crate::contracts::daemon::OutputStatus> {
+        let configured = self.config.main_monitor();
+        let outs = &self.daemon.output_statuses;
+        outs.iter()
+            .find(|out| out.is_connected() && !configured.is_empty() && out.name == configured)
+            .or_else(|| outs.iter().find(|out| out.is_connected()))
+    }
+
     pub(crate) fn on_outputs(&mut self, result: crate::contracts::daemon::OutputsResult) {
         let mut outs = result.outputs;
         self.panels.audio_volumes.retain(|target, _| {
@@ -131,11 +146,9 @@ impl App {
             self.daemon.output_names = output_names;
             if self.panels.settings.open {
                 self.init_settings_inputs();
-                self.invalidate_settings();
             }
         }
         if self.panels.settings.open {
-            self.invalidate_settings();
             self.retick();
         }
         let active =
@@ -149,37 +162,9 @@ impl App {
             self.panels.audio_playing = playing;
             self.chrome.bar.cache.clear();
         }
-        let items = &self.library_session.library.catalog().items;
-        let thumb_for = |out| output_thumb(out, items);
-        self.daemon.output_wallpaper_art = outs
-            .iter()
-            .filter_map(|out| {
-                let art = thumb_for(out).or_else(|| {
-                    (out.kind == MediaKind::Static)
-                        .then_some(if out.path.is_empty() { &out.current } else { &out.path })
-                        .filter(|path| !path.is_empty())
-                        .cloned()
-                })?;
-                Some((out.name.clone(), art))
-            })
-            .collect();
-        let configured_monitor = self.config.main_monitor();
-        let banner_output = outs
-            .iter()
-            .find(|out| {
-                out.is_connected()
-                    && !configured_monitor.is_empty()
-                    && out.name == configured_monitor
-            })
-            .or_else(|| outs.iter().find(|out| out.is_connected()));
-        self.daemon.current_wallpaper_art = banner_output.and_then(|out| {
-            if out.kind == MediaKind::Static {
-                return (!out.path.is_empty())
-                    .then(|| out.path.clone())
-                    .or_else(|| (!out.current.is_empty()).then(|| out.current.clone()));
-            }
-            thumb_for(out)
-        });
+        self.sync_output_art();
+        self.open_on_applied();
+        self.scene.sharp_retry();
         let live_selection = self.panels.effects.as_ref().is_some_and(|effects| {
             effects.mode() == crate::frontend::effects::EffectsMode::Studio
                 || effects.activity.can_apply() && !effects.activity.supported
@@ -188,6 +173,111 @@ impl App {
             self.set_effect_monitors(&outs);
         }
         crate::app::update::settings_background::sync_monitors(self);
+    }
+
+    pub(in crate::app) fn open_on_applied(&mut self) {
+        let applied = self.applied_index();
+        let filtered = &self.library_session.filtered;
+        let backdrop = if self.picker_status().is_none() {
+            Backdrop::Unknown
+        } else {
+            applied
+                .and_then(|index| filtered.get(index).copied())
+                .map_or(Backdrop::Elsewhere, Backdrop::Applied)
+        };
+        self.scene.desktop_is(backdrop);
+        if self.runtime_state.opened_on_applied {
+            return;
+        }
+        let Some(index) =
+            applied.filter(|_| self.config.flag_default_config(selector::OPEN_ON_CURRENT))
+        else {
+            return;
+        };
+        let count = self.library_session.filtered.len();
+        if self.scene.open_lighthouse_first(count) || self.scene.open_nest_first(count) {
+            self.library_session.lift(index);
+            self.runtime_state.opened_on_applied = true;
+            self.retick();
+        }
+    }
+
+    fn picker_status(&self) -> Option<&crate::contracts::daemon::OutputStatus> {
+        let output = self.runtime_state.picker_output()?;
+        self.daemon.output_statuses.iter().find(|out| out.name == output)
+    }
+
+    pub(in crate::app) fn applied_start(&self, store: u32) -> Option<Desktop> {
+        let out = self.picker_status()?;
+        let playhead = out.playhead?;
+        let items = &self.library_session.library.catalog().items;
+        let applied = output_item(out, items)?;
+        if items.get(store as usize)?.key != applied.key {
+            return None;
+        }
+        let held = out.paused || out.manual_paused || playhead.paused;
+        let at =
+            if held { playhead.position_ms } else { playhead.at(paper_control::monotonic_ms()) };
+        Some(Desktop { at: std::time::Duration::from_millis(at), held })
+    }
+
+    fn applied_index(&self) -> Option<usize> {
+        let out = self.picker_status()?;
+        let items = &self.library_session.library.catalog().items;
+        let item = output_item(out, items)?;
+        self.library_session.slot_of(&self.library_session.filtered, &item.key)
+    }
+
+    pub(in crate::app) fn applied_thumb(&self) -> Option<&str> {
+        let outs = &self.daemon.output_statuses;
+        let picker = self.runtime_state.picker_output.as_deref();
+        let out = picker
+            .and_then(|name| outs.iter().find(|out| out.name == name))
+            .or_else(|| self.banner_output())?;
+        let items = &self.library_session.library.catalog().items;
+        output_item(out, items).map(|item| item.thumb.as_str()).filter(|thumb| !thumb.is_empty())
+    }
+
+    pub(in crate::app) fn applied_key(&self) -> Option<&str> {
+        let items = &self.library_session.library.catalog().items;
+        output_item(self.banner_output()?, items)
+            .and_then(crate::app::scene::SceneCore::drawing_key)
+    }
+
+    pub(in crate::app) fn sync_output_art(&mut self) {
+        let items = &self.library_session.library.catalog().items;
+        let home = skwd_config::home();
+        let art: std::collections::HashMap<_, _> = self
+            .daemon
+            .output_statuses
+            .iter()
+            .map(|out| {
+                let scene = out.kind == MediaKind::WallpaperEngine;
+                let file = if out.path.is_empty() { &out.current } else { &out.path };
+                let image = output_thumb(out, items).or_else(|| {
+                    (out.kind == MediaKind::Static && !file.is_empty()).then(|| file.clone())
+                });
+                let art = crate::frontend::settings::Art {
+                    title: output_item(out, items).filter(|_| scene).map(|item| item.name.clone()),
+                    folder: (!scene)
+                        .then(|| crate::app::settings_source::home_folder(file, &home))
+                        .flatten(),
+                    image,
+                };
+                (out.target().to_string(), art)
+            })
+            .collect();
+        self.daemon.output_wallpaper_art = art;
+        let items = &self.library_session.library.catalog().items;
+        let thumb_for = |out| output_thumb(out, items);
+        self.daemon.current_wallpaper_art = self.banner_output().and_then(|out| {
+            if out.kind == MediaKind::Static {
+                return (!out.path.is_empty())
+                    .then(|| out.path.clone())
+                    .or_else(|| (!out.current.is_empty()).then(|| out.current.clone()));
+            }
+            thumb_for(out)
+        });
     }
 
     pub(super) fn on_activities(&mut self, result: crate::contracts::daemon::ActivitiesResult) {
@@ -368,12 +458,12 @@ impl App {
     }
 }
 
-fn output_thumb(
+fn output_item<'a>(
     out: &crate::contracts::daemon::OutputStatus,
-    items: &[crate::domain::library::catalog::Wallpaper],
-) -> Option<String> {
+    items: &'a [crate::domain::library::catalog::Wallpaper],
+) -> Option<&'a crate::domain::library::catalog::Wallpaper> {
     let assigned = if out.current.is_empty() { &out.path } else { &out.current };
-    let found = match &out.kind {
+    match &out.kind {
         MediaKind::WallpaperEngine if !out.we_id.is_empty() => {
             items.iter().find(|item| item.we_id == out.we_id)
         }
@@ -382,8 +472,14 @@ fn output_thumb(
         }
         _ if !assigned.is_empty() => items.iter().find(|item| item.path == *assigned),
         _ => None,
-    };
-    found.and_then(|item| {
+    }
+}
+
+fn output_thumb(
+    out: &crate::contracts::daemon::OutputStatus,
+    items: &[crate::domain::library::catalog::Wallpaper],
+) -> Option<String> {
+    output_item(out, items).and_then(|item| {
         (!item.thumb.is_empty())
             .then(|| item.thumb.clone())
             .or_else(|| (!item.preview.is_empty()).then(|| item.preview.clone()))

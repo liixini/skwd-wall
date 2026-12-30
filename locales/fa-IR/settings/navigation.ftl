@@ -57,13 +57,9 @@ settings-tab-note-displays = کاغذدیواری هر نمایشگر را بب�
 settings-tab-note-sources = محل یافتن و بارگیری کاغذدیواری‌های تازه را انتخاب کنید.
 settings-tab-note-automation = هنگام تغییر کاغذدیواری زمان‌بندی‌ها و فرمان‌ها را اجرا کنید.
 settings-tab-note-theme = شیوهٔ اعمال رنگ‌های کاغذدیواری روی بقیهٔ میزکار را انتخاب کنید.
-settings-studio-preview = پیش‌نمایش چیدمان
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = جستجوی تنظیمات
-settings-studio-title = شکل { $mode }
-settings-studio-intro = خانوادهٔ چیدمان را انتخاب کنید، سپس کل چیدمان یا کارت‌های جداگانه را تنظیم کنید.
-settings-studio-back = < تنظیمات
 settings-control-enabled = فعال
 settings-control-disabled = غیرفعال
 settings-control-confirm = تأیید { $label }
@@ -115,14 +111,12 @@ settings-place-bar = نوار و جست‌وجو
 settings-place-wallpapers = تصاویر زمینه
 settings-place-keybinds = میان‌برها
 settings-place-system = سیستم
-settings-place-note-home = هر تنظیم با یک جست‌وجو پیدا می‌شود. تغییرها همان لحظه ذخیره می‌شوند.
 settings-place-note-bar = نوار فیلتر بالای انتخابگر و نحوهٔ شروع جست‌وجوی تصویر زمینه.
 settings-place-note-wallpapers = هر نمایشگر چه نشان می‌دهد و چگونه پخش می‌کند، صدا می‌دهد و استراحت می‌کند.
 settings-place-note-colours = رنگ از کجا می‌آید، چه شکلی دارد و به کجا می‌رود، از بالا به پایین.
 settings-place-note-library = پوشه‌های شما، چه کسی کدام را می‌بیند و فایل‌هایی که Skwd نگه می‌دارد.
 settings-place-note-automation = کارهایی که بدون شما انجام می‌شود: چرخش، زمان‌بندی‌ها، شروع و فرمان‌های خودتان.
 settings-place-note-system = کارایی انتخابگر، باتری، زبان و راهنما.
-settings-place-index-home = در همه‌چیز جست‌وجو کنید یا از پرکاربردترین‌ها شروع کنید.
 settings-place-index-layout = شکل انتخابگر، جای آن و نحوهٔ باز شدنش.
 settings-place-index-bar = فیلترها، گزینه‌های جستجو، مدل‌های معنایی و پنل‌هایی را که نمایان می‌مانند انتخاب کنید.
 settings-place-index-library = مکان‌ها، نمایه‌ها، تصاویر کوچک، حافظه‌های نهان و بازیابی.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }، { $second }، { $third } و { $fourth }
         [many] { $first }، { $second }، { $third } و دیگران
     }
+settings-studio-open = باز کردن «چیدمان»

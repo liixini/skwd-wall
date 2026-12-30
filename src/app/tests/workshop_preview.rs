@@ -400,6 +400,8 @@ fn card_app(preview: Option<&std::path::Path>) -> crate::app::App {
             hex_shape: crate::frontend::scene::layout::HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         },
     );
     app

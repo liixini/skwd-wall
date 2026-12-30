@@ -1,12 +1,15 @@
+use crate::app::state::KeyedPlan;
 use crate::contracts::settings::FolderKind;
 use crate::contracts::settings::keys::library::{PROFILES, profile::NAME};
+use crate::frontend::scene::Planned;
 use crate::frontend::settings;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{
+    App, EFFECT_NAMES, Pending, WE_THUMBNAILS_TASK, browser_wall_params, layout_params,
+};
 
 impl App {
-    pub(in crate::app) fn flipped_drawing_key(&self) -> Option<&str> {
+    pub(in crate::app) fn flipped_pin_key(&self) -> Option<&str> {
         let index = self.scene.flip_open().then(|| self.scene.flipped()).flatten()?;
         let source = *self.library_session.filtered.get(index)? as usize;
         let item = self.library_session.library.catalog().items.get(source)?;
@@ -14,17 +17,18 @@ impl App {
     }
 
     pub(in crate::app) fn adopt_drawing_status(&mut self, status: wall_proto::drawing::Status) {
-        let card_open = self.flipped_drawing_key() == Some(status.key.as_str());
+        crate::app::helpers::upgrade::status(self, &status);
+        let card_open = self.flipped_pin_key() == Some(status.key.as_str());
         let previous = self.daemon.drawing.as_ref();
-        let completed = card_open
-            && status.phase == wall_proto::drawing::Phase::Ready
-            && status.enabled
-            && status.prepared
+        let finished = card_open
             && previous.is_some_and(|previous| {
                 previous.key == status.key
                     && previous.active_key == status.key
                     && previous.phase == wall_proto::drawing::Phase::Preparing
+                    && previous.phase != status.phase
             });
+        let repinned = previous.is_none_or(|previous| previous.pinned != status.pinned);
+        let phased = previous.is_none_or(|previous| previous.phase != status.phase);
         let error = card_open
             .then_some(status.error.as_deref())
             .flatten()
@@ -42,34 +46,25 @@ impl App {
                         && previous.error.as_deref() == Some(*error)
                 })
             })
-            .map(str::to_owned);
-        if completed {
-            self.adopt_external_config();
-        }
+            .map(|error| {
+                status
+                    .skipped
+                    .and_then(|reason| settings::drawing_skip_detail(reason, Some(error)))
+                    .unwrap_or_else(|| error.to_owned())
+            });
         let phase = status.phase;
-        let changed = if card_open {
-            let state = if status.enabled && status.prepared {
-                crate::frontend::scene::DrawingCardState::Drawn
-            } else if status.phase == wall_proto::drawing::Phase::Checking {
-                crate::frontend::scene::DrawingCardState::Checking
-            } else if status.active_key == status.key {
-                match status.phase {
-                    wall_proto::drawing::Phase::Preparing => {
-                        crate::frontend::scene::DrawingCardState::Preparing
-                    }
-                    wall_proto::drawing::Phase::Paused => {
-                        crate::frontend::scene::DrawingCardState::Paused
-                    }
-                    _ => crate::frontend::scene::DrawingCardState::Draw,
-                }
-            } else {
-                crate::frontend::scene::DrawingCardState::Draw
-            };
-            self.scene.set_card_drawing(&status.key, state)
-        } else {
-            false
-        };
+        let key = status.key.clone();
         self.daemon.drawing = Some(status);
+        if finished {
+            self.request_plan(key);
+        }
+        if phased && self.coverage_wanted() {
+            self.request_coverage();
+        }
+        if repinned && self.panels.settings.open {
+            self.seed_place_inputs();
+        }
+        let changed = card_open && self.refresh_card_transition();
         let has_error = error.is_some();
         if let Some(error) = error {
             if phase == wall_proto::drawing::Phase::Paused {
@@ -78,12 +73,88 @@ impl App {
                 self.show_toast(crate::i18n::tr_args!(crate::app::constants::DRAWING_CARD_FAILED, error => error));
             }
         }
-        if self.panels.settings.open {
-            self.invalidate_settings();
-        }
         if changed || has_error || self.panels.settings.open {
             self.retick();
         }
+    }
+
+    pub(in crate::app) fn refresh_card_transition(&mut self) -> bool {
+        let Some(key) = self.flipped_pin_key().map(str::to_owned) else {
+            return false;
+        };
+        let plan = self.daemon.plan.as_ref().filter(|plan| plan.key == key);
+        let planned = match plan {
+            None => Planned::Waiting,
+            Some(KeyedPlan { plan: None, .. }) => Planned::Failed,
+            Some(KeyedPlan { plan: Some(plan), .. }) => Planned::Ready(plan),
+        };
+        let status = self.daemon.drawing.as_ref().filter(|status| status.key == key);
+        let state = crate::frontend::scene::CardTransition::read(planned, status);
+        let prepare = crate::frontend::scene::CardPrepare::read(status);
+        let text = self.scene.set_card_text(&key, status.and_then(|status| status.text.clone()));
+        let transition = self.scene.set_card_transition(&key, state);
+        self.scene.set_card_prepare(&key, prepare) || transition || text
+    }
+
+    pub(in crate::app) fn adopt_plan(
+        &mut self,
+        key: String,
+        plan: Option<wall_proto::transitions::Plan>,
+    ) {
+        let again = self.daemon.again.plan.take_if(|wanted| *wanted == key);
+        self.daemon.plan = Some(KeyedPlan { key, plan });
+        let changed = self.refresh_card_transition();
+        if changed || self.panels.settings.open {
+            self.retick();
+        }
+        if let Some(key) = again {
+            self.request_plan(key);
+        }
+    }
+
+    pub(in crate::app) fn adopt_coverage(&mut self, coverage: settings::Counted) {
+        self.daemon.coverage = Some(coverage);
+        if self.panels.settings.open {
+            self.retick();
+        }
+        if std::mem::take(&mut self.daemon.again.coverage) {
+            self.request_coverage();
+        }
+    }
+
+    pub(in crate::app) fn request_plan(&mut self, key: String) {
+        if key.is_empty() {
+            return;
+        }
+        let waiting = self.daemon.pending.values().any(
+            |pending| matches!(pending, Pending::TransitionPlan { key: asked } if *asked == key),
+        );
+        if waiting {
+            self.daemon.again.plan = Some(key);
+            return;
+        }
+        self.call_tracked(
+            wall_proto::rpc::TRANSITION_PLAN,
+            serde_json::json!(wall_proto::transitions::PlanRequest { key: key.clone() }),
+            Pending::TransitionPlan { key },
+        );
+    }
+
+    pub(in crate::app) fn coverage_wanted(&self) -> bool {
+        self.panels.settings.open
+            && self.panels.settings.tab == settings::page::WALLPAPERS_PREPARATION
+    }
+
+    pub(in crate::app) fn request_coverage(&mut self) {
+        if self.daemon.pending.values().any(|pending| *pending == Pending::DrawingCoverage) {
+            self.daemon.again.coverage = true;
+            return;
+        }
+        self.call_tracked(
+            wall_proto::rpc::DRAWING_COVERAGE,
+            serde_json::json!({}),
+            Pending::DrawingCoverage,
+        );
     }
 
     pub(in crate::app) fn drawing_view_keys(&self) -> impl Iterator<Item = &str> {
@@ -99,37 +170,61 @@ impl App {
             .panels
             .settings
             .open_section
-            .is_some_and(|section| section.key == crate::frontend::settings::DRAWING_SECTION);
+            .is_some_and(|section| section.key == crate::frontend::settings::PREPARING_SECTION);
         let viewing = self.config.str_path(skwd_config::keys::drawing::SCOPE)
             == skwd_config::keys::drawing::SCOPE_VIEW;
         if open || viewing { self.drawing_view_keys().count() } else { 0 }
     }
 
     fn drawing_job(&self) -> settings::DrawingJob {
-        let running = self
-            .daemon
-            .tasks
-            .values()
-            .any(|task| task.id == wall_proto::drawing::TASK && task.state.is_active());
-        let library =
-            self.panels.settings.drawing_library || (self.panels.settings.library_job && running);
-        settings::DrawingJob { library, running }
+        let running = self.drawing_task().is_some_and(|task| task.state.is_active());
+        settings::DrawingJob { running }
+    }
+
+    pub(in crate::app) fn prepare_library(&mut self) {
+        let exclude = self.config.str_path(skwd_config::keys::drawing::LIBRARY_EXCLUDE);
+        self.call_tracked(
+            wall_proto::rpc::DRAWING_PREPARE,
+            serde_json::json!(wall_proto::drawing::PrepareRequest {
+                library: true,
+                exclude: wall_proto::drawing::CacheSide::parse(&exclude),
+                ..Default::default()
+            }),
+            Pending::DrawingAction,
+        );
+    }
+
+    pub(in crate::app) fn drawing_task(&self) -> Option<&crate::contracts::daemon::TaskStatus> {
+        self.daemon.tasks.values().find(|task| task.id == wall_proto::drawing::TASK)
     }
 
     pub(in crate::app) fn drawing_selection(&self) -> Option<&str> {
-        let index = self.scene.flipped().unwrap_or(self.scene.current);
+        self.selected_wallpaper().map(|wallpaper| wallpaper.key.as_str())
+    }
+
+    fn selected_wallpaper(&self) -> Option<&crate::domain::library::catalog::Wallpaper> {
+        let index = self.scene.flipped().unwrap_or_else(|| self.acting());
         let catalog = *self.library_session.filtered.get(index)? as usize;
         let wallpaper = self.library_session.library.catalog().items.get(catalog)?;
-        crate::app::scene::SceneCore::drawing_key(wallpaper)
+        crate::app::scene::SceneCore::drawing_key(wallpaper).map(|_| wallpaper)
+    }
+
+    fn selected_plan(&self) -> Option<&wall_proto::transitions::Plan> {
+        let key = self.drawing_selection()?;
+        self.daemon.plan.as_ref().filter(|plan| plan.key == key)?.plan.as_ref()
     }
 
     pub(in crate::app) fn request_drawing_status(&mut self) {
         let key = self.drawing_selection().unwrap_or_default().to_string();
-        self.call_tracked(
+        let request = self.call_tracked(
             wall_proto::rpc::DRAWING_STATUS,
-            serde_json::json!(wall_proto::drawing::KeyRequest { key, output: None }),
+            serde_json::json!(wall_proto::drawing::KeyRequest { key: key.clone(), output: None }),
             Pending::DrawingStatus,
         );
+        if request == 0 {
+            self.scene.clear_card_transition();
+        }
+        self.request_plan(key);
     }
 
     pub(in crate::app) fn outdoor_mode(&self) -> bool {
@@ -152,10 +247,10 @@ impl App {
 
     pub(in crate::app) fn settings_runtime_status(&self) -> settings::RuntimeStatus<'_> {
         settings::RuntimeStatus {
-            layout_premade: self.panels.settings.layouts.premade,
             outputs: &self.daemon.output_names,
             statuses: &self.daemon.output_statuses,
             previews: Some(&self.daemon.output_wallpaper_art),
+            pictures: Some(&self.panels.settings.pictures),
             library_watch: self.daemon.library_watch.as_ref(),
             playback: Some(&self.daemon.playback),
             app_themes: self.daemon.app_themes.as_ref(),
@@ -164,11 +259,35 @@ impl App {
             playlists: &self.daemon.weather_playlists,
             sddm_themes: &self.panels.settings.sddm_themes,
             drawing: self.daemon.drawing.as_ref(),
-            drawing_selection: self.drawing_selection(),
+            drawing_selection: self.selected_wallpaper(),
             drawing_view_count: self.drawing_view_count(),
             drawing_job: self.drawing_job(),
+            coverage: self.daemon.coverage.as_ref(),
+            plan: self.selected_plan(),
             connected: self.daemon.connected,
+            we_assets_missing: self.panels.settings.we_assets_missing,
+            palette: self.theme.colors.as_ref(),
+            bar_buttons: self.panels.arrange.as_ref().map_or(&[], |session| &session.buttons),
+            display: self.panels.settings.display.as_deref().and_then(|name| {
+                let at = self.daemon.output_statuses.iter().position(|out| out.name == name)?;
+                u8::try_from(at).ok()
+            }),
         }
+    }
+
+    pub(in crate::app) fn check_we_assets(&mut self) {
+        let setting = self.config.str_path(skwd_config::keys::paths::STEAM_WE_ASSETS);
+        let scene = self.workshop_dir();
+        self.panels.settings.we_assets_missing = self.we_assets_missing(&scene);
+        let key = crate::infrastructure::capabilities::assets_key(
+            &crate::infrastructure::capabilities::AssetsQuery {
+                home: &self.runtime_state.home,
+                setting: &setting,
+                env: self.runtime_state.we_assets_env.as_deref(),
+                scene: &scene,
+            },
+        );
+        self.look_up_assets(key, &setting, &scene);
     }
 
     pub(in crate::app) fn place_source(&self) -> settings::PlaceSource<'_> {
@@ -176,7 +295,7 @@ impl App {
             cfg: &self.config,
             themes: &self.daemon.effect_themes,
             folders: &self.library_session.all_folders,
-            analysis: &self.panels.settings.semantic_import_status,
+            model_task: &self.panels.settings.model_task,
             backends: self.theme.backends.as_deref().unwrap_or(&[]),
             runtime: self.settings_runtime_status(),
         }
@@ -202,40 +321,26 @@ impl App {
 
     pub(in crate::app) fn settings_source_ctx(&self) -> settings::SourceCtx<'_> {
         settings::SourceCtx {
-            layout_premade: self.panels.settings.layouts.premade,
             config: &self.config,
             values: &self.panels.settings.inputs,
             themes: &self.daemon.effect_themes,
             folders: &self.library_session.all_folders,
             backends: self.theme.backends.as_deref().unwrap_or(&[]),
-            outputs: &self.daemon.output_names,
-            output_statuses: &self.daemon.output_statuses,
-            output_previews: &self.daemon.output_wallpaper_art,
-            drawing: self.daemon.drawing.as_ref(),
-            drawing_selection: self.drawing_selection(),
-            drawing_view_count: self.drawing_view_count(),
-            drawing_library: self.drawing_job().library,
-            connected: self.daemon.connected,
-            library_watch: self.daemon.library_watch.as_ref(),
-            playback: Some(&self.daemon.playback),
-            app_themes: self.daemon.app_themes.as_ref(),
-            weather: self.daemon.weather.as_ref(),
-            weather_pending: self.weather_pending(),
-            playlists: &self.daemon.weather_playlists,
-            sddm_themes: &self.panels.settings.sddm_themes,
+            runtime: self.settings_runtime_status(),
             thumbnail_task: self.daemon.tasks.values().find(|task| task.id == WE_THUMBNAILS_TASK),
-            drawing_task: self
+            clip_task: self
                 .daemon
                 .tasks
                 .values()
-                .find(|task| task.id == wall_proto::drawing::TASK),
-            analysis: self.panels.settings.semantic_import_status.clone(),
+                .find(|task| task.id == wall_proto::scene_clip::TASK),
+            drawing_task: self.drawing_task(),
+            model_task: self.panels.settings.model_task.clone(),
+            empty_pages: self.panels.settings.empty_pages.as_deref().unwrap_or_default(),
         }
     }
 
     pub(in crate::app) fn sync_filter_bar_chrome(&mut self) {
-        let vertical = self.config.filter_bar_orientation() == "vertical"
-            && self.scene.mode != crate::frontend::scene::layout::Mode::Sandy;
+        let vertical = crate::app::view::layout::bar_vertical(&self.config, self.scene.mode);
         self.chrome.sync_filter_bar(vertical);
     }
 
@@ -260,12 +365,18 @@ impl App {
     pub(in crate::app) fn place_hover_zone(&mut self) {
         let context =
             crate::app::view::layout::LayoutContext::projected(&self.config, self.scene.viewport);
-        let rect = crate::app::view::bar_bounds(self, &context);
-        self.chrome.filter_bar_hover_zone = crate::app::update::arrange::placement::resolve(
-            self,
-            crate::frontend::arrange::Target::Bar,
-            rect,
-        );
+        self.chrome.filter_bar_hover_zone =
+            if let Some(ring) = crate::app::view::dial_layout(self, &context) {
+                let (vw, vh) = self.scene.viewport;
+                ring.hub_bounds(iced::Size::new(vw, vh))
+            } else {
+                let rect = crate::app::view::bar_bounds(self, &context);
+                crate::app::update::arrange::placement::resolve(
+                    self,
+                    crate::frontend::arrange::Target::Bar,
+                    rect,
+                )
+            };
         self.chrome.bar.cache.zone_placed();
     }
 
@@ -277,17 +388,19 @@ impl App {
             && !self.detail_open()
     }
 
-    pub(in crate::app) fn hover_filter_bar(&mut self, x: f32, y: f32) {
+    pub(in crate::app) fn hover_filter_bar(&mut self, x: f32, y: f32) -> bool {
         if self.chrome.bar.menu.is_some() || !self.filter_hover_allowed() {
-            return;
+            return false;
         }
         if self.chrome.bar.cache.zone_stale() {
             self.place_hover_zone();
         }
         let inside = self.chrome.filter_bar_hover_zone.contains(iced::Point::new(x, y));
-        if self.chrome.track_filter_hover(inside) {
+        let changed = self.chrome.track_filter_hover(inside);
+        if changed {
             self.retick();
         }
+        changed && inside
     }
 
     pub(in crate::app) fn leave_filter_bar(&mut self) {
@@ -373,6 +486,16 @@ impl App {
                 result.setting.iter().chain(home).cloned().collect::<Vec<_>>()
             })
             .collect();
+        self.seed_missing(rows);
+    }
+
+    pub(in crate::app) fn seed_place_inputs(&mut self) {
+        let place = self.place_source().place(&self.panels.settings.tab);
+        let rows = place.sections.iter().flat_map(settings::Section::rows).cloned().collect();
+        self.seed_missing(rows);
+    }
+
+    fn seed_missing(&mut self, rows: Vec<settings::Row>) {
         for row in rows {
             let known = row
                 .control
@@ -384,7 +507,7 @@ impl App {
         }
     }
 
-    fn init_settings_row_inputs(&mut self, row: &settings::Row) {
+    pub(in crate::app) fn init_settings_row_inputs(&mut self, row: &settings::Row) {
         match &row.control {
             settings::Control::ActionBtn {
                 id: settings::ActionId::ChooseRunningProcess, ..
@@ -416,6 +539,11 @@ impl App {
                 );
                 self.panels.settings.inputs.insert(key.clone(), value);
             }
+            settings::Control::TextField { key, .. } if key == settings::LAYOUT_NAME_KEY => {
+                let view = self.config.saved_layouts_view();
+                let name = view.current().unwrap_or_default().to_string();
+                self.panels.settings.inputs.insert(key.clone(), name);
+            }
             settings::Control::TextField { key, path, .. }
             | settings::Control::KeyBinding { key, path, .. } => {
                 self.panels.settings.inputs.insert(
@@ -435,11 +563,22 @@ impl App {
     pub(in crate::app) fn apply_layout(&mut self) {
         let layout = layout_params(&self.config);
         let reduced = self.config.reduced_motion();
-        let animate = self.scene.mode == layout.mode && !reduced;
-        if self.scene.mode != layout.mode && !reduced {
+        let changed = self.scene.mode != layout.mode;
+        let animate = !changed && !reduced;
+        if changed && !reduced {
             self.scene.begin_transition(0, [0.5, 0.5]);
         }
+        if !layout.mode.fullscreen() {
+            self.drop_lift();
+        }
         self.scene.set_mode(layout.mode);
+        if changed || self.scene.sharpening().is_none() {
+            crate::app::helpers::sharp::release(self);
+        }
+        if changed {
+            crate::shell::trim_heap();
+        }
+        crate::app::helpers::footage::prune(self);
         self.scene.set_picker_frame(crate::app::update::arrange::placement::frame(self));
         self.scene.set_params(layout.slices, layout.grid, layout.hex, &layout.extra, animate);
         self.scene.set_filter_swap_ms(self.config.filter_swap_ms());
@@ -485,13 +624,12 @@ impl App {
             self.config.video_preview_fps(),
         );
         self.scene.set_sandy_res_scale(self.config.sandy_res_scale());
-        let graphics = crate::infrastructure::capabilities::graphics_card(
-            &crate::rendering::capabilities::WgpuGraphicsProbe,
-        );
+        let tier = crate::infrastructure::capabilities::remembered_card()
+            .map_or(crate::contracts::capabilities::GraphicsTier::Other, |card| card.tier);
         self.scene.set_sandy_lod(crate::rendering::capabilities::effective_lod(
             self.config.sandy_lod(),
             self.config.sandy_lod_auto(),
-            graphics.tier,
+            tier,
         ));
     }
 
@@ -530,7 +668,6 @@ impl App {
             self.config.str_path(skwd_config::keys::semantic::INDEX_PROFILE),
         );
         self.reload_bindings();
-        self.invalidate_settings();
         self.init_settings_inputs();
         self.sync_picker_preview();
         self.apply_layout();
@@ -542,6 +679,7 @@ impl App {
             self.clear_semantic_search();
             self.request_semantic_search();
         }
+        crate::app::helpers::gpu::watch(self);
         true
     }
 }

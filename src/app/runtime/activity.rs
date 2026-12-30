@@ -1,10 +1,9 @@
 use serde_json::Value;
 
-use super::apply_error_message;
+use super::{APPLY_FAILED, apply_error_message};
 use crate::app::{App, Pending};
 use crate::contracts::daemon::{ActivityApplyEvent, ActivityApplyResult, ActivityCompletion};
 
-const APPLY_FAILED: &str = "apply_failed";
 const ACTIVITY_SAVED: &str = "effects-activity-saved";
 
 impl App {
@@ -22,6 +21,10 @@ impl App {
             }
         };
         params[wall_proto::apply_fields::APPLY_TOKEN] = serde_json::json!(token);
+        let lacking = self.apply_lacks_assets(&params);
+        if let Some(apply) = self.daemon.activity_applies.get_mut(&batch) {
+            apply.lacks_assets |= lacking;
+        }
         let id = self.call_tracked(
             wall_proto::rpc::WALL_APPLY,
             params,
@@ -98,7 +101,7 @@ impl App {
         apply.pending -= 1;
         if apply.pending > 0 {
             self.daemon.activity_applies.insert(batch, apply);
-        } else if latest && !apply.failed && !apply.visible {
+        } else if latest && !apply.failed && !apply.visible && !apply.lacks_assets {
             self.show_toast(crate::i18n::tr_args!(ACTIVITY_SAVED, activity => apply.name));
         }
         self.retick();

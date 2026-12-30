@@ -1,7 +1,7 @@
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, tag_search_partial};
+use crate::backend::picker::library::TagUpdate;
 
 pub(crate) fn remove_tag_at(app: &mut App, key: &str, tag_index: usize) {
     let Some(update) = app.library_session.library.remove_tag_at(key, tag_index) else {
@@ -11,12 +11,15 @@ pub(crate) fn remove_tag_at(app: &mut App, key: &str, tag_index: usize) {
         app.tags.card_locked.clone_from(&update.tags);
     }
     if let Some(panel) = std::sync::Arc::make_mut(&mut app.scene.render).back.as_mut() {
-        panel.tags.clone_from(&update.tags);
+        panel.tags = update.tags.as_slice().into();
+        crate::frontend::ui::fit_back(panel, None);
     }
-    app.daemon
-        .client
-        .call("wall.update_tags", json!({ "key": update.key, "tags": update.tags.join(",") }));
+    send_tags(app, &update);
     app.retick();
+}
+
+fn send_tags(app: &mut App, update: &TagUpdate) {
+    app.send("wall.update_tags", json!({ "key": update.key, "tags": update.tags.join(",") }));
 }
 
 fn suggest(app: &App, query: &str, exclude: &[String]) -> Vec<(String, usize)> {
@@ -75,9 +78,7 @@ pub(crate) fn commit_mass_tags(app: &mut App) {
     let tags = app.tags.mass_tags.clone();
     let selected: Vec<u32> = app.tags.select.iter().copied().collect();
     for update in app.library_session.library.add_tags_to_indices(&selected, &tags) {
-        app.daemon
-            .client
-            .call("wall.update_tags", json!({ "key": update.key, "tags": update.tags.join(",") }));
+        send_tags(app, &update);
     }
     app.tags.select.clear();
     app.retick();
@@ -87,17 +88,20 @@ pub(crate) fn commit_pending_tag(app: &mut App) {
     sync_card_tag_input(app, true);
 }
 
-pub(crate) fn begin_card_tag_edit(app: &mut App, tags: &[String]) {
-    app.tags.input.clear();
-    app.tags.card_locked = tags.iter().map(|tag| tag.trim().to_lowercase()).collect();
-    app.tags.card_key = app
-        .scene
+pub(crate) fn flipped_key(app: &App) -> Option<String> {
+    app.scene
         .flipped()
         .and_then(|filtered_index| app.library_session.filtered.get(filtered_index))
         .and_then(|&source_index| {
             app.library_session.library.catalog().items.get(source_index as usize)
         })
-        .map(|item| item.key.clone());
+        .map(|item| item.key.clone())
+}
+
+pub(crate) fn begin_card_tag_edit(app: &mut App, tags: &[String]) {
+    app.tags.input.clear();
+    app.tags.card_locked = tags.iter().map(|tag| tag.trim().to_lowercase()).collect();
+    app.tags.card_key = flipped_key(app);
 }
 
 pub(crate) fn toggle_card_tag_drawer(app: &mut App) {
@@ -108,6 +112,7 @@ pub(crate) fn toggle_card_tag_drawer(app: &mut App) {
             app.tags.card_locked.clear();
             app.tags.input.clear();
         }
+        app.refilter_after_tag_edit();
         app.retick();
         return;
     }
@@ -153,18 +158,17 @@ pub(crate) fn sync_card_tag_input(app: &mut App, commit_partial: bool) {
 
     if let Some(update) = app.library_session.library.replace_tags(&key, tags) {
         if let Some(panel) = std::sync::Arc::make_mut(&mut app.scene.render).back.as_mut() {
-            panel.tags.clone_from(&update.tags);
+            panel.tags = update.tags.as_slice().into();
             if update.tags.len() > old_len {
                 panel.pop_idx = (update.tags.len() - 1) as i32;
                 panel.chip_pop = 0.0;
             }
+            crate::frontend::ui::fit_back(panel, None);
         }
         if update.tags.len() > old_len {
             app.scene.pop_tag_chip(update.tags.len() - 1);
         }
-        app.daemon
-            .client
-            .call("wall.update_tags", json!({ "key": update.key, "tags": update.tags.join(",") }));
+        send_tags(app, &update);
         app.retick();
     }
     if commit_partial {

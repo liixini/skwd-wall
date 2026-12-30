@@ -182,3 +182,7 @@ schedule-weather-snowy = बर्फ़
 schedule-weather-stormy = तूफ़ान
 schedule-weather-foggy = कोहरा
 schedule-weather-windy = हवादार
+
+schedule-kind-appearance = सिस्टम का रूप
+schedule-sentence-appearance = सिस्टम का रूप { $appearance } है
+schedule-appearance-none = कोई प्राथमिकता नहीं

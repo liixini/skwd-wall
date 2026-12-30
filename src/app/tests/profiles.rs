@@ -39,7 +39,7 @@ fn new_profiles_get_ids() {
     assert_eq!(app.panels.settings.profile, 2);
     assert_eq!(
         app.panels.settings.inputs.get("library.profiles.1.name").map(String::as_str),
-        Some("New profile")
+        Some("New profile 2")
     );
 }
 
@@ -58,6 +58,64 @@ fn folder_state_applies() {
     let workshop = String::from("library.profiles.0.workshop");
     let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(workshop, "exclude".into())));
     assert_eq!(app.config.array_values("library.profiles")[0]["workshop"], json!("exclude"));
+}
+
+#[test]
+fn copy_everything_profile() {
+    crate::i18n::with_language("en-US", || {
+        let mut app = seeded();
+        run(&mut app, ActionId::CopyProfile);
+        let profiles = app.config.array_values("library.profiles");
+        assert_eq!(profiles, [json!({ "id": "everything-copy", "name": "Everything copy" })]);
+        assert_eq!(app.panels.settings.profile, 1);
+        assert_eq!(
+            app.panels.settings.open_section,
+            Some(crate::frontend::settings::PROFILES_EDITOR)
+        );
+        assert_eq!(app.config.str_path("library.profile"), "everything");
+    });
+}
+
+#[test]
+fn copy_keeps_folder_states() {
+    crate::i18n::with_language("en-US", || {
+        let mut app = seeded();
+        run(&mut app, ActionId::NewProfile);
+        pick_folder(&mut app, "/wp/anime", ProfileState::Hide);
+        app.config.save_key("library.profile", json!("new-profile"));
+        run(&mut app, ActionId::CopyProfile);
+        let profiles = app.config.array_values("library.profiles");
+        assert_eq!(profiles[1]["id"], json!("new-profile-copy"));
+        assert_eq!(profiles[1]["name"], json!("New profile copy"));
+        assert_eq!(profiles[1]["hide"], profiles[0]["hide"]);
+        assert_eq!(app.config.str_path("library.profile"), "new-profile");
+    });
+}
+
+fn names(app: &App) -> Vec<Value> {
+    app.config.array_values("library.profiles").iter().map(|entry| entry["name"].clone()).collect()
+}
+
+#[test]
+fn copies_get_numbers() {
+    crate::i18n::with_language("en-US", || {
+        let mut app = seeded();
+        run(&mut app, ActionId::CopyProfile);
+        run(&mut app, ActionId::CopyProfile);
+        run(&mut app, ActionId::NewProfile);
+        run(&mut app, ActionId::NewProfile);
+        run(&mut app, ActionId::CopyProfile);
+        assert_eq!(
+            names(&app),
+            [
+                "Everything copy",
+                "Everything copy 2",
+                "New profile",
+                "New profile 2",
+                "Everything copy 3"
+            ]
+        );
+    });
 }
 
 #[test]
@@ -119,7 +177,9 @@ fn open_library(app: &mut App, key: &'static str) {
     app.panels.settings.tab = place::LIBRARY.to_string();
     app.init_settings_inputs();
     let id = SectionId::new(LIBRARY, key);
-    app.panels.settings.toggle_section(id, true);
+    if app.panels.settings.open_section != Some(id) {
+        app.panels.settings.toggle_section(id, true);
+    }
     app.panels.settings.section = app
         .place_source()
         .place(place::LIBRARY)
@@ -289,11 +349,11 @@ fn tab_reaches_every_control() {
     let sections = app.place_source().place(place::LIBRARY).sections;
     assert_eq!(sections.len(), 5);
     let counts = std::collections::HashMap::from([
-        ("settings-section-folders", 10),
+        ("settings-section-folders", 12),
         ("settings-paths-excluded-card", 6),
         ("settings-profiles-card", 17),
         ("settings-library-storage", 7),
-        ("settings-library-thumbnails", 4),
+        ("settings-library-thumbnails", 9),
     ]);
     for section in sections {
         open_library(&mut app, section.id.key);
@@ -320,4 +380,64 @@ fn tab_reaches_every_control() {
         assert_eq!(walked, expected, "{}", section.id.key);
         assert_eq!(walked.len(), counts[section.id.key], "{} count", section.id.key);
     }
+}
+
+#[test]
+fn escape_closes_fold_first() {
+    use crate::frontend::settings::{SettingsKey, page};
+    let mut app = seeded();
+    let _ = update(&mut app, Message::ToggleSettings);
+    let tab = page::LIBRARY_FOLDERS_AND_PROFILES.to_string();
+    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab(tab)));
+    run(&mut app, ActionId::CopyProfile);
+    press(&mut app, SettingsKey::Cancel);
+    assert!(app.panels.settings.input_edit.is_none());
+    press(&mut app, SettingsKey::Cancel);
+    assert_eq!(app.panels.settings.open_section, None);
+    assert!(app.panels.settings.open);
+    press(&mut app, SettingsKey::Cancel);
+    assert!(!app.panels.settings.open);
+}
+
+#[test]
+fn edit_opens_active() {
+    let mut app = seeded();
+    run(&mut app, ActionId::NewProfile);
+    assert_eq!(app.panels.settings.open_section, Some(crate::frontend::settings::PROFILES_EDITOR));
+    run(&mut app, ActionId::NewProfile);
+    app.config.save_key("library.profile", json!("new-profile"));
+    let page = crate::frontend::settings::page_key::LIBRARY_FOLDERS_AND_PROFILES;
+    let _ = update(&mut app, Message::ToggleSettings);
+    let _ = update(&mut app, Message::SetSettingsTab(String::from(page)));
+    app.panels.settings.close_sections();
+    let place = app.place_source().place(page);
+    let editor = place
+        .sections
+        .iter()
+        .position(|section| section.id == crate::frontend::settings::PROFILES_EDITOR)
+        .expect("editor");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(editor)));
+    assert_eq!(app.panels.settings.open_section, Some(crate::frontend::settings::PROFILES_EDITOR));
+    assert_eq!(app.panels.settings.profile, 1);
+}
+
+#[test]
+fn search_opens_active() {
+    let mut app = seeded();
+    run(&mut app, ActionId::NewProfile);
+    run(&mut app, ActionId::NewProfile);
+    app.config.save_key("library.profile", json!("new-profile"));
+    let page = crate::frontend::settings::page_key::LIBRARY_FOLDERS_AND_PROFILES;
+    let _ = update(&mut app, Message::ToggleSettings);
+    app.panels.settings.close_sections();
+    let place = app.place_source().place(page);
+    let editor = place
+        .sections
+        .iter()
+        .position(|section| section.id == crate::frontend::settings::PROFILES_EDITOR)
+        .expect("editor");
+    let landing = SettingsMsg::OpenSearchResult(String::from(page), editor, 0);
+    let _ = update(&mut app, Message::Settings(landing));
+    assert_eq!(app.panels.settings.open_section, Some(crate::frontend::settings::PROFILES_EDITOR));
+    assert_eq!(app.panels.settings.profile, 1);
 }

@@ -219,3 +219,90 @@ fn fps_follows_global_until_overridden_and_ignores_stale_replies() {
     assert_eq!(panel.global_fps, Some(60));
     assert_eq!(panel.changed_count(), 0);
 }
+
+#[test]
+fn flag_fits_caption() {
+    use super::view::{FLAG_OFF, FLAG_ON, flag_width};
+    use crate::frontend::ui::{
+        FOLIO_BUTTON_INSET, TYPE_SMALL, UI_FONT, legible_type_scale, measured_line_width,
+    };
+    use crate::i18n::Catalog;
+
+    for tag in ["en-US", "ar-SA", "ja-JP"] {
+        let catalog = Catalog::for_locale(tag);
+        let captions = [catalog.format(FLAG_ON, None), catalog.format(FLAG_OFF, None)];
+        for scale in [1.0, 1.5] {
+            let width = flag_width([&captions[0], &captions[1]], scale);
+            for caption in &captions {
+                let size = TYPE_SMALL * legible_type_scale(scale);
+                let shaped = measured_line_width(caption, size, UI_FONT);
+                assert!(width >= shaped + FOLIO_BUTTON_INSET * scale, "{tag} {caption} {scale}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_kind_builds() {
+    use crate::domain::scene_properties::SceneAlert;
+    let kinds = [
+        ScenePropertyKind::Group,
+        ScenePropertyKind::Text,
+        ScenePropertyKind::Title,
+        ScenePropertyKind::Divider,
+        ScenePropertyKind::Image,
+        ScenePropertyKind::TextInput,
+        ScenePropertyKind::SceneTexture,
+        ScenePropertyKind::Shortcut,
+        ScenePropertyKind::Unsupported,
+        ScenePropertyKind::Range,
+        ScenePropertyKind::GroupEnd,
+    ];
+    let rows = kinds
+        .iter()
+        .enumerate()
+        .map(|(idx, kind)| SceneProperty {
+            alert: Some(SceneAlert::Warning),
+            image: Some("/nonexistent/logo.png".into()),
+            open: true,
+            ..property(&format!("row{idx}"), *kind, ScenePropertyValue::Number(1.0))
+        })
+        .collect();
+    let mut panel = SceneProperties::opening("scene-a", "Scene A");
+    panel.accept("scene-a", 0, &[], rows);
+    assert_eq!(panel.shown_rows().len(), kinds.len() - 1);
+    panel.edit_number("row9");
+    assert_eq!(panel.draft("row9"), Some("1"));
+    let palette = crate::frontend::theme::Palette::default();
+    let _ = super::view::view(&panel, (1366.0, 768.0), 1.0, &palette);
+}
+
+type FieldState = iced::widget::text_input::State<iced::advanced::graphics::text::Paragraph>;
+
+fn field_path(tree: &iced::advanced::widget::Tree) -> Option<Vec<usize>> {
+    if tree.tag == iced::advanced::widget::tree::Tag::of::<FieldState>() {
+        return Some(Vec::new());
+    }
+    tree.children.iter().enumerate().find_map(|(index, child)| {
+        let mut path = field_path(child)?;
+        path.insert(0, index);
+        Some(path)
+    })
+}
+
+#[test]
+fn typing_keeps_field() {
+    let caption =
+        property("caption", ScenePropertyKind::TextInput, ScenePropertyValue::Text("Hi".into()));
+    let mut panel = SceneProperties::opening("scene-a", "Scene A");
+    panel.accept("scene-a", 0, &[], vec![caption]);
+    let palette = crate::frontend::theme::Palette::default();
+    let path = |panel: &SceneProperties| {
+        let view = super::view::view(panel, (1366.0, 768.0), 1.0, &palette);
+        field_path(&iced::advanced::widget::Tree::new(view.as_widget()))
+    };
+    let resting = path(&panel);
+    panel.type_into("caption", "Hello".into());
+    assert!(resting.is_some());
+    assert_eq!(path(&panel), resting);
+}

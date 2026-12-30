@@ -55,14 +55,14 @@ enum ServiceCommand {
     Stop,
 }
 
-#[allow(clippy::struct_field_names)]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Query {
     generation: u64,
     #[serde(rename = "query")]
     text: String,
-    negative_query: Option<String>,
+    #[serde(rename = "negativeQuery")]
+    negative: Option<String>,
     negative_weight: f32,
     top_k: usize,
     score_window: f32,
@@ -75,11 +75,10 @@ struct Query {
     debounce: Duration,
 }
 
-#[allow(clippy::struct_field_names)]
 pub struct SemanticQuery {
     pub generation: u64,
     pub text: String,
-    pub negative_query: Option<String>,
+    pub negative: Option<String>,
     pub exclusions: Vec<String>,
     pub top_k: usize,
     pub max_results: usize,
@@ -91,7 +90,7 @@ impl From<SemanticQuery> for Query {
         Self {
             generation: query.generation,
             text: query.text,
-            negative_query: query.negative_query,
+            negative: query.negative,
             negative_weight: NEGATIVE_WEIGHT,
             top_k: query.top_k,
             score_window: SCORE_WINDOW,

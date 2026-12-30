@@ -26,7 +26,7 @@ impl std::fmt::Debug for BufPool {
 }
 
 impl BufPool {
-    pub fn new(bytes: usize, cap: usize) -> Self {
+    fn new(bytes: usize, cap: usize) -> Self {
         Self {
             state: Mutex::new(PoolState {
                 free: Vec::new(),
@@ -44,18 +44,6 @@ impl BufPool {
 
     pub(crate) fn new_bounded(bytes: usize, cap: usize) -> Self {
         Self { bounded: true, ..Self::new(bytes, cap.max(1)) }
-    }
-
-    pub fn take(&self) -> Vec<u8> {
-        if let Some(mut buf) =
-            self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).free.pop()
-        {
-            buf.clear();
-            buf.resize(self.bytes, 0);
-            buf
-        } else {
-            vec![0u8; self.bytes]
-        }
     }
 
     pub(crate) fn take_bounded(&self) -> Option<Vec<u8>> {

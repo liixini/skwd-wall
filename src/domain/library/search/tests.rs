@@ -1,9 +1,14 @@
 #![cfg(test)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::numeric::*;
-use super::search::*;
+use super::field::*;
+use super::query::*;
+
+fn split_search(text: &str, vocab: &HashSet<String>) -> (Vec<String>, String) {
+    let parsed = parse_search(text, vocab);
+    (parsed.tags, parsed.partial)
+}
 
 #[test]
 fn stem_suffixes() {
@@ -37,27 +42,24 @@ fn fuzzy_match_kinds() {
 
 #[test]
 fn numeric_exact_closed_and_open_ranges() {
-    let query = parse_numeric_query(
+    let query = parse_field_query(
         "width:1920 height:1080..2160 duration:<30s size:>=1.5MiB res:1920x1080..3840x2160",
     );
     assert!(query.is_valid());
     assert_eq!(query.groups().len(), 5);
-    assert_eq!(query.groups()[0][0].field, NumericField::Width);
-    assert_eq!(
-        query.groups()[0][0].constraint,
-        NumericConstraint::Scalar(NumericRange::exact(1920))
-    );
-    assert_eq!(query.groups()[2][0].field, NumericField::Duration);
+    assert_eq!(query.groups()[0][0].field, Field::Width);
+    assert_eq!(query.groups()[0][0].constraint, Constraint::Scalar(NumericRange::exact(1920)));
+    assert_eq!(query.groups()[2][0].field, Field::Duration);
     assert_eq!(
         query.groups()[2][0].constraint,
-        NumericConstraint::Scalar(NumericRange {
+        Constraint::Scalar(NumericRange {
             lower: None,
             upper: Some(NumericBound { value: 30_000, inclusive: false }),
         })
     );
     assert_eq!(
         query.groups()[3][0].constraint,
-        NumericConstraint::Scalar(NumericRange {
+        Constraint::Scalar(NumericRange {
             lower: Some(NumericBound { value: 1_572_864, inclusive: true }),
             upper: None,
         })
@@ -66,15 +68,15 @@ fn numeric_exact_closed_and_open_ranges() {
 
 #[test]
 fn numeric_aliases_or_and_exclusion_are_typed() {
-    let query = parse_numeric_query("w:>1920 or h:>1920 -dur:..10s bytes:1kb..");
+    let query = parse_field_query("w:>1920 or h:>1920 -dur:..10s bytes:1kb..");
     assert!(query.is_valid());
     assert_eq!(query.groups().len(), 3);
     assert_eq!(query.groups()[0].len(), 2);
-    assert_eq!(query.groups()[0][0].field, NumericField::Width);
-    assert_eq!(query.groups()[0][1].field, NumericField::Height);
+    assert_eq!(query.groups()[0][0].field, Field::Width);
+    assert_eq!(query.groups()[0][1].field, Field::Height);
     assert!(query.groups()[1][0].excluded);
-    assert_eq!(query.groups()[1][0].field, NumericField::Duration);
-    assert_eq!(query.groups()[2][0].field, NumericField::FileSize);
+    assert_eq!(query.groups()[1][0].field, Field::Duration);
+    assert_eq!(query.groups()[2][0].field, Field::FileSize);
     assert_eq!(query.chips()[0].label, "width:>1920 OR height:>1920");
 }
 
@@ -96,10 +98,10 @@ fn numeric_boundaries_are_inclusive_or_exclusive_as_written() {
         "duration:<=30s",
         "size:..10MiB",
     ] {
-        assert!(parse_numeric_query(query).matches(&item), "{query}");
+        assert!(parse_field_query(query).matches(&item), "{query}");
     }
     for query in ["width:>1920", "width:<1920", "duration:<30s", "size:>10MiB"] {
-        assert!(!parse_numeric_query(query).matches(&item), "{query}");
+        assert!(!parse_field_query(query).matches(&item), "{query}");
     }
 }
 
@@ -114,7 +116,7 @@ fn malformed_numeric_predicates_fail_closed() {
         "res:1920x",
         "res:3840x2160..1920x1080",
     ] {
-        let query = parse_numeric_query(text);
+        let query = parse_field_query(text);
         assert!(!query.is_valid(), "{text}");
         assert_eq!(query.invalid(), [text]);
         assert!(!query.matches(&crate::domain::library::catalog::Wallpaper::default()));
@@ -127,8 +129,8 @@ fn library_query_keeps_tags_and_numeric_syntax_separate() {
     let vocab = ["forest", "ocean"].into_iter().map(str::to_string).collect();
     let parsed = parse_library_search("forest width:>=1920 | height:>=1920 without ocean", &vocab);
     assert_eq!(parsed.tags, ["forest", "-ocean"]);
-    assert_eq!(parsed.numeric.groups().len(), 1);
-    assert_eq!(parsed.numeric.groups()[0].len(), 2);
+    assert_eq!(parsed.fields.groups().len(), 1);
+    assert_eq!(parsed.fields.groups()[0].len(), 2);
     assert!(parsed.partial.is_empty());
 }
 
@@ -139,15 +141,15 @@ fn workshop_queries_match_exactly() {
         ..Default::default()
     };
     for text in ["1234567890", "id:1234567890", "workshop:1234567890"] {
-        let query = parse_numeric_query(text);
+        let query = parse_field_query(text);
         assert!(query.matches(&item), "{text}");
         assert_eq!(query.query_text(), "workshop:1234567890");
         assert!(!query.matches(&crate::domain::library::catalog::Wallpaper::default()));
-        assert!(!parse_numeric_query("123456789").matches(&item));
+        assert!(!parse_field_query("123456789").matches(&item));
     }
-    assert!(!parse_numeric_query("-1234567890").matches(&item));
+    assert!(!parse_field_query("-1234567890").matches(&item));
     assert!(
-        parse_numeric_query("-1234567890")
+        parse_field_query("-1234567890")
             .matches(&crate::domain::library::catalog::Wallpaper::default())
     );
 }
@@ -156,10 +158,10 @@ fn workshop_queries_match_exactly() {
 fn workshop_query_keeps_tags() {
     let parsed = parse_library_search("forest 1234567890", &vocab());
     assert_eq!(parsed.tags, ["forest"]);
-    assert_eq!(parsed.numeric.query_text(), "workshop:1234567890");
+    assert_eq!(parsed.fields.query_text(), "workshop:1234567890");
     assert!(parsed.partial.is_empty());
     for text in ["id:0", "workshop:later", "workshop:>123", "id:18446744073709551616"] {
-        assert!(!parse_numeric_query(text).is_valid(), "{text}");
+        assert!(!parse_field_query(text).is_valid(), "{text}");
     }
 }
 
@@ -169,7 +171,7 @@ fn workshop_ids_use_u64() {
         we_id: u64::MAX.to_string(),
         ..Default::default()
     };
-    assert!(parse_numeric_query(&u64::MAX.to_string()).matches(&item));
+    assert!(parse_field_query(&u64::MAX.to_string()).matches(&item));
 }
 
 #[test]
@@ -183,10 +185,10 @@ fn numeric_tags_stay_tags() {
     ] {
         let parsed = parse_library_search(text, &vocab);
         assert_eq!(parsed.tags, tags);
-        assert_eq!(parsed.numeric.is_empty(), !text.contains("width:"));
+        assert_eq!(parsed.fields.is_empty(), !text.contains("width:"));
     }
     let explicit = parse_library_search("id:2024", &vocab);
-    assert_eq!(explicit.numeric.query_text(), "workshop:2024");
+    assert_eq!(explicit.fields.query_text(), "workshop:2024");
     assert!(explicit.tags.is_empty());
 }
 
@@ -241,7 +243,7 @@ fn vocab() -> std::collections::HashSet<String> {
 #[test]
 fn locks_completed_words() {
     let vocab = vocab();
-    let (locked, partial) = parse_search("forest gr", &vocab);
+    let (locked, partial) = split_search("forest gr", &vocab);
     assert_eq!(locked, vec!["forest"]);
     assert_eq!(partial, "gr");
 }
@@ -249,7 +251,7 @@ fn locks_completed_words() {
 #[test]
 fn trailing_space_locks() {
     let vocab = vocab();
-    let (locked, partial) = parse_search("forest green ", &vocab);
+    let (locked, partial) = split_search("forest green ", &vocab);
     assert_eq!(locked, vec!["forest", "green"]);
     assert_eq!(partial, "");
 }
@@ -257,7 +259,7 @@ fn trailing_space_locks() {
 #[test]
 fn last_word_partial() {
     let vocab = vocab();
-    let (locked, partial) = parse_search("forest green", &vocab);
+    let (locked, partial) = split_search("forest green", &vocab);
     assert_eq!(locked, vec!["forest", "green"]);
     assert_eq!(partial, "");
 }
@@ -265,7 +267,7 @@ fn last_word_partial() {
 #[test]
 fn negation_locks() {
     let vocab = vocab();
-    let (locked, partial) = parse_search("-ocean ", &vocab);
+    let (locked, partial) = split_search("-ocean ", &vocab);
     assert_eq!(locked, vec!["-ocean"]);
     assert_eq!(partial, "");
 }
@@ -278,11 +280,11 @@ fn free_form_extracts_tags() {
         .collect();
 
     assert_eq!(
-        parse_search("show me an anime woman with a sword", &vocab),
+        split_search("show me an anime woman with a sword", &vocab),
         (vec!["anime".into(), "woman".into(), "sword".into()], String::new())
     );
     assert_eq!(
-        parse_search("I want a rainy city street please", &vocab),
+        split_search("I want a rainy city street please", &vocab),
         (vec!["rainy".into(), "city".into(), "street".into()], String::new())
     );
 }
@@ -293,7 +295,7 @@ fn taxonomy_alias_resolution() {
         ["woman", "art", "ocean", "foggy", "animal"].into_iter().map(str::to_string).collect();
 
     assert_eq!(
-        parse_search("women drawing animals by the sea in mist", &vocab),
+        split_search("women drawing animals by the sea in mist", &vocab),
         (
             vec!["woman".into(), "art".into(), "animal".into(), "ocean".into(), "foggy".into()],
             String::new()
@@ -306,14 +308,14 @@ fn natural_exclusions_win() {
     let vocab = ["forest", "people", "animal", "cat"].into_iter().map(str::to_string).collect();
 
     assert_eq!(
-        parse_search("a forest with no people", &vocab),
+        split_search("a forest with no people", &vocab),
         (vec!["forest".into(), "-people".into()], String::new())
     );
     assert_eq!(
-        parse_search("a cute animal, but not a cat", &vocab),
+        split_search("a cute animal, but not a cat", &vocab),
         (vec!["animal".into(), "-cat".into()], String::new())
     );
-    assert_eq!(parse_search("cat but without cats", &vocab), (vec!["-cat".into()], String::new()));
+    assert_eq!(split_search("cat but without cats", &vocab), (vec!["-cat".into()], String::new()));
 }
 
 #[test]
@@ -361,7 +363,7 @@ fn multi_word_alias_greedy() {
         ["monochrome", "aerial", "sci-fi", "aurora"].into_iter().map(str::to_string).collect();
 
     assert_eq!(
-        parse_search("black and white sci fi from above under northern lights", &vocab),
+        split_search("black and white sci fi from above under northern lights", &vocab),
         (
             vec!["monochrome".into(), "sci-fi".into(), "aerial".into(), "aurora".into()],
             String::new()
@@ -373,10 +375,10 @@ fn multi_word_alias_greedy() {
 fn unmatched_sentence_keeps_cloud() {
     let vocab = vocab();
     assert_eq!(
-        parse_search("something completely unknown please", &vocab),
+        split_search("something completely unknown please", &vocab),
         (Vec::new(), String::new())
     );
-    assert_eq!(parse_search("forest gr", &vocab), (vec!["forest".into()], String::from("gr")));
+    assert_eq!(split_search("forest gr", &vocab), (vec!["forest".into()], String::from("gr")));
 }
 
 fn xs(seed: &mut u64) -> u64 {
@@ -405,10 +407,142 @@ fn unicode_fuzz() {
         let _ = word_stem(&first);
         let _ = edit_distance(&first, &second);
         let _ = fuzzy_match(&first, &second);
-        let (locked, partial) = parse_search(&first, &vocab);
+        let (locked, partial) = split_search(&first, &vocab);
         assert!(
             locked.len() <= first.len() + 1 && partial.len() <= first.len() + 8,
             "input {first:?}"
         );
+        let named = format!("f:\"{first} | -name:{second}");
+        assert!(terms(&named).all(|term| !term.trim().is_empty()), "input {named:?}");
+        let query = parse_library_search(&named, &vocab);
+        let _ = query.fields.matches(&named_item("static:x", &second));
     }
+}
+
+fn named_item(key: &str, name: &str) -> crate::domain::library::catalog::Wallpaper {
+    crate::domain::library::catalog::Wallpaper {
+        key: key.into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn name_terms_match() {
+    let item = named_item(
+        "static:anime/Naruto_Sunset-Dark Forest.PNG",
+        "anime/Naruto_Sunset-Dark Forest.PNG",
+    );
+    for (text, hit) in [
+        ("f:naruto", true),
+        ("F:NARUTO", true),
+        ("file:sunset", true),
+        ("name:png", true),
+        ("f:\"sunset dark\"", true),
+        ("f:dark_forest", true),
+        ("f:naruto-sunset", true),
+        ("f:anime", false),
+        ("f:naruto f:forest", true),
+        ("f:naruto f:ocean", false),
+        ("-f:naruto", false),
+        ("-f:ocean", true),
+        ("f:ocean | f:forest", true),
+        ("f:ocean or f:sky", false),
+        ("f:\"dark fo", true),
+    ] {
+        assert_eq!(parse_field_query(text).matches(&item), hit, "{text}");
+    }
+}
+
+#[test]
+fn any_case_matches() {
+    let item = named_item("static:AbC.jpg", "AbC.jpg");
+    for text in ["f:abc", "f:AbC", "f:ABC", "F:aBc", "f:abc.JPG"] {
+        assert!(parse_field_query(text).matches(&item), "{text}");
+    }
+}
+
+#[test]
+fn greek_turkish_fold() {
+    for (name, text) in [
+        ("ΟΔΟΣ.jpg", "f:ΟΔΟΣ"),
+        ("ΟΔΟΣ.jpg", "f:οδος"),
+        ("ΟΔΟΣ.jpg", "f:οδοσ"),
+        ("οδος.jpg", "f:οδοσ"),
+        ("Σigma.jpg", "f:Σ"),
+        ("ΚΟΣ_2.jpg", "f:\"ΚΟΣ\""),
+        ("İstanbul.jpg", "f:istanbul"),
+        ("İstanbul.jpg", "f:İstanbul"),
+        ("ISTANBUL.jpg", "f:İstanbul"),
+        ("IŞIK.jpg", "f:ışık"),
+        ("ışık.jpg", "f:IŞIK"),
+        ("KAPI.png", "f:kapı"),
+        ("KIŞ.png", "f:kış"),
+        ("kış.png", "f:KIŞ"),
+    ] {
+        let item = named_item(&format!("static:{name}"), name);
+        assert!(parse_field_query(text).matches(&item), "{name} {text}");
+    }
+}
+
+#[test]
+fn engine_titles_whole() {
+    let item = named_item("we:42", "Night City / v2.0");
+    for text in ["f:\"city / v2\"", "f:v2.0", "f:night"] {
+        assert!(parse_field_query(text).matches(&item), "{text}");
+    }
+    let file = named_item("static:Night City / v2.0", "Night City / v2.0");
+    assert!(!parse_field_query("f:night").matches(&file));
+}
+
+#[test]
+fn unicode_names_fold() {
+    let item = named_item("static:Ёлка_Ночь-桜.png", "Ёлка_Ночь-桜.png");
+    for (text, hit) in [("f:\"ЁЛКА НОЧЬ\"", true), ("f:ночь_桜", true), ("f:ёлки", false)]
+    {
+        assert_eq!(parse_field_query(text).matches(&item), hit, "{text}");
+    }
+}
+
+#[test]
+fn quotes_follow_names() {
+    let split = |text| terms(text).collect::<Vec<_>>();
+    assert_eq!(split("f:\"dark forest\" sunset"), ["f:\"dark forest\"", "sunset"]);
+    assert_eq!(split("-name:\"a|b\"|f:c"), ["-name:\"a|b\"", "|", "f:c"]);
+    assert_eq!(split("f:\"open end"), ["f:\"open end"]);
+    assert_eq!(split("\"sunset sky\" w:\"1"), ["\"sunset", "sky\"", "w:\"1"]);
+    assert_eq!(split("f:\"a\"b"), ["f:\"a\"", "b"]);
+}
+
+#[test]
+fn empty_names_ignored() {
+    let vocab = vocab();
+    for text in ["f:", "-f:", "f:\"\"", "f:\"", "f:\" \"", "f:\u{307}", "forest f:"] {
+        let parsed = parse_library_search(text, &vocab);
+        assert!(parsed.fields.is_empty(), "{text}");
+        assert_eq!(parsed.tags, if text.contains("forest") { vec!["forest"] } else { vec![] });
+    }
+}
+
+#[test]
+fn name_labels_round_trip() {
+    for (text, label) in [
+        ("F:\"Dark Forest\"", "f:\"dark forest\""),
+        ("-file:\"dark fo", "-f:\"dark fo\""),
+        ("name:\"naruto\" | f:red", "f:naruto | f:red"),
+    ] {
+        let query = parse_field_query(text);
+        assert_eq!(query.query_text(), label);
+        assert_eq!(parse_field_query(label), query);
+    }
+}
+
+#[test]
+fn names_beside_tags() {
+    let parsed = parse_library_search("f:\"dark forest\" green res:>=2560x1440 f:", &vocab());
+    assert_eq!(parsed.tags, ["green"]);
+    assert_eq!(parsed.fields.groups().len(), 2);
+    assert!(parsed.fields.is_valid());
+    let forest = parse_library_search("f:forest", &vocab());
+    assert!(forest.tags.is_empty());
 }

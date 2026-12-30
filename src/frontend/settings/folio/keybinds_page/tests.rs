@@ -105,6 +105,9 @@ fn press_chip(look: KeyLook, buttons: &[mouse::Button]) -> Vec<Message> {
         owner: 0,
         undivided: false,
         trim: crate::frontend::settings::Trim::None,
+        compact_headers: false,
+        paged: false,
+        portrait: false,
     };
     let chip = Chip { label: String::from("Press a key"), look };
     let cell = ChipCell {

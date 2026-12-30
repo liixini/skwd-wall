@@ -28,3 +28,6 @@ settings-paths-removed-excluded = أُزيل المجلد المستبعد { $pa
 settings-paths-watch-polling = استطلاع
 settings-paths-watch-error = تتعذر القراءة
 settings-paths-watch-error-note = تحقق من أنه موصول وقابل للقراءة. يواصل الاستطلاع المحاولة.
+
+settings-paths-smb-share = مشاركة SMB
+settings-paths-smb-share-desc = حدّد مشاركة SMB مثبّتة مسبقًا لفحصها ومجلداتها الفرعية. تظل المجلدات المستبعدة خارج المكتبة.

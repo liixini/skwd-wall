@@ -1,7 +1,6 @@
-use crate::frontend::animation::EASE;
+use crate::frontend::animation::{EASE, MS_PER_SECOND};
 
-const MAX_STEP: f32 = 0.05;
-const MS_PER_SECOND: f32 = 1_000.0;
+pub(super) const MAX_STEP: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FlipClock {
@@ -37,6 +36,10 @@ impl FlipClock {
         self.target = target;
         self.age = 0.0;
         self.span = self.total * (target - self.x).abs();
+    }
+
+    pub(super) fn hurry(&mut self, seconds: f32) {
+        self.span = self.span.min(self.age + seconds);
     }
 
     pub(super) fn snap(&mut self, value: f32) {

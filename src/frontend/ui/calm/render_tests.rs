@@ -11,7 +11,7 @@ use super::{
 };
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::{UI_FONT, bg_style, box_style, folio_horizontal_rule, label, row, start};
-use crate::i18n::{Script, active_script, set_language};
+use crate::i18n::{Script, active_script, pin_language};
 
 const OUT: &str = "SKWD_CALM_OUT";
 const SCREEN: Size = Size::new(1366.0, 768.0);
@@ -41,6 +41,7 @@ pub(crate) fn board() -> Palette {
         surface_variant: rgb(42, 47, 56),
         surface_container: rgb(29, 33, 40),
         background: rgb(15, 17, 21),
+        background_text: text,
         outline: rgb(138, 145, 156),
         tertiary: rgb(238, 128, 144),
         secondary: rgb(238, 128, 144),
@@ -424,19 +425,16 @@ fn strip(tag: &str) -> Element<'static, Msg> {
 
 pub(super) fn load(tag: &str) {
     let previous = active_script();
-    set_language(tag);
+    pin_language(Some(tag));
     crate::shell::reload_ui_font(previous);
 }
 
 #[test]
 #[ignore = "manual offscreen render of the calm settings kit"]
 fn render_calm_kit() {
-    let out = std::env::var(OUT).expect(OUT);
-    set_language("en-US");
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Latin).into());
+    let [out] = crate::infrastructure::tool_env::tool_env([OUT]);
+    pin_language(Some("en-US"));
+    crate::shell::use_bundled_fonts(Script::Latin);
     crate::frontend::headless::capture(
         SCREEN,
         UI_FONT,
@@ -455,7 +453,7 @@ fn render_calm_kit() {
             || strip(tag),
         );
     }
-    set_language("en-US");
+    pin_language(Some("en-US"));
 }
 
 fn folding(open: bool) -> Element<'static, Msg> {

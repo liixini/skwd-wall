@@ -23,8 +23,14 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
+    #[cfg(not(test))]
     pub fn start(tx: UnboundedSender<Wake>) -> Self {
         Self { transport: Arc::new(Transport::Socket(IpcHandle::start(tx))) }
+    }
+
+    #[cfg(test)]
+    pub fn start(_tx: UnboundedSender<Wake>) -> Self {
+        Self::disconnected()
     }
 
     #[cfg(test)]

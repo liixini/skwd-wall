@@ -9,6 +9,10 @@ const OVERLAP_CHROME: f32 = 90.0;
 const OVERLAP_MIN: f32 = 200.0;
 pub(super) const VERTICAL: &str = "vertical";
 
+pub(in crate::app) fn bar_vertical(config: &Config, mode: Mode) -> bool {
+    config.filter_bar_orientation() == VERTICAL && !matches!(mode, Mode::Sandy | Mode::Lighthouse)
+}
+
 pub(in crate::app) struct LayoutContext<'a> {
     pub config: &'a Config,
     pub viewport: (f32, f32),
@@ -49,9 +53,12 @@ impl<'a> LayoutContext<'a> {
             Mode::Slices | Mode::Depth => self.params.slices.slice_h + SLICE_CHROME,
             Mode::Grid => self.params.grid.total_h() + GRID_CHROME,
             Mode::Hex => self.params.hex.content_h() + HEX_CHROME,
-            Mode::Sandy | Mode::Hand | Mode::Collection => {
-                (self.viewport.1 - OVERLAP_CHROME).max(OVERLAP_MIN)
-            }
+            Mode::Sandy
+            | Mode::Hand
+            | Mode::Collection
+            | Mode::Lighthouse
+            | Mode::Crescents
+            | Mode::Bias => (self.viewport.1 - OVERLAP_CHROME).max(OVERLAP_MIN),
         }
     }
 }

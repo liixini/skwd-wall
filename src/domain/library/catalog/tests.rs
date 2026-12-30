@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use super::catalog::{Catalog, Wallpaper, WallpaperColor, WallpaperKind};
+use std::time::Duration;
+
+use super::model::{Catalog, Footage, Still, Wallpaper, WallpaperColor, WallpaperKind};
 
 fn wallpaper(name: &str) -> Wallpaper {
     Wallpaper { name: name.to_string(), kind: WallpaperKind::Static, ..Wallpaper::default() }
@@ -24,6 +26,66 @@ fn we_video_effective_kind() {
         ..Wallpaper::default()
     };
     assert_eq!(video.effective_kind(), WallpaperKind::Video);
+}
+
+#[test]
+fn footage_sources() {
+    let clip = "/cache/scene-clips/42.mp4";
+    let scene =
+        Wallpaper { kind: WallpaperKind::We, scene_clip: clip.into(), ..Wallpaper::default() };
+    let video = Wallpaper {
+        kind: WallpaperKind::Video,
+        path: String::from("/videos/rain.mp4"),
+        poster_ms: Some(2_040),
+        ..Wallpaper::default()
+    };
+    let engine_video = Wallpaper {
+        kind: WallpaperKind::We,
+        path: String::from("/workshop/7"),
+        video_file: String::from("/workshop/7/loop.mp4"),
+        poster_ms: Some(500),
+        ..Wallpaper::default()
+    };
+    assert_eq!(scene.footage(), Some(Footage { path: clip, start: Duration::ZERO }));
+    assert_eq!(
+        video.footage(),
+        Some(Footage { path: "/videos/rain.mp4", start: Duration::from_millis(2_040) })
+    );
+    assert_eq!(
+        engine_video.footage(),
+        Some(Footage { path: "/workshop/7/loop.mp4", start: Duration::from_millis(500) })
+    );
+}
+
+#[test]
+fn footage_needs_preparation() {
+    let scene = Wallpaper { kind: WallpaperKind::We, ..Wallpaper::default() };
+    let picture =
+        Wallpaper { poster_ms: Some(1), path: String::from("/p.webp"), ..Wallpaper::default() };
+    assert_eq!(scene.footage(), None);
+    assert_eq!(picture.footage(), None);
+}
+
+#[test]
+fn still_sources() {
+    let picture = Wallpaper { path: String::from("/p.webp"), ..Wallpaper::default() };
+    let clip = "/cache/scene-clips/42.mp4";
+    let scene =
+        Wallpaper { kind: WallpaperKind::We, scene_clip: clip.into(), ..Wallpaper::default() };
+    let bare = Wallpaper { kind: WallpaperKind::We, ..Wallpaper::default() };
+    assert_eq!(picture.still(), Some(Still::Picture("/p.webp")));
+    assert_eq!(scene.still(), Some(Still::Frame(Footage { path: clip, start: Duration::ZERO })));
+    assert_eq!(bare.still(), None);
+}
+
+#[test]
+fn posterless_video_starts() {
+    let video = Wallpaper {
+        kind: WallpaperKind::Video,
+        path: String::from("/v.mp4"),
+        ..Wallpaper::default()
+    };
+    assert_eq!(video.footage(), Some(Footage { path: "/v.mp4", start: Duration::ZERO }));
 }
 
 #[test]
@@ -61,6 +123,33 @@ fn wallpaper_identity_keys() {
     };
     assert_eq!(workshop.dedup_key(), "111");
     assert_eq!(workshop.applied_key(), "111");
+
+    let video = Wallpaper {
+        key: String::from("we:222"),
+        name: String::from("renamed scene"),
+        kind: WallpaperKind::Video,
+        ..Wallpaper::default()
+    };
+    assert_eq!(video.dedup_key(), "222");
+}
+
+#[test]
+fn file_name_drops_folders() {
+    let local = Wallpaper {
+        key: String::from("static:art/sub/a.b.png"),
+        name: String::from("art/sub/a.b.png"),
+        ..Wallpaper::default()
+    };
+    assert_eq!(local.file_name(), "a.b.png");
+    assert_eq!(local.title(), "a.b");
+    let workshop = Wallpaper {
+        key: String::from("we:1"),
+        name: String::from("Night / v2.0"),
+        kind: WallpaperKind::Video,
+        ..Wallpaper::default()
+    };
+    assert_eq!(workshop.file_name(), "Night / v2.0");
+    assert_eq!(workshop.title(), "Night / v2.0");
 }
 
 #[test]
@@ -188,4 +277,12 @@ fn backdrop_preserves_animated_sources() {
     assert_eq!(scene.backdrop_source(), "we:3260370312");
     scene.we_id = "123456".into();
     assert_eq!(scene.backdrop_source(), "we:123456");
+}
+
+#[test]
+fn title_drops_extension() {
+    let video =
+        Wallpaper { key: String::from("we:42"), ..wallpaper("arcane jinx edit by ricky.edits") };
+    assert_eq!(video.title(), "arcane jinx edit by ricky.edits");
+    assert_eq!(wallpaper("sub/sunset.png").title(), "sunset");
 }

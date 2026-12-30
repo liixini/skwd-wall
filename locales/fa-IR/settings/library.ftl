@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = وضعیت پایشگر در دسترس �
 settings-library-watch-unknown-desc = این دیمن وضعیت پایش کتابخانه را گزارش نمی‌کند. skwd-walld را به‌روزرسانی یا دوباره راه‌اندازی کنید.
 settings-library-watch-poll-failed-label = بررسی دوره‌ای نمی‌تواند پوشهٔ کتابخانه را بخواند
 settings-library-watch-poll-failed-desc = مطمئن شوید همهٔ پوشه‌های کتابخانهٔ تنظیم‌شده متصل و خواندنی‌اند. بررسی دوره‌ای پس از { $interval } ثانیه دوباره تلاش می‌کند.
-settings-library-watch-polling-label = پشتیبان بررسی دوره‌ای فعال است
-settings-library-watch-polling-desc = پایش بومی برای { $count ->
-    [one] { $count } پوشهٔ کتابخانه
-   *[other] { $count } پوشهٔ کتابخانه
-    } ناموفق بود. هر { $interval } ثانیه حداکثر { $budget } ورودی بررسی می‌شود. آخرین همگام‌سازی موفق: { $convergence }.
+settings-library-watch-polling-label = بررسی دوره‌ای فعال است
+settings-library-watch-polling-desc = هر { $interval } ثانیه تا { $budget } ورودی بررسی می‌شود. آخرین همگام‌سازی موفق: { $convergence }.
 settings-library-watch-recovering-label = پایش بومی بازیابی شد
 settings-library-watch-recovering-desc = پایشگر بومی دوباره فعال است. پیش از آنکه کتابخانه به‌روز اعلام شود، یک پویش کامل انتقالی همچنان در حال اجرا است.
 settings-library-watch-unavailable-label = پایش کتابخانه در دسترس نیست
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] { $count } پنهان درون
    *[other] { $count } پنهان درون
     }
+settings-profiles-copy-name = رونوشت { $name }
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = کپی
 settings-profiles-helm-desc = این را نمایه فعال می‌کند تا چرخش و زمان‌بندی‌ها از آن پیروی کنند.
 settings-profiles-flag-desc = یک انتخابگر در این نمایه باز می‌کند و نمایه فعال را دست نمی‌زند.

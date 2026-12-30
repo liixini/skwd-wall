@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = Bevakarstatus saknas
 settings-library-watch-unknown-desc = Den här demonen rapporterar inte biblioteksbevakningens status. Uppdatera eller starta om skwd-walld.
 settings-library-watch-poll-failed-label = Reservavläsningen kan inte läsa en biblioteksmapp
 settings-library-watch-poll-failed-desc = Kontrollera att alla konfigurerade biblioteksmappar är monterade och läsbara. En ny avläsning görs om { $interval } sekunder.
-settings-library-watch-polling-label = Reservavläsning aktiv
-settings-library-watch-polling-desc = Inbyggd bevakning misslyckades för { $count ->
-    [one] en biblioteksmapp
-   *[other] { $count } biblioteksmappar
-    }. Upp till { $budget } poster kontrolleras med { $interval } sekunders mellanrum. Senaste slutförda synkronisering: { $convergence }.
+settings-library-watch-polling-label = Avläsning aktiv
+settings-library-watch-polling-desc = Upp till { $budget } poster kontrolleras med { $interval } sekunders mellanrum. Senaste slutförda synkronisering: { $convergence }.
 settings-library-watch-recovering-label = Inbyggd bevakning har återhämtats
 settings-library-watch-recovering-desc = Den inbyggda bevakaren är aktiv igen. En fullständig överlämningsskanning pågår innan biblioteket förklaras aktuellt.
 settings-library-watch-unavailable-label = Biblioteksbevakning saknas
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] { $count } dold inuti
    *[other] { $count } dolda inuti
     }
+settings-profiles-copy-name = { $name } kopia
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Kopiera
 settings-profiles-helm-desc = Gör den här till aktiv profil, så att rotation och scheman följer.
 settings-profiles-flag-desc = Öppnar en väljare i den här profilen och lämnar den aktiva ifred.

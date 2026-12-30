@@ -32,6 +32,7 @@ pub fn folder_ledger(
     watch: Option<&LibraryWatchStatus>,
 ) -> FolderLedger {
     let roots = cfg.library_folders();
+    let smb = cfg.smb_folders();
     let scopes = cfg.exclusion_scopes();
     let paths = match kind {
         FolderKind::Source => roots.clone(),
@@ -47,7 +48,8 @@ pub fn folder_ledger(
                 FolderKind::Source => watch_tag(cfg, &path, watch),
                 FolderKind::Excluded => (scope_tag(scopes.get(index), &roots), None),
             };
-            FolderRow { index, key: format!("{}.{index}", kind.key()), path, tag, note }
+            let smb = kind == FolderKind::Source && smb.contains(&cfg.resolved_folder(&path));
+            FolderRow { index, key: format!("{}.{index}", kind.key()), path, smb, tag, note }
         })
         .collect();
     FolderLedger { rows }

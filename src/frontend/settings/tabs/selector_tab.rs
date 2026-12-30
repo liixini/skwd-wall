@@ -1,3 +1,8 @@
+use crate::contracts::picker::{
+    BiasExit, BiasOrigin, BiasSwap, CrescentsExit, LighthouseEdge, LighthouseExit, LighthouseLook,
+    LighthousePreview, LighthouseScroll, LighthouseSlices, LighthouseSwap,
+};
+use crate::contracts::settings::borders::{self, BorderKeys};
 use crate::contracts::settings::corners::{self, CornerKeys};
 use crate::contracts::settings::{
     EFFECT_NAMES, FilterBarVisibility, GraphicsTier, SHOW_SORT_PREFIX, SHOW_TYPE_PREFIX, keys,
@@ -7,6 +12,7 @@ use crate::i18n::{settings_sand_meter_detail, tr, tr_args};
 
 use super::super::corners as corner;
 use super::super::folio::default_text;
+use super::super::folio::number_editor::DEGREES;
 use super::super::tables::motion_speed_options;
 use super::builder::{folder_dropdown_options, type_chip_label};
 use super::{ActionId, Builder, Control};
@@ -16,6 +22,266 @@ const PERCENT: &str = "%";
 const TIMES: &str = "x";
 const HIDDEN_DESC: &str = "settings-filter-visibility-hidden-desc";
 const UNBOUND_DESC: &str = "settings-filter-visibility-hidden-unbound-desc";
+const LIGHTHOUSE: &str = crate::contracts::picker::Mode::Lighthouse.as_key();
+const LIGHTHOUSE_LABEL: &str = "settings-selector-mode-lighthouse";
+const CRESCENTS: &str = crate::contracts::picker::Mode::Crescents.as_key();
+const CRESCENTS_LABEL: &str = "settings-selector-mode-crescents";
+const BIAS: &str = crate::contracts::picker::Mode::Bias.as_key();
+const BAR_STYLE_LABEL: &str = "settings-selector-bar-style-label";
+const BAR_STYLE_DESC: &str = "settings-selector-bar-style-desc";
+const BAR_STYLE_PANEL_DESC: &str = "settings-selector-bar-style-panel-desc";
+pub(in crate::frontend::settings) const BAR_STYLE_INHERIT: &str = "inherit";
+const FACETS_STYLE: &str = "settings-filter-visual-style-facets";
+const SENTENCE_STYLE: &str = "settings-filter-visual-style-sentence";
+const BIAS_LABEL: &str = "settings-selector-mode-bias";
+const BIAS_SWAP: &str = "settings-selector-bias-swap-label";
+const BIAS_SWAP_WORDS: [(&str, &str, &str); 4] = [
+    (
+        BiasSwap::Close.as_key(),
+        "settings-selector-bias-swap-close",
+        "settings-selector-bias-swap-close-desc",
+    ),
+    (
+        BiasSwap::Sweep.as_key(),
+        "settings-selector-bias-swap-sweep",
+        "settings-selector-bias-swap-sweep-desc",
+    ),
+    (
+        BiasSwap::Relay.as_key(),
+        "settings-selector-bias-swap-relay",
+        "settings-selector-bias-swap-relay-desc",
+    ),
+    (
+        BiasSwap::Ripple.as_key(),
+        "settings-selector-bias-swap-ripple",
+        "settings-selector-bias-swap-ripple-desc",
+    ),
+];
+const EXIT_HOME: &str = "settings-selector-exit-home";
+const EXIT_PICKER: &str = "settings-selector-exit-picker";
+const EXIT_PICKER_DESC: &str = "settings-selector-exit-picker-desc";
+const BIAS_EXIT: &str = "settings-selector-bias-exit-label";
+const BIAS_EXIT_WORDS: [(&str, &str, &str); 5] = [
+    (BiasExit::Home.as_key(), EXIT_HOME, "settings-selector-bias-exit-home-desc"),
+    (BiasExit::Picker.as_key(), EXIT_PICKER, EXIT_PICKER_DESC),
+    (
+        BiasExit::Retreat.as_key(),
+        "settings-selector-bias-exit-retreat",
+        "settings-selector-bias-exit-retreat-desc",
+    ),
+    (
+        BiasExit::Cascade.as_key(),
+        "settings-selector-bias-exit-cascade",
+        "settings-selector-bias-exit-cascade-desc",
+    ),
+    (
+        BiasExit::Pass.as_key(),
+        "settings-selector-bias-exit-pass",
+        "settings-selector-bias-exit-pass-desc",
+    ),
+];
+const BIAS_ORIGIN: &str = "settings-selector-bias-origin-label";
+const BIAS_ORIGIN_WORDS: [(&str, &str, &str); 8] = [
+    (
+        BiasOrigin::BottomRight.as_key(),
+        "settings-selector-bias-origin-bottom-right",
+        "settings-selector-bias-origin-bottom-right-desc",
+    ),
+    (
+        BiasOrigin::BottomLeft.as_key(),
+        "settings-selector-bias-origin-bottom-left",
+        "settings-selector-bias-origin-bottom-left-desc",
+    ),
+    (
+        BiasOrigin::TopLeft.as_key(),
+        "settings-selector-bias-origin-top-left",
+        "settings-selector-bias-origin-top-left-desc",
+    ),
+    (
+        BiasOrigin::TopRight.as_key(),
+        "settings-selector-bias-origin-top-right",
+        "settings-selector-bias-origin-top-right-desc",
+    ),
+    (
+        BiasOrigin::Right.as_key(),
+        "settings-selector-bias-origin-right",
+        "settings-selector-bias-origin-right-desc",
+    ),
+    (
+        BiasOrigin::Left.as_key(),
+        "settings-selector-bias-origin-left",
+        "settings-selector-bias-origin-left-desc",
+    ),
+    (
+        BiasOrigin::Top.as_key(),
+        "settings-selector-bias-origin-top",
+        "settings-selector-bias-origin-top-desc",
+    ),
+    (
+        BiasOrigin::Bottom.as_key(),
+        "settings-selector-bias-origin-bottom",
+        "settings-selector-bias-origin-bottom-desc",
+    ),
+];
+const CRESCENTS_PREVIEW: &str = "settings-selector-crescents-preview-label";
+const CRESCENTS_PREVIEW_WORDS: [(&str, &str, &str); 2] = [
+    (
+        LighthousePreview::Selection.as_key(),
+        "settings-selector-crescents-preview-selection",
+        "settings-selector-crescents-preview-selection-desc",
+    ),
+    (
+        LighthousePreview::Everything.as_key(),
+        "settings-selector-crescents-preview-everything",
+        "settings-selector-crescents-preview-everything-desc",
+    ),
+];
+const CRESCENTS_EXIT: &str = "settings-selector-crescents-exit-label";
+const CRESCENTS_EXIT_WORDS: [(&str, &str, &str); 3] = [
+    (CrescentsExit::Home.as_key(), EXIT_HOME, "settings-selector-crescents-exit-home-desc"),
+    (CrescentsExit::Picker.as_key(), EXIT_PICKER, EXIT_PICKER_DESC),
+    (
+        CrescentsExit::Inward.as_key(),
+        "settings-selector-crescents-exit-inward",
+        "settings-selector-crescents-exit-inward-desc",
+    ),
+];
+const BORDER_WORDS: [[&str; 2]; 2] = [
+    ["settings-selector-card-border-label", "settings-selector-card-border-desc"],
+    ["settings-selector-selected-border-label", "settings-selector-selected-border-desc"],
+];
+const LIGHTHOUSE_BORDER_WORDS: [[&str; 2]; 2] = [
+    ["settings-selector-lighthouse-seam-label", "settings-selector-lighthouse-seam-desc"],
+    ["settings-selector-lighthouse-frame-label", "settings-selector-lighthouse-frame-desc"],
+];
+const LIGHTHOUSE_EDGE: [&str; 2] =
+    ["settings-selector-lighthouse-edge-label", "settings-selector-lighthouse-edge-desc"];
+const LIGHTHOUSE_EDGES: [(LighthouseEdge, &str); 4] = [
+    (LighthouseEdge::Bottom, "settings-selector-lighthouse-edge-bottom"),
+    (LighthouseEdge::Top, "settings-selector-lighthouse-edge-top"),
+    (LighthouseEdge::Left, "settings-selector-lighthouse-edge-left"),
+    (LighthouseEdge::Right, "settings-selector-lighthouse-edge-right"),
+];
+const LIGHTHOUSE_SLICES: &str = "settings-selector-lighthouse-slices-label";
+const LIGHTHOUSE_SLICE_WORDS: [(&str, &str, &str); 3] = [
+    (
+        LighthouseSlices::Wide.as_key(),
+        "settings-selector-lighthouse-slices-wide",
+        "settings-selector-lighthouse-slices-wide-desc",
+    ),
+    (
+        LighthouseSlices::Few.as_key(),
+        "settings-selector-lighthouse-slices-few",
+        "settings-selector-lighthouse-slices-few-desc",
+    ),
+    (
+        LighthouseSlices::Even.as_key(),
+        "settings-selector-lighthouse-slices-even",
+        "settings-selector-lighthouse-slices-even-desc",
+    ),
+];
+
+const LIGHTHOUSE_SCROLL: &str = "settings-selector-lighthouse-scroll-label";
+const LIGHTHOUSE_SCROLL_WORDS: [(&str, &str, &str); 4] = [
+    (
+        LighthouseScroll::Steps.as_key(),
+        "settings-selector-lighthouse-scroll-steps",
+        "settings-selector-lighthouse-scroll-steps-desc",
+    ),
+    (
+        LighthouseScroll::Silk.as_key(),
+        "settings-selector-lighthouse-scroll-silk",
+        "settings-selector-lighthouse-scroll-silk-desc",
+    ),
+    (
+        LighthouseScroll::Coast.as_key(),
+        "settings-selector-lighthouse-scroll-coast",
+        "settings-selector-lighthouse-scroll-coast-desc",
+    ),
+    (
+        LighthouseScroll::Cog.as_key(),
+        "settings-selector-lighthouse-scroll-cog",
+        "settings-selector-lighthouse-scroll-cog-desc",
+    ),
+];
+
+const LIGHTHOUSE_LOOK: &str = "settings-selector-lighthouse-look-label";
+const LIGHTHOUSE_LOOK_WORDS: [(&str, &str, &str); 4] = [
+    (
+        LighthouseLook::Plain.as_key(),
+        "settings-selector-lighthouse-look-plain",
+        "settings-selector-lighthouse-look-plain-desc",
+    ),
+    (
+        LighthouseLook::Whip.as_key(),
+        "settings-selector-lighthouse-look-whip",
+        "settings-selector-lighthouse-look-whip-desc",
+    ),
+    (
+        LighthouseLook::Cascade.as_key(),
+        "settings-selector-lighthouse-look-cascade",
+        "settings-selector-lighthouse-look-cascade-desc",
+    ),
+    (
+        LighthouseLook::WhipCascade.as_key(),
+        "settings-selector-lighthouse-look-whip-cascade",
+        "settings-selector-lighthouse-look-whip-cascade-desc",
+    ),
+];
+
+const LIGHTHOUSE_SWAP: &str = "settings-selector-lighthouse-swap-label";
+const LIGHTHOUSE_SWAP_WORDS: [(&str, &str, &str); 3] = [
+    (
+        LighthouseSwap::Classic.as_key(),
+        "settings-selector-lighthouse-swap-classic",
+        "settings-selector-lighthouse-swap-classic-desc",
+    ),
+    (
+        LighthouseSwap::Page.as_key(),
+        "settings-selector-lighthouse-swap-page",
+        "settings-selector-lighthouse-swap-page-desc",
+    ),
+    (
+        LighthouseSwap::Grow.as_key(),
+        "settings-selector-lighthouse-swap-grow",
+        "settings-selector-lighthouse-swap-grow-desc",
+    ),
+];
+
+const LIGHTHOUSE_EXIT: &str = "settings-selector-lighthouse-exit-label";
+const LIGHTHOUSE_EXIT_WORDS: [(&str, &str, &str); 5] = [
+    (LighthouseExit::Home.as_key(), EXIT_HOME, "settings-selector-lighthouse-exit-home-desc"),
+    (LighthouseExit::Picker.as_key(), EXIT_PICKER, EXIT_PICKER_DESC),
+    (
+        LighthouseExit::Lamp.as_key(),
+        "settings-selector-lighthouse-exit-lamp",
+        "settings-selector-lighthouse-exit-lamp-desc",
+    ),
+    (
+        LighthouseExit::Louvre.as_key(),
+        "settings-selector-lighthouse-exit-louvre",
+        "settings-selector-lighthouse-exit-louvre-desc",
+    ),
+    (
+        LighthouseExit::Tumblers.as_key(),
+        "settings-selector-lighthouse-exit-tumblers",
+        "settings-selector-lighthouse-exit-tumblers-desc",
+    ),
+];
+
+const LIGHTHOUSE_PREVIEW: &str = "settings-selector-lighthouse-preview-label";
+const LIGHTHOUSE_PREVIEW_WORDS: [(&str, &str, &str); 2] = [
+    (
+        LighthousePreview::Selection.as_key(),
+        "settings-selector-lighthouse-preview-selection",
+        "settings-selector-lighthouse-preview-selection-desc",
+    ),
+    (
+        LighthousePreview::Everything.as_key(),
+        "settings-selector-lighthouse-preview-everything",
+        "settings-selector-lighthouse-preview-everything-desc",
+    ),
+];
 
 fn corner_rows(builder: &mut Builder<'_>, keys: &CornerKeys) {
     let words = corner::words(corner::style(builder.cfg, keys));
@@ -25,6 +291,111 @@ fn corner_rows(builder: &mut Builder<'_>, keys: &CornerKeys) {
     for (path, label) in keys.values.iter().zip(words.corners) {
         builder.num(tr(label), "", path, PIXELS);
     }
+}
+
+fn border_rows(builder: &mut Builder<'_>, keys: &BorderKeys, words: [[&'static str; 2]; 2]) {
+    for ([label, desc], width) in words.into_iter().zip([keys.card, keys.selected]) {
+        builder.num_setting(tr(label), tr(desc), width, PIXELS);
+    }
+}
+
+fn lighthouse_rows(builder: &mut Builder<'_>) {
+    let cfg = builder.cfg;
+    let edge = LighthouseEdge::from_key(&cfg.text(keys::selector::LIGHTHOUSE_EDGE));
+    builder.chips_current(
+        tr(LIGHTHOUSE_EDGE[0]),
+        tr(LIGHTHOUSE_EDGE[1]),
+        keys::selector::LIGHTHOUSE_EDGE,
+        LIGHTHOUSE_EDGES
+            .iter()
+            .map(|(edge, label)| (edge.as_key().to_string(), tr(label).to_string()))
+            .collect(),
+        edge.as_key().to_string(),
+    );
+    let slices = LighthouseSlices::from_key(&cfg.text(keys::selector::LIGHTHOUSE_SLICES));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_SLICES, keys::selector::LIGHTHOUSE_SLICES],
+        &LIGHTHOUSE_SLICE_WORDS,
+        slices as usize,
+    );
+    let scroll = LighthouseScroll::from_key(&cfg.text(keys::selector::LIGHTHOUSE_SCROLL));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_SCROLL, keys::selector::LIGHTHOUSE_SCROLL],
+        &LIGHTHOUSE_SCROLL_WORDS,
+        scroll as usize,
+    );
+    let look = LighthouseLook::from_key(&cfg.text(keys::selector::LIGHTHOUSE_LOOK));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_LOOK, keys::selector::LIGHTHOUSE_LOOK],
+        &LIGHTHOUSE_LOOK_WORDS,
+        look as usize,
+    );
+    let swap = LighthouseSwap::from_key(&cfg.text(keys::selector::LIGHTHOUSE_SWAP));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_SWAP, keys::selector::LIGHTHOUSE_SWAP],
+        &LIGHTHOUSE_SWAP_WORDS,
+        swap as usize,
+    );
+    let exit = LighthouseExit::from_key(&cfg.text(keys::selector::LIGHTHOUSE_EXIT));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_EXIT, keys::selector::LIGHTHOUSE_EXIT],
+        &LIGHTHOUSE_EXIT_WORDS,
+        exit as usize,
+    );
+    let preview = LighthousePreview::from_key(&cfg.text(keys::selector::LIGHTHOUSE_PREVIEW));
+    worded_chips(
+        builder,
+        [LIGHTHOUSE_PREVIEW, keys::selector::LIGHTHOUSE_PREVIEW],
+        &LIGHTHOUSE_PREVIEW_WORDS,
+        preview as usize,
+    );
+    border_rows(builder, &borders::LIGHTHOUSE, LIGHTHOUSE_BORDER_WORDS);
+}
+
+fn bar_style_row(builder: &mut Builder<'_>, mode: crate::contracts::picker::Mode) {
+    use crate::contracts::picker::Mode;
+    let desc = if mode == Mode::Lighthouse { BAR_STYLE_PANEL_DESC } else { BAR_STYLE_DESC };
+    builder.dropdown(
+        tr(BAR_STYLE_LABEL),
+        tr(desc),
+        mode.bar_style_key(),
+        &[
+            (BAR_STYLE_INHERIT, tr("settings-selector-bar-style-inherit")),
+            (Mode::Slices.as_key(), tr("settings-filter-visual-style-slices")),
+            (Mode::Hex.as_key(), tr("settings-filter-visual-style-hex")),
+            (Mode::Grid.as_key(), tr("settings-filter-visual-style-wall")),
+            (crate::contracts::picker::BAR_FACETS, tr(FACETS_STYLE)),
+            (crate::contracts::picker::BAR_SENTENCE, tr(SENTENCE_STYLE)),
+        ],
+    );
+}
+
+fn bias_rows(builder: &mut Builder<'_>) {
+    let cfg = builder.cfg;
+    let swap = BiasSwap::from_key(&cfg.text(keys::selector::BIAS_SWAP));
+    worded_chips(builder, [BIAS_SWAP, keys::selector::BIAS_SWAP], &BIAS_SWAP_WORDS, swap as usize);
+    let exit = BiasExit::from_key(&cfg.text(keys::selector::BIAS_EXIT));
+    worded_chips(builder, [BIAS_EXIT, keys::selector::BIAS_EXIT], &BIAS_EXIT_WORDS, exit as usize);
+    let origin = BiasOrigin::from_key(&cfg.text(keys::selector::BIAS_ORIGIN));
+    let path = [BIAS_ORIGIN, keys::selector::BIAS_ORIGIN];
+    worded_chips(builder, path, &BIAS_ORIGIN_WORDS, origin as usize);
+}
+
+fn worded_chips(
+    builder: &mut Builder<'_>,
+    [label, path]: [&'static str; 2],
+    words: &[(&'static str, &'static str, &'static str)],
+    picked: usize,
+) {
+    let (current, _, desc) = words[picked];
+    let options =
+        words.iter().map(|(key, name, _)| (key.to_string(), tr(name).to_string())).collect();
+    builder.chips_current(tr(label), tr(desc), path, options, current.to_string());
 }
 
 fn hidden_desc(map: &InputMap) -> String {
@@ -93,6 +464,7 @@ pub(super) fn selector_gated(builder: &mut Builder<'_>) {
     for row in [&HEX_INTENSITY, &HEX_WAVES, &HEX_ORBIT, &WALL_STAGGER, &WALL_BEND, &WALL_RADIUS] {
         gated(builder, row);
     }
+    border_rows(builder, &borders::DEPTH, BORDER_WORDS);
 }
 
 pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
@@ -109,6 +481,11 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
         ],
     );
     builder.toggle(
+        tr("settings-selector-open-on-current-label"),
+        tr("settings-selector-open-on-current-desc"),
+        keys::selector::OPEN_ON_CURRENT,
+    );
+    builder.toggle(
         tr("settings-selector-loop-around-label"),
         tr("settings-selector-loop-around-desc"),
         keys::selector::LOOP_AROUND,
@@ -121,9 +498,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
             path: keys::selector::DISPLAY_MODE.to_string(),
             options: crate::contracts::picker::Mode::ALL
                 .iter()
-                .map(|mode| {
-                    (mode.as_key().to_string(), tr(mode_label_key(mode.as_key())).to_string())
-                })
+                .map(|mode| (mode.as_key().to_string(), tr(mode_label_key(*mode)).to_string()))
                 .collect(),
             current: display_mode.to_string(),
             disabled: Vec::new(),
@@ -153,6 +528,33 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
         keys::selector::SHOW_TYPE_BADGES,
     );
     match mode {
+        LIGHTHOUSE => {
+            builder
+                .card(crate::i18n::text(LIGHTHOUSE_LABEL), tr("settings-selector-lighthouse-desc"));
+            lighthouse_rows(builder);
+        }
+        CRESCENTS => {
+            builder
+                .card(crate::i18n::text(CRESCENTS_LABEL), tr("settings-selector-crescents-desc"));
+            let preview = LighthousePreview::from_key(&cfg.text(keys::selector::CRESCENTS_PREVIEW));
+            worded_chips(
+                builder,
+                [CRESCENTS_PREVIEW, keys::selector::CRESCENTS_PREVIEW],
+                &CRESCENTS_PREVIEW_WORDS,
+                preview as usize,
+            );
+            let exit = CrescentsExit::from_key(&cfg.text(keys::selector::CRESCENTS_EXIT));
+            worded_chips(
+                builder,
+                [CRESCENTS_EXIT, keys::selector::CRESCENTS_EXIT],
+                &CRESCENTS_EXIT_WORDS,
+                exit as usize,
+            );
+        }
+        BIAS => {
+            builder.card(crate::i18n::text(BIAS_LABEL), tr("settings-selector-bias-desc"));
+            bias_rows(builder);
+        }
         "depth" => {
             builder.card(
                 crate::i18n::text("settings-selector-depth-card"),
@@ -205,6 +607,9 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 tr("settings-selector-depth-frame-desc"),
                 keys::selector::DEPTH_SELECTION_FRAME,
             );
+            if builder.cfg.flag(keys::selector::DEPTH_SELECTION_FRAME) {
+                border_rows(builder, &borders::DEPTH, BORDER_WORDS);
+            }
             builder.toggle(
                 tr("settings-selector-shadows-label"),
                 tr("settings-selector-shadows-desc"),
@@ -239,7 +644,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 tr("settings-selector-collection-tilt-label"),
                 tr("settings-selector-collection-tilt-desc"),
                 keys::selector::COLLECTION_TILT,
-                "°",
+                DEGREES,
             );
             builder.num(
                 tr("settings-selector-collection-speed-label"),
@@ -247,6 +652,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::COLLECTION_SPEED,
                 "%",
             );
+            border_rows(builder, &borders::COLLECTION, BORDER_WORDS);
             corner_rows(builder, &corners::COLLECTION);
         }
         "hex" => {
@@ -316,6 +722,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::HEX_GAP_Y,
                 "px",
             );
+            border_rows(builder, &borders::HEX, BORDER_WORDS);
         }
         "wall" | "grid" => {
             builder.card(
@@ -378,6 +785,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::GRID_GAP_Y,
                 "px",
             );
+            border_rows(builder, &borders::GRID, BORDER_WORDS);
             corner_rows(builder, &corners::GRID);
         }
         "hand" => {
@@ -431,13 +839,13 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 tr("settings-selector-hand-fan-angle-label"),
                 tr("settings-selector-hand-fan-angle-desc"),
                 keys::selector::HAND_FAN_ANGLE,
-                "deg",
+                DEGREES,
             );
             builder.num(
                 tr("settings-selector-hand-fan-roll-label"),
                 tr("settings-selector-hand-fan-roll-desc"),
                 keys::selector::HAND_FAN_ROLL,
-                "deg",
+                DEGREES,
             );
             builder.num(
                 tr("settings-selector-hand-arch-label"),
@@ -451,6 +859,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::HAND_SKEW,
                 "px",
             );
+            border_rows(builder, &borders::HAND, BORDER_WORDS);
             corner_rows(builder, &corners::HAND);
             builder.num(
                 tr("settings-selector-hand-perspective-label"),
@@ -755,6 +1164,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::SANDY_RING_HOLD,
                 "ms",
             );
+            border_rows(builder, &borders::SANDY, BORDER_WORDS);
         }
         _ => {
             builder.card(crate::i18n::text("settings-selector-slice-size-card"), "");
@@ -816,6 +1226,7 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
                 keys::selector::SLICE_WOBBLE_STRENGTH,
                 "%",
             );
+            border_rows(builder, &borders::SLICES, BORDER_WORDS);
             builder.card(crate::i18n::text("settings-selector-corners-card"), "");
             corner_rows(builder, &corners::SLICES);
         }
@@ -899,17 +1310,22 @@ pub(super) fn selector_cards(builder: &mut Builder<'_>, mode: &str) {
         keys::video_preview::DELAY_MS,
         "ms",
     );
+    bar_style_row(builder, crate::contracts::picker::Mode::from_key(mode));
 }
 
-fn mode_label_key(mode: &str) -> &'static str {
+pub(crate) const fn mode_label_key(mode: crate::contracts::picker::Mode) -> &'static str {
+    use crate::contracts::picker::Mode;
     match mode {
-        "hex" => "settings-selector-mode-hex",
-        "wall" => "settings-selector-mode-wall",
-        "sandy" => "settings-selector-mode-sandy",
-        "hand" => "settings-selector-mode-hand",
-        "depth" => "settings-selector-mode-depth",
-        "collection" => "settings-selector-mode-collection",
-        _ => "settings-selector-mode-slices",
+        Mode::Slices => "settings-selector-mode-slices",
+        Mode::Hex => "settings-selector-mode-hex",
+        Mode::Grid => "settings-selector-mode-wall",
+        Mode::Sandy => "settings-selector-mode-sandy",
+        Mode::Hand => "settings-selector-mode-hand",
+        Mode::Depth => "settings-selector-mode-depth",
+        Mode::Collection => "settings-selector-mode-collection",
+        Mode::Lighthouse => LIGHTHOUSE_LABEL,
+        Mode::Crescents => CRESCENTS_LABEL,
+        Mode::Bias => BIAS_LABEL,
     }
 }
 
@@ -965,7 +1381,6 @@ pub(super) fn heaviness(vertices: u32) -> &'static str {
 
 pub(super) fn tab_filter(builder: &mut Builder<'_>, folders: &[String]) {
     builder.card(crate::i18n::text("arrange-title"), tr("arrange-settings-desc"));
-    builder.action("", tr("arrange-settings-desc"), ActionId::ArrangePicker, tr("arrange-entry"));
     builder.text_field(
         tr("arrange-order-values"),
         tr("arrange-order-desc"),
@@ -988,6 +1403,8 @@ pub(super) fn tab_filter(builder: &mut Builder<'_>, folders: &[String]) {
             "slices" | "sandy" => "slices",
             "hex" => "hex",
             "wall" => "wall",
+            crate::contracts::picker::BAR_FACETS => crate::contracts::picker::BAR_FACETS,
+            crate::contracts::picker::BAR_SENTENCE => crate::contracts::picker::BAR_SENTENCE,
             _ => "match",
         };
     builder.dropdown_cur(
@@ -999,6 +1416,8 @@ pub(super) fn tab_filter(builder: &mut Builder<'_>, folders: &[String]) {
             ("slices", tr("settings-filter-visual-style-slices")),
             ("hex", tr("settings-filter-visual-style-hex")),
             ("wall", tr("settings-filter-visual-style-wall")),
+            (crate::contracts::picker::BAR_FACETS, tr(FACETS_STYLE)),
+            (crate::contracts::picker::BAR_SENTENCE, tr(SENTENCE_STYLE)),
         ],
         visual_style.to_string(),
     );

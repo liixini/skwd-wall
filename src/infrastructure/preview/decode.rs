@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -86,6 +86,11 @@ struct Queues {
     closed: bool,
 }
 
+struct Taken {
+    job: Job,
+    epoch: u64,
+}
+
 struct PoolState {
     queues: Mutex<Queues>,
     cv: Condvar,
@@ -98,6 +103,7 @@ struct PoolState {
     last_wake: Mutex<Instant>,
     dirty: AtomicBool,
     in_flight: AtomicUsize,
+    epoch: AtomicU64,
     tx: UnboundedSender<Wake>,
     read_pool: Arc<BufPool>,
 }
@@ -142,11 +148,10 @@ impl DecodePool {
             last_wake: Mutex::new(now.checked_sub(WAKE_COALESCE + WAKE_COALESCE).unwrap_or(now)),
             dirty: AtomicBool::new(false),
             in_flight: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
             tx,
             read_pool: Arc::new(BufPool::new_bounded(NEAR_CONTAINER_BYTES, workers)),
         });
-        // Workers own state, but only clients keep the pool open. Install the
-        // shutdown guard before spawning so partial startup also releases workers.
         let pool = Self { _shutdown: Arc::new(PoolShutdown(state.clone())), state: state.clone() };
         for idx in 0..workers {
             let worker_state = state.clone();
@@ -167,6 +172,17 @@ impl DecodePool {
         }
         drop(queues);
         self.state.cv.notify_one();
+    }
+
+    pub fn reset(&self) {
+        {
+            let mut queues = self.state.queues.lock().unwrap_or_else(PoisonError::into_inner);
+            queues.visible.clear();
+            queues.backfill.clear();
+            self.state.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.drain_done();
+        self.drain_cancelled();
     }
 
     pub fn drain_done(&self) -> DrainedDecodes {
@@ -204,14 +220,21 @@ impl DecodePool {
     }
 }
 
+fn deliver<T>(state: &PoolState, sink: &Mutex<Vec<T>>, epoch: u64, entry: T) {
+    let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.epoch.load(Ordering::Acquire) == epoch {
+        sink.push(entry);
+    }
+}
+
 fn worker_loop(state: &PoolState) {
-    while let Some(job) = next_job(state) {
+    while let Some(Taken { job, epoch }) = next_job(state) {
         state.in_flight.fetch_add(1, Ordering::AcqRel);
         if job.tier == 1
             && !state.wanted.lock().unwrap_or_else(PoisonError::into_inner).contains(&job.store_idx)
         {
             state.in_flight.fetch_sub(1, Ordering::AcqRel);
-            state.cancelled.lock().unwrap_or_else(PoisonError::into_inner).push(job.store_idx);
+            deliver(state, &state.cancelled, epoch, job.store_idx);
             state.dirty.store(true, Ordering::Relaxed);
             wake(state);
             continue;
@@ -234,9 +257,9 @@ fn worker_loop(state: &PoolState) {
             && !state.wanted.lock().unwrap_or_else(PoisonError::into_inner).contains(&job.store_idx)
         {
             drop(result);
-            state.cancelled.lock().unwrap_or_else(PoisonError::into_inner).push(job.store_idx);
+            deliver(state, &state.cancelled, epoch, job.store_idx);
         } else {
-            publish(state, &job, result);
+            publish(state, &job, epoch, result);
         }
         state.in_flight.fetch_sub(1, Ordering::AcqRel);
         state.dirty.store(true, Ordering::Relaxed);
@@ -244,24 +267,21 @@ fn worker_loop(state: &PoolState) {
     }
 }
 
-fn next_job(state: &PoolState) -> Option<Job> {
+fn next_job(state: &PoolState) -> Option<Taken> {
     let mut queues = state.queues.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         if queues.closed {
             return None;
         }
-        if let Some(job) = queues.visible.pop_back() {
-            return Some(job);
-        }
-        if let Some(job) = queues.backfill.pop_front() {
-            return Some(job);
+        if let Some(job) = queues.visible.pop_back().or_else(|| queues.backfill.pop_front()) {
+            return Some(Taken { job, epoch: state.epoch.load(Ordering::Acquire) });
         }
         force_wake(state);
         queues = state.cv.wait(queues).unwrap_or_else(PoisonError::into_inner);
     }
 }
 
-fn publish(state: &PoolState, job: &Job, result: Result<Decoded, String>) {
+fn publish(state: &PoolState, job: &Job, epoch: u64, result: Result<Decoded, String>) {
     match result {
         Ok(mut decoded) => {
             let (data, compressed, recycle) = if job.tier == 2 && job.compressed && !decoded.blocks
@@ -274,7 +294,7 @@ fn publish(state: &PoolState, job: &Job, result: Result<Decoded, String>) {
                     decoded.recycle.take(),
                 )
             };
-            state.uploads.lock().unwrap_or_else(PoisonError::into_inner).push(Upload {
+            let upload = Upload {
                 tier: job.tier,
                 layer: job.layer,
                 x: job.x,
@@ -284,19 +304,18 @@ fn publish(state: &PoolState, job: &Job, result: Result<Decoded, String>) {
                 compressed,
                 data,
                 recycle,
-            });
-            state
-                .done
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(DecodeDone { store_idx: job.store_idx, tier: job.tier });
+            };
+            deliver(state, &state.uploads, epoch, upload);
+            let done = DecodeDone { store_idx: job.store_idx, tier: job.tier };
+            deliver(state, &state.done, epoch, done);
         }
         Err(err) => {
-            state.failed.lock().unwrap_or_else(PoisonError::into_inner).push(DecodeFailed {
+            let failed = DecodeFailed {
                 store_idx: job.store_idx,
                 tier: job.tier,
                 error: format!("{}: {err}", job.path),
-            });
+            };
+            deliver(state, &state.failed, epoch, failed);
         }
     }
 }

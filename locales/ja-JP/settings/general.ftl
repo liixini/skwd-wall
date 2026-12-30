@@ -52,6 +52,8 @@ settings-general-include-we-label = Wallpaper Engine を含める
 settings-general-include-we-desc = Wallpaper Engine のアイテムをランダムプールに含めます。
 settings-general-favourites-only-label = お気に入りのみ
 settings-general-favourites-only-desc = ランダムプールをお気に入りの壁紙に限定します。
+settings-general-no-repeat-label = 繰り返しなし
+settings-general-no-repeat-desc = プール内のすべての壁紙が一巡するまで、ランダム選択は同じ壁紙を選びません。
 
 settings-general-apply-picker-monitor-label = ピッカーのモニターだけに適用
 settings-general-apply-picker-monitor-desc = ピッカーを開いたモニターに壁紙を適用します。「ディスプレイを選択」で別のモニターも選べます。

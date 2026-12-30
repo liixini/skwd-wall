@@ -82,18 +82,7 @@ fn toggled(count: usize) -> FakeSettingsSource {
 
 fn state(name: &str, cfg: FakeSettingsSource, statuses: Vec<OutputStatus>) -> FitState {
     let connected = !statuses.is_empty();
-    FitState {
-        name: name.to_string(),
-        cfg,
-        weather: None,
-        statuses,
-        drawing: None,
-        playback: None,
-        connected,
-        apps: None,
-        backends: Vec::new(),
-        sddm: Vec::new(),
-    }
+    FitState { name: name.to_string(), cfg, statuses, connected, ..FitState::default() }
 }
 
 pub(super) fn states() -> Vec<FitState> {
@@ -115,7 +104,7 @@ pub(super) fn states() -> Vec<FitState> {
 #[test]
 #[ignore = "manual offscreen render of the Home place"]
 fn render_home() {
-    let out = localized();
+    let (out, _gpu) = localized();
     let changed = Some(SectionId::new(HOME, CHANGED));
     let at = |key| Some(SectionId::new(HOME, key));
     let shots = [

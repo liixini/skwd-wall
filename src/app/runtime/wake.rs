@@ -5,8 +5,9 @@ use crate::infrastructure::preview::DecodeFailed;
 use crate::infrastructure::runtime::Wake;
 use crate::rendering::scene::atlas::AtlasMap;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending};
+
+const CARDS_FAILED: &str = "picker-gpu-cards-failed";
 
 impl App {
     pub(in crate::app) fn handle_wake(&mut self, wake: Wake) -> bool {
@@ -32,6 +33,46 @@ impl App {
                 crate::app::update::strand::delivered(self, desktop);
                 true
             }
+            Wake::Sharp(store, lane, picture) => {
+                crate::app::helpers::sharp::delivered(self, store, lane, picture);
+                true
+            }
+            Wake::Footage(token) => crate::app::helpers::footage::delivered(self, token),
+            Wake::Shown(token) => self.scene.card_shown(token),
+            Wake::Compiled(outcome) => {
+                if outcome.is_ok() {
+                    self.scene.hold_cards(false);
+                    self.runtime_state.last_tick = None;
+                }
+                if let Err(error) = outcome {
+                    self.show_toast(crate::i18n::tr_args!(CARDS_FAILED, error => error));
+                }
+                true
+            }
+            Wake::WeAssets(key, missing) => {
+                if self.runtime_state.we_assets.answer(key, missing) {
+                    self.show_toast(crate::i18n::tr(crate::app::helpers::WE_ASSETS_MISSING));
+                }
+                let scene = self.workshop_dir();
+                self.panels.settings.we_assets_missing = self.we_assets_missing(&scene);
+                true
+            }
+            Wake::Graphics => {
+                self.sync_picker_preview();
+                true
+            }
+            Wake::Saved => {
+                self.saves_settled();
+                true
+            }
+            Wake::Mirror(id, result) => {
+                crate::app::helpers::lighthouse::delivered(self, id, result);
+                true
+            }
+            Wake::Portrait(asked, portrait) => {
+                crate::app::helpers::handover::delivered(self, asked, portrait);
+                true
+            }
             Wake::Decoded => {
                 self.drain_decodes();
                 true
@@ -40,13 +81,24 @@ impl App {
                 self.on_browser_preview_decoded(&key, generation, size, result);
                 true
             }
-            Wake::EffectSrc { card, source, rgba, w, h } => {
+            Wake::EffectSrc { card, source, rgba, w, h, original } => {
                 if let Some(effects) = self.panels.effects.as_mut()
                     && effects.matches_source(card, &source)
                 {
+                    effects.set_crop_size(original);
                     effects.set_source_texture_arc(rgba, w, h);
                 }
                 true
+            }
+            Wake::Desk { source, rgba, size } => {
+                crate::app::update::arrange::desk::delivered(self, &source, rgba, size);
+                true
+            }
+            Wake::Still { generation, rgba, size } => {
+                crate::app::update::still_delivered(self, generation, rgba, size)
+            }
+            Wake::Display { source, rgba, size } => {
+                crate::app::update::settings_displays::delivered(self, &source, rgba, size)
             }
             Wake::Semantic(result) => {
                 self.apply_semantic_result(result);
@@ -57,6 +109,11 @@ impl App {
                 false
             }
         }
+    }
+
+    fn saves_settled(&mut self) {
+        crate::app::update::arrange::saved(self);
+        crate::app::update::layouts_saved(self);
     }
 
     fn drain_decodes(&mut self) {

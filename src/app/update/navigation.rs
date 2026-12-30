@@ -1,12 +1,18 @@
 use std::time::{Duration, Instant};
 
 use iced::Task;
+use serde_json::json;
+use wall_proto::random_deal::{self, DealtKeys};
+use wall_proto::rpc;
 
 use crate::frontend::nav::{Ends, grid_step, step};
+use crate::frontend::scene::glide::{BACKLOG, Input};
 use crate::frontend::scene::layout::Mode;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{
+    App, Message, Pending, apply_task, browser_key_nav, browser_select, open_effects, pick_task,
+    toggle_favourite,
+};
 use super::browser::browser_apply_current;
 use super::effects::effects_nav;
 use super::update_inner;
@@ -15,6 +21,9 @@ use crate::app::helpers::browser_wraps;
 const WHEEL_REST: Duration = Duration::from_millis(250);
 
 fn ends(app: &App, armed: bool) -> Ends {
+    if app.scene.mode == Mode::Lighthouse || app.scene.mode.nests() {
+        return Ends::Loop;
+    }
     if app.config.loop_around() && app.scene.connected() { Ends::Loop } else { gated(app, armed) }
 }
 
@@ -34,14 +43,33 @@ fn hand_nav_closes_flip(app: &mut App) -> bool {
     false
 }
 
-pub(super) fn wheel(app: &mut App, amount: f32) -> Task<Message> {
+pub(super) fn wheel(app: &mut App, amount: f32, swiped: bool) -> Task<Message> {
     if !hand_nav_closes_flip(app) && (app.detail_open() || app.menu_capturing()) {
         return Task::none();
     }
     app.scene.close_collection();
     arm_wheel(app);
+    if app.scene.mode == Mode::Bias && app.input.mods.ctrl {
+        if take_wheel_arm(app) {
+            app.scene.zoom_bias(amount.signum() as i32);
+            app.retick();
+        }
+        return Task::none();
+    }
+    if app.scene.lighthouse_glides() {
+        glide_wheel(app, amount, swiped);
+        app.retick();
+        return Task::none();
+    }
     match app.scene.mode {
-        Mode::Slices | Mode::Depth | Mode::Sandy | Mode::Hand | Mode::Collection => {
+        Mode::Slices
+        | Mode::Depth
+        | Mode::Sandy
+        | Mode::Hand
+        | Mode::Collection
+        | Mode::Lighthouse
+        | Mode::Crescents
+        | Mode::Bias => {
             let steps = app.scene.slice_steps(amount);
             let ends = if steps == 0 { Ends::Stop } else { wheel_ends(app) };
             app.scene.slice_move(steps, app.library_session.filtered.len(), ends);
@@ -54,6 +82,39 @@ pub(super) fn wheel(app: &mut App, amount: f32) -> Task<Message> {
     }
     app.retick();
     Task::none()
+}
+
+fn glide_wheel(app: &mut App, amount: f32, swiped: bool) {
+    let count = app.library_session.filtered.len();
+    let at = app.runtime_state.clock.now();
+    if swiped {
+        app.scene.glide(Input::Touch(-amount), at, count);
+        return;
+    }
+    let steps = app.scene.slice_steps(amount);
+    let dir = -(steps.signum() as f32);
+    for _ in 0..steps.unsigned_abs() {
+        if app.scene.glide_owed() * dir >= BACKLOG {
+            break;
+        }
+        app.scene.glide(Input::Key(dir), at, count);
+    }
+}
+
+pub(super) fn glide_up(app: &mut App) {
+    if app.input.steer.take().is_some() {
+        let at = app.runtime_state.clock.now();
+        app.scene.glide(Input::Up, at, app.library_session.filtered.len());
+        app.retick();
+    }
+}
+
+pub(super) fn glide_lift(app: &mut App) {
+    let at = app.runtime_state.clock.now();
+    if app.scene.lift_glide(at, app.library_session.filtered.len()) {
+        log::debug!("lighthouse: finger lifted");
+        app.retick();
+    }
 }
 
 pub(super) fn arm_wheel(app: &mut App) {
@@ -100,6 +161,14 @@ pub(super) fn key_step(app: &mut App, delta: i32) -> Task<Message> {
     }
     app.scene.kb_nav = true;
     let count = app.library_session.filtered.len();
+    if app.scene.lighthouse_glides() {
+        let dir = delta as f32;
+        let input = if app.input.held { Input::Repeat(dir) } else { Input::Key(dir) };
+        app.input.steer.clone_from(&app.input.last);
+        app.scene.glide(input, app.runtime_state.clock.now(), count);
+        app.retick();
+        return Task::none();
+    }
     if let Some(next) = step(app.scene.current, delta, count, loops(app)) {
         app.scene.set_current(next, count);
         app.retick();
@@ -109,7 +178,7 @@ pub(super) fn key_step(app: &mut App, delta: i32) -> Task<Message> {
 
 fn page_step(scene: &crate::app::scene::SceneCore) -> usize {
     let stride = match scene.mode {
-        Mode::Grid => scene.gp.cols.max(1),
+        Mode::Grid => scene.grid_capacity().0.max(1),
         Mode::Hex => scene.hp.rows.max(1),
         _ => 1,
     };
@@ -174,7 +243,6 @@ pub(super) fn random_other(count: usize, current: usize, seed: u64) -> usize {
 }
 
 pub(super) fn apply_random(app: &mut App) -> Task<Message> {
-    use std::hash::BuildHasher;
     if app.menu_capturing() || app.detail_open() {
         return Task::none();
     }
@@ -182,10 +250,44 @@ pub(super) fn apply_random(app: &mut App) -> Task<Message> {
     if count == 0 {
         return Task::none();
     }
-    let seed = std::collections::hash_map::RandomState::new().hash_one(std::time::Instant::now());
-    let target = random_other(count, app.scene.current, seed);
+    if app.config.flag_default_config(skwd_config::keys::general::RANDOM_NO_REPEAT) {
+        if !app.daemon.pending.values().any(|kind| matches!(kind, Pending::RandomDealt)) {
+            app.call_tracked(rpc::WALL_RANDOM_DEALT, json!({}), Pending::RandomDealt);
+        }
+        return Task::none();
+    }
+    let target = random_other(count, app.scene.current, random_seed());
+    jump_and_apply(app, target)
+}
+
+pub(crate) fn apply_drawn(app: &mut App, dealt: &DealtKeys) -> Task<Message> {
+    if app.menu_capturing() || app.detail_open() || app.scene.exiting() {
+        return Task::none();
+    }
+    let items = &app.library_session.library.catalog().items;
+    let keys: Vec<Option<&str>> = app
+        .library_session
+        .filtered
+        .iter()
+        .map(|&store| Some(items[store as usize].key.as_str()))
+        .collect();
+    let Some(drawn) = random_deal::draw(&keys, dealt, random_seed()) else {
+        return Task::none();
+    };
+    for take in &drawn.takes {
+        app.daemon.client.call(rpc::WALL_RANDOM_TAKE, json!(take));
+    }
+    jump_and_apply(app, drawn.index)
+}
+
+fn random_seed() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(std::time::Instant::now())
+}
+
+fn jump_and_apply(app: &mut App, target: usize) -> Task<Message> {
     app.scene.kb_nav = true;
-    app.scene.set_current(target, count);
+    app.scene.set_current(target, app.library_session.filtered.len());
     app.retick();
     apply_task(app, target)
 }
@@ -194,22 +296,29 @@ pub(super) fn apply_current(app: &mut App) -> Task<Message> {
     if app.source_browser.browser.is_some() {
         return browser_apply_current(app);
     }
-    if app.panels.effects.as_ref().is_some_and(|eff| {
-        eff.mode() == crate::frontend::effects::EffectsMode::Studio && eff.has_effects_page()
-    }) {
-        return update_inner(app, Message::Effects(crate::frontend::effects::EffectsMsg::Apply));
+    if let Some(eff) = app.panels.effects.as_ref()
+        && eff.mode() == crate::frontend::effects::EffectsMode::Studio
+        && eff.has_effects_page()
+    {
+        let msg = if eff.crop_focused() {
+            crate::frontend::effects::CropAction::Open.into()
+        } else {
+            Message::Effects(crate::frontend::effects::EffectsMsg::Apply)
+        };
+        return update_inner(app, msg);
     }
     if app.menu_capturing() {
         return Task::none();
     }
-    apply_task(app, app.scene.current)
+    app.scene.land_glide(app.library_session.filtered.len());
+    pick_task(app, app.scene.current)
 }
 
 pub(super) fn key_favourite(app: &mut App) -> Task<Message> {
     if app.menu_capturing() {
         return Task::none();
     }
-    toggle_favourite(app, app.scene.flipped().unwrap_or(app.scene.current));
+    toggle_favourite(app, app.scene.flipped().unwrap_or_else(|| app.acting()));
     Task::none()
 }
 
@@ -225,6 +334,18 @@ pub(super) fn key_reveal(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
+pub(super) fn peek(app: &mut App, held: bool) -> Task<Message> {
+    if held && app.menu_capturing() {
+        return Task::none();
+    }
+    app.input.peek = if held { app.input.last.clone() } else { None };
+    if app.scene.peek(held) {
+        app.chrome.bar.cache.repaint();
+        app.retick();
+    }
+    Task::none()
+}
+
 pub(super) fn key_flip(app: &mut App) -> Task<Message> {
     if app.menu_capturing() {
         return Task::none();
@@ -237,12 +358,15 @@ pub(super) fn key_flip(app: &mut App) -> Task<Message> {
     if app.library_session.filtered.is_empty() {
         return Task::none();
     }
-    let idx = app.scene.current;
+    let idx = app.acting();
     match app.scene.mode {
         Mode::Slices | Mode::Depth | Mode::Hand => app.scene.toggle_flip(idx),
         Mode::Sandy => {
             app.scene.sandy_settle_now();
-            app.scene.toggle_flip(app.scene.current);
+            app.scene.toggle_flip(idx);
+        }
+        Mode::Lighthouse | Mode::Crescents | Mode::Bias => {
+            app.scene.flip_back(app.library_session.filtered.len());
         }
         _ => {
             let rect = app
@@ -252,7 +376,7 @@ pub(super) fn key_flip(app: &mut App) -> Task<Message> {
                 .iter()
                 .find(|hit| hit.index == idx)
                 .map(|hit| [hit.cx, hit.cy, hit.hw, hit.hh]);
-            if let Some(rect) = rect {
+            if rect.is_some() {
                 app.scene.open_detail(idx, rect);
             }
         }
@@ -285,7 +409,7 @@ fn effects_target(app: &mut App) -> Option<usize> {
     if app.menu_capturing() || app.library_session.filtered.is_empty() {
         return None;
     }
-    Some(app.scene.flipped().unwrap_or(app.scene.current))
+    Some(app.scene.flipped().unwrap_or_else(|| app.acting()))
 }
 
 pub(super) fn key_row(app: &mut App, delta: i32) -> Task<Message> {
@@ -308,7 +432,7 @@ pub(super) fn key_row(app: &mut App, delta: i32) -> Task<Message> {
             let ends = gated(app, !app.input.held);
             step(cur % rows, delta, rows.min(count.saturating_sub(top)), ends).map(|row| top + row)
         }
-        Mode::Grid => grid_step(cur, delta, app.scene.gp.cols, count, loops(app)),
+        Mode::Grid => grid_step(cur, delta, app.scene.grid_capacity().0, count, loops(app)),
         _ => None,
     };
     if let Some(next) = next {

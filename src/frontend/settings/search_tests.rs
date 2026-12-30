@@ -1,22 +1,24 @@
 use super::*;
 use crate::contracts::settings::SettingsSource;
-use crate::frontend::settings::RuntimeStatus;
-use crate::frontend::settings::place;
 use crate::frontend::settings::test_source::FakeSettingsSource;
+use crate::frontend::settings::{RuntimeStatus, place};
 
 fn source<'a>(cfg: &'a dyn SettingsSource, runtime: RuntimeStatus<'a>) -> PlaceSource<'a> {
-    PlaceSource { cfg, themes: &[], folders: &[], analysis: "", backends: &[], runtime }
+    PlaceSource {
+        cfg,
+        themes: &[],
+        folders: &[],
+        model_task: &crate::contracts::settings::ModelTask::Idle,
+        backends: &[],
+        runtime,
+    }
 }
 
 const BROAD: &str = "a";
 const ROTATE: &str = "rotate";
-const ASLEEP: &str = "awww";
-const HEX_QUERY: &str = "hex rows";
-const HEX_MODE: &str = "hex";
-const SLICES_MODE: &str = "slices";
 
 fn find(query: &str, cfg: &dyn SettingsSource) -> Vec<SettingsSearchResult> {
-    search_settings(query, source(cfg, RuntimeStatus::default()))
+    search_settings(query, &source(cfg, RuntimeStatus::default()))
 }
 
 #[test]
@@ -24,11 +26,11 @@ fn search_aliases_across_tabs() {
     let cfg = FakeSettingsSource::default();
     let battery = find("laptop power", &cfg);
     assert!(!battery.is_empty());
-    assert!(battery.iter().any(|result| result.tab == "system"));
+    assert!(battery.iter().any(|result| result.tab.starts_with("system-")));
     let frame_rate = find("frame rate", &cfg);
     assert!(frame_rate.iter().any(|result| result.title.to_lowercase().contains("fps")));
     let engine = find("we workshop", &cfg);
-    assert!(engine.iter().any(|result| result.tab == "wallpapers"));
+    assert!(engine.iter().any(|result| result.tab.starts_with("wallpapers-")));
 }
 
 #[test]
@@ -41,7 +43,9 @@ fn page_sections_searchable() {
     ] {
         let results = find(query, &cfg);
         assert!(
-            results.iter().any(|result| result.tab == "library" && result.section_title == title),
+            results.iter().any(|result| {
+                result.tab == "library-folders-and-profiles" && result.section_title == title
+            }),
             "{query}"
         );
     }
@@ -64,10 +68,17 @@ fn search_registered_pack() {
         ..Status::default()
     };
     let runtime = RuntimeStatus { drawing: Some(&status), ..RuntimeStatus::default() };
-    let results = search_settings("Choose processing files", source(&cfg, runtime));
+    let results = search_settings("Choose processing files", &source(&cfg, runtime));
     let result = results
         .iter()
-        .find(|result| result.title == crate::i18n::tr("settings-drawing-pack-action-label"))
+        .find(|result| {
+            result.setting.as_ref().is_some_and(|row| {
+                matches!(
+                    row.control,
+                    Control::ActionBtn { id: super::super::ActionId::ChooseDrawingPack, .. }
+                )
+            })
+        })
         .unwrap();
     let place = source(&cfg, runtime).place(&result.tab);
     assert!(matches!(
@@ -81,8 +92,8 @@ fn nested_source_controls_match() {
     let cfg = FakeSettingsSource::default();
     for query in ["show apply button", "SHOW APPLY BUTTON", "Show Apply button"] {
         let results = find(query, &cfg);
-        assert_eq!(results.len(), 5, "{query}");
-        assert!(results.iter().all(|result| result.tab == "sources"));
+        assert_eq!(results.len(), 6, "{query}");
+        assert!(results.iter().all(|result| result.tab.starts_with("sources-")));
     }
 }
 
@@ -110,7 +121,7 @@ fn hit(title: &str, score: u32, hidden: bool) -> SettingsSearchResult {
         value: String::new(),
         setting: None,
         home: None,
-        wake: None,
+        studio: None,
         elsewhere: false,
         score,
         hidden,
@@ -126,76 +137,12 @@ fn hidden_ranks_after_visible() {
 }
 
 #[test]
-fn hidden_labels_match() {
-    use place::WALLPAPERS;
-
-    let cfg = FakeSettingsSource::default();
-    crate::i18n::with_language("en-US", || {
-        let src = source(&cfg, RuntimeStatus::default());
-        let places = src.places();
-        let home = src.place(WALLPAPERS);
-        let sleepers = src.asleep(WALLPAPERS, &home.sections);
-        let wakes: Vec<_> = sleepers.iter().map(|sleeper| sleeper.wakes).collect();
-        let lands = |wake: &str| {
-            places
-                .iter()
-                .flat_map(|place| &place.sections)
-                .flat_map(Section::rows)
-                .any(|row| row.control.path() == Some(wake))
-        };
-        let landed: Vec<_> = sleepers.iter().filter(|sleeper| lands(sleeper.wakes)).collect();
-        assert!(landed.len() > 1);
-        for sleeper in landed {
-            let hits = scan(&sleeper.row.title, &places, src);
-            let own: Vec<_> = hits
-                .iter()
-                .filter(|hit| {
-                    hit.wake.is_some() && hit.tab != place::LAYOUT && hit.title == sleeper.row.title
-                })
-                .collect();
-            assert!(!own.is_empty(), "{}", sleeper.row.title);
-            for hit in own {
-                let place = src.place(&hit.tab);
-                assert_eq!(hit.tab_label, place.title);
-                assert_eq!(hit.section_title, place.sections[hit.section].title);
-                let row =
-                    place.sections[hit.section].row(hit.row).and_then(|row| row.control.path());
-                assert!(row.is_some_and(|path| wakes.contains(&path)), "{}", hit.title);
-            }
-        }
-    });
-}
-
-#[test]
 fn results_capped_counted() {
     let cfg = FakeSettingsSource::default();
-    let hits = search_hits(BROAD, source(&cfg, RuntimeStatus::default()));
+    let shown = source(&cfg, RuntimeStatus::default());
+    let hits = search_hits(BROAD, &search_index(&shown), &shown);
     assert_eq!(hits.shown.len(), RESULT_LIMIT);
     assert!(hits.total > RESULT_LIMIT);
-}
-
-#[test]
-fn parked_ranks_hidden() {
-    use crate::contracts::settings::keys;
-
-    let off = FakeSettingsSource::default().with_flag(keys::semantic::ENABLED, false);
-    let found = crate::i18n::with_language("en-US", || find("Active model", &off));
-    let model = found.iter().find(|hit| hit.title == "Active model").expect("model");
-    assert!(model.hidden);
-    assert!(model.live().is_some(), "parked stays editable");
-    let on = FakeSettingsSource::default().with_flag(keys::semantic::ENABLED, true);
-    let found = crate::i18n::with_language("en-US", || find("Active model", &on));
-    assert!(!found.iter().find(|hit| hit.title == "Active model").expect("model").hidden);
-}
-
-#[test]
-fn asleep_names_waker() {
-    let cfg = FakeSettingsSource::default().with_niri(true);
-    let found = crate::i18n::with_language("en-US", || find(ASLEEP, &cfg));
-    let hit = found.iter().find(|hit| hit.wake.is_some()).expect("asleep");
-    assert!(hit.live().is_none());
-    assert!(hit.setting.is_some());
-    assert!(hit.home.is_none());
 }
 
 #[test]
@@ -205,13 +152,9 @@ fn niri_only_on_niri() {
     let title = |cfg: &FakeSettingsSource| {
         let src = source(cfg, RuntimeStatus::default());
         let places = src.places();
-        let found = scan("overview", &places, src);
-        found.iter().any(|hit| {
-            hit.setting.as_ref().and_then(|row| row.control.path())
-                == Some(keys::niri::OVERVIEW_MODE)
-        }) || found
-            .iter()
-            .any(|hit| hit.tab == place::WALLPAPERS && hit.section_title.contains("iri"))
+        let found = scan("overview", &places);
+        let _ = keys::niri::OVERVIEW_MODE;
+        found.iter().any(|hit| hit.title == "Overview mode")
     };
     crate::i18n::with_language("en-US", || {
         assert!(title(&FakeSettingsSource::default().with_niri(true)));
@@ -236,10 +179,10 @@ fn reread_keeps_order() {
 
     let on = FakeSettingsSource::default().with_flag(keys::general::RANDOM_ROTATE, true);
     let off = FakeSettingsSource::default().with_flag(keys::general::RANDOM_ROTATE, false);
-    let mut results = search_hits(ROTATE, source(&on, RuntimeStatus::default())).shown;
+    let mut results = search_settings(ROTATE, &source(&on, RuntimeStatus::default()));
     let order: Vec<_> = results.iter().map(|hit| hit.title.clone()).collect();
     assert!(!order.is_empty());
-    assert!(reread_settings(&mut results, source(&off, RuntimeStatus::default())));
+    assert!(reread_settings(&mut results, &source(&off, RuntimeStatus::default())));
     let after: Vec<_> = results.iter().map(|hit| hit.title.clone()).collect();
     assert_eq!(order, after);
     let flipped = results.iter().any(|hit| {
@@ -272,50 +215,152 @@ fn mode_cfg(mode: &str) -> FakeSettingsSource {
         .with_text(crate::contracts::settings::keys::selector::DISPLAY_MODE, mode)
 }
 
-fn hex_rows(cfg: &FakeSettingsSource) -> Vec<SettingsSearchResult> {
-    search_hits(HEX_QUERY, source(cfg, RuntimeStatus::default())).shown
-}
-
 #[test]
-fn wake_flips_both_ways() {
+fn lighthouse_rows_searchable() {
+    use crate::contracts::settings::keys::selector as sel;
+
     crate::i18n::with_language("en-US", || {
-        let asleep = mode_cfg(SLICES_MODE);
-        let live = mode_cfg(HEX_MODE);
-        let mut results = hex_rows(&asleep);
-        let slept = results.iter().filter(|hit| hit.wake.is_some()).count();
-        assert!(slept > 0);
-        assert!(reread_settings(&mut results, source(&live, RuntimeStatus::default())));
-        assert!(results.iter().all(|hit| hit.wake.is_none()));
-        assert!(results.iter().filter_map(SettingsSearchResult::live).count() >= slept);
-        assert!(reread_settings(&mut results, source(&asleep, RuntimeStatus::default())));
-        assert_eq!(results.iter().filter(|hit| hit.wake.is_some()).count(), slept);
+        for (query, path) in [
+            ("screen edge", sel::LIGHTHOUSE_EDGE),
+            ("wide pick", sel::LIGHTHOUSE_SLICES),
+            ("coast", sel::LIGHTHOUSE_SCROLL),
+            ("cascade", sel::LIGHTHOUSE_LOOK),
+            ("turn the page", sel::LIGHTHOUSE_SWAP),
+            ("everything in view", sel::LIGHTHOUSE_PREVIEW),
+        ] {
+            let hit = find(query, &mode_cfg("lighthouse"))
+                .into_iter()
+                .find(|hit| hit.studio.as_deref() == Some(path))
+                .expect(query);
+            let opens = matches!(hit.open(), SettingsMsg::FindInStudio(found) if found == path);
+            assert!(opens, "{query}");
+            assert!(hit.live().is_none(), "{query}");
+        }
     });
 }
 
 #[test]
-fn wake_updates_crumb() {
+fn moved_rows_open_studio() {
+    use crate::contracts::settings::keys::filter_bar as bar;
+
     crate::i18n::with_language("en-US", || {
-        let mut results = hex_rows(&mode_cfg(SLICES_MODE));
-        let slept = results.iter().position(|hit| hit.wake.is_some()).expect("asleep");
-        let before = results[slept].section_title.clone();
-        reread_settings(&mut results, source(&mode_cfg(HEX_MODE), RuntimeStatus::default()));
-        let home = source(&mode_cfg(HEX_MODE), RuntimeStatus::default()).place(&results[slept].tab);
-        assert_eq!(results[slept].section_title, home.sections[results[slept].section].title);
-        assert_ne!(results[slept].section_title, before);
+        let found = find("shape filter", &FakeSettingsSource::default());
+        let hit = found.iter().find(|hit| hit.studio.is_some()).expect("studio hit");
+        assert_eq!(hit.studio.as_deref(), Some(bar::SHOW_ORIENT));
+        assert_eq!(hit.tab_label, "Layout");
+        assert_eq!(hit.section_title, "Buttons");
+        assert!(!found.iter().any(|hit| hit.studio.is_none() && hit.title == "Shape filter"));
     });
 }
 
 #[test]
-fn asleep_value_refreshes() {
+fn search_composes_once() {
+    use crate::frontend::settings::places::OLD_PLACES;
+    let cfg = FakeSettingsSource::default();
+    let froms = super::super::pages::CATEGORIES.iter().flat_map(|category| category.pages);
+    let olds: std::collections::HashSet<_> = froms.flat_map(|page| page.from).collect();
+    let before = OLD_PLACES.with(std::cell::Cell::get);
+    let _ = find("mute", &cfg);
+    assert_eq!(OLD_PLACES.with(std::cell::Cell::get) - before, olds.len());
+}
+
+fn landed(hit: &SettingsSearchResult, places: &[Place]) -> Option<String> {
+    let place = places.iter().find(|place| place.key == hit.tab)?;
+    let row = place.sections.get(hit.section)?.row(hit.row)?;
+    row.control.path().map(str::to_string)
+}
+
+fn page_title(places: &[Place], path: &str) -> Option<String> {
+    let rows = places.iter().flat_map(|place| &place.sections).flat_map(Section::rows);
+    rows.into_iter().find(|row| row.control.path() == Some(path)).map(|row| row.title.clone())
+}
+
+#[test]
+fn sleepers_found_on_pages() {
     use crate::contracts::settings::keys;
 
+    let configs = [
+        FakeSettingsSource::default(),
+        FakeSettingsSource::default().with_niri(true),
+        FakeSettingsSource::default().with_flag(keys::transition::PREVIEW, false),
+        FakeSettingsSource::default().with_flag(keys::wallpaper::MUTE, true),
+    ];
     crate::i18n::with_language("en-US", || {
-        let first = mode_cfg(SLICES_MODE).with_text(keys::selector::HEX_ROWS, "3");
-        let second = mode_cfg(SLICES_MODE).with_text(keys::selector::HEX_ROWS, "9");
-        let mut results = hex_rows(&first);
-        let slept = results.iter().position(|hit| hit.wake.is_some()).expect("asleep");
-        let before = results[slept].value.clone();
-        reread_settings(&mut results, source(&second, RuntimeStatus::default()));
-        assert_ne!(results[slept].value, before);
+        for cfg in &configs {
+            let src = source(cfg, RuntimeStatus::default());
+            let places = src.places();
+            for old in [place::LAYOUT, place::WALLPAPERS, place::COLOURS] {
+                for sleeper in src.asleep(old, &src.old_place(old).sections) {
+                    let path = sleeper.row.control.path().expect("path");
+                    let off_niri = path.starts_with("niri.") && !cfg.is_niri();
+                    if off_niri || path == keys::matugen::SCHEME_TYPE {
+                        continue;
+                    }
+                    let title = page_title(&places, path).expect(path);
+                    let hits = scan(&title, &places);
+                    let own = hits.iter().find(|hit| landed(hit, &places).as_deref() == Some(path));
+                    assert!(own.is_some_and(|hit| !hit.hidden), "{path}");
+                }
+            }
+        }
     });
+}
+
+fn previewing(on: bool) -> FakeSettingsSource {
+    FakeSettingsSource::default()
+        .with_flag(crate::contracts::settings::keys::transition::PREVIEW, on)
+}
+
+fn preview_hits(cfg: &FakeSettingsSource) -> Vec<SettingsSearchResult> {
+    crate::i18n::with_language("en-US", || find("preview frame rate", cfg))
+}
+
+fn preview_fps(results: &[SettingsSearchResult]) -> Option<&SettingsSearchResult> {
+    use crate::contracts::settings::keys::transition::PREVIEW_FPS;
+    results.iter().find(|hit| hit.live().and_then(|row| row.control.path()) == Some(PREVIEW_FPS))
+}
+
+#[test]
+fn preview_off_stays_live() {
+    let mut results = preview_hits(&previewing(false));
+    let before = results.len();
+    assert!(preview_fps(&results).is_some());
+    let on = previewing(true);
+    assert!(reread_settings(&mut results, &source(&on, RuntimeStatus::default())));
+    assert_eq!(results.len(), before);
+    assert!(preview_fps(&results).is_some());
+}
+
+#[test]
+fn preview_value_refreshes() {
+    use crate::contracts::settings::keys::transition::PREVIEW_FPS;
+
+    let first = previewing(false).with_text(PREVIEW_FPS, "24");
+    let second = previewing(false).with_text(PREVIEW_FPS, "48");
+    let mut results = preview_hits(&first);
+    let before = preview_fps(&results).expect("fps").value.clone();
+    reread_settings(&mut results, &source(&second, RuntimeStatus::default()));
+    assert_ne!(preview_fps(&results).expect("fps").value, before);
+}
+
+#[test]
+fn muted_volume_editable() {
+    use crate::contracts::settings::keys;
+
+    let muted = FakeSettingsSource::default().with_flag(keys::wallpaper::MUTE, true);
+    let found = crate::i18n::with_language("en-US", || find("Wallpaper volume", &muted));
+    let volume = found.iter().find(|hit| hit.title == "Wallpaper volume").expect("volume");
+    assert_eq!(volume.tab, "wallpapers-sound");
+    assert!(volume.live().is_some());
+}
+
+#[test]
+fn key_hit_label() {
+    use crate::contracts::settings::keys::keybind;
+    let cfg = FakeSettingsSource::default().with_text(keybind::LAYOUT_STUDIO, "shift+l");
+    let hits = find("open layout", &cfg);
+    let hit = hits.iter().find(|hit| hit.title == "Open Layout").expect("key hit");
+    assert_eq!(hit.value, "Shift+L");
+    let unset = find("open layout", &FakeSettingsSource::default());
+    assert!(unset.iter().any(|hit| hit.value == "Shift+L"));
 }

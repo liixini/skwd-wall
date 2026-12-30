@@ -20,18 +20,15 @@ const OPEN_GRACE: Duration = Duration::from_secs(2);
 const OPEN_POLL: Duration = Duration::from_millis(50);
 
 pub fn show(path: &Path) -> Result<Option<Child>, String> {
-    let shown = Command::new(DBUS_SEND)
-        .args(SHOW_ITEMS)
-        .arg(format!("{URI_LIST}{}", file_uri(path)))
-        .arg(STARTUP_ID)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    if super::handoff::intercepted(super::handoff::Handoff::Reveal) {
+        return Ok(None);
+    }
+    let shown = show_items(path).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if shown.is_ok_and(|status| status.success()) {
         return Ok(None);
     }
     let folder = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    let mut opener = Command::new(XDG_OPEN)
+    let mut opener = super::own_env::restore(&mut Command::new(XDG_OPEN))
         .arg(folder)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -47,6 +44,15 @@ pub fn show(path: &Path) -> Result<Option<Child>, String> {
         }
     }
     Ok(Some(opener))
+}
+
+fn show_items(path: &Path) -> Command {
+    let mut command = Command::new(DBUS_SEND);
+    super::own_env::restore(&mut command)
+        .args(SHOW_ITEMS)
+        .arg(format!("{URI_LIST}{}", file_uri(path)))
+        .arg(STARTUP_ID);
+    command
 }
 
 fn file_uri(path: &Path) -> String {

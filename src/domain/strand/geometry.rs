@@ -47,6 +47,10 @@ impl Rect {
     }
 }
 
+pub fn slide(start: f32, size: f32, limit: f32, margin: f32) -> f32 {
+    fit(start + size / 2.0, size / 2.0 + margin, limit) - size / 2.0
+}
+
 pub fn fit(centre: f32, half: f32, size: f32) -> f32 {
     if 2.0 * half >= size { size / 2.0 } else { centre.clamp(half, size - half) }
 }

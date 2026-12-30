@@ -52,6 +52,8 @@ settings-general-include-we-label = Inkludera Wallpaper Engine
 settings-general-include-we-desc = Tillåt Wallpaper Engine-objekt i slumppoolen.
 settings-general-favourites-only-label = Endast favoriter
 settings-general-favourites-only-desc = Begränsa slumppoolen till favoritmarkerade bakgrundsbilder.
+settings-general-no-repeat-label = Inga upprepningar
+settings-general-no-repeat-desc = Slumpvalet går igenom hela poolen innan någon bakgrundsbild återkommer.
 
 settings-general-apply-picker-monitor-label = Använd bara väljarens skärm
 settings-general-apply-picker-monitor-desc = Använd bakgrunden på skärmen där väljaren öppnades. Välj skärmar kan fortfarande rikta den till andra skärmar.

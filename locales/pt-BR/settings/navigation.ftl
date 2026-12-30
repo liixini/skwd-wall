@@ -57,13 +57,9 @@ settings-tab-note-displays = Veja o que cada tela está mostrando, mude o posici
 settings-tab-note-sources = Escolha onde novos papéis de parede podem ser encontrados e baixados.
 settings-tab-note-automation = Execute agendamentos e comandos em torno das trocas de papel de parede.
 settings-tab-note-theme = Escolha como as cores do papel de parede são aplicadas ao resto da área de trabalho.
-settings-studio-preview = Prévia do layout
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Buscar configurações
-settings-studio-title = Ajustar { $mode }
-settings-studio-intro = Escolha uma família de layout e depois ajuste o layout inteiro ou cartões individuais.
-settings-studio-back = < Configurações
 settings-control-enabled = Ativado
 settings-control-disabled = Desativado
 settings-control-confirm = Confirmar { $label }
@@ -115,14 +111,12 @@ settings-place-bar = Barra e busca
 settings-place-wallpapers = Papéis de parede
 settings-place-keybinds = Atalhos
 settings-place-system = Sistema
-settings-place-note-home = Cada configuração está a uma busca de distância. As alterações são salvas na hora.
 settings-place-note-bar = A barra de filtros acima do seletor e como a busca de papéis de parede começa.
 settings-place-note-wallpapers = O que cada tela mostra e como ela reproduz, soa e descansa.
 settings-place-note-colours = De onde vem a cor, como ela fica e para onde vai, de cima para baixo.
 settings-place-note-library = Suas pastas, quem vê cada uma e os arquivos que o Skwd guarda.
 settings-place-note-automation = O que acontece sem você: rotação, agendas, inicialização e seus próprios comandos.
 settings-place-note-system = Desempenho do seletor, bateria, idioma e ajuda.
-settings-place-index-home = Busque em tudo ou comece pelo que você mais usa.
 settings-place-index-layout = Como o seletor é formado, onde fica e como abre.
 settings-place-index-bar = Escolha filtros, opções de busca, modelos semânticos e quais painéis ficam visíveis.
 settings-place-index-library = Locais, perfis, miniaturas, caches e recuperação.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } e { $fourth }
         [many] { $first }, { $second }, { $third } e outros
     }
+settings-studio-open = Abrir Layout

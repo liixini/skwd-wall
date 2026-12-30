@@ -24,3 +24,6 @@ settings-paths-removed-excluded = Tog bort den uteslutna mappen { $path }
 settings-paths-watch-polling = Avsöker
 settings-paths-watch-error = Kan inte läsas
 settings-paths-watch-error-note = Kontrollera att den är monterad och läsbar. Avsökningen fortsätter att försöka.
+
+settings-paths-smb-share = SMB-delning
+settings-paths-smb-share-desc = Markera en redan monterad SMB-delning för rekursiv sökning. Undantagna mappar tas fortfarande inte med i biblioteket.

@@ -2,23 +2,27 @@
 #[path = "automation_tests.rs"]
 mod tests;
 
+use crate::contracts::daemon::WeatherState;
 use crate::contracts::settings::{SettingsSource, keys};
 use crate::i18n::{text, tr};
 
 use super::category::AUTOMATION;
 use super::places::{
     Bind, Choice, NO_SLOTS, PlaceSource, SUMMARY_JOINER, bind, column, legacy, listed, marked,
-    note, noted, rows, spoken, switched, take, unfold,
+    note, noted, rows, spoken, switched, take, unfold, warned,
 };
 use super::tables::{WEATHER_CONDITIONS, WEATHER_MODE_KEY, WEATHER_MODES, WEATHER_REVIEW_KEY};
-use super::tabs::{WEATHER_CATEGORIES, WEATHER_QUERIES, take_card, take_control_paths};
+pub(super) use super::tabs::WEATHER_STATUS;
+use super::tabs::{
+    WEATHER_CATEGORIES, WEATHER_QUERIES, WEATHER_SPOT, placeless, take_card, take_control_paths,
+};
 use super::{ActionId, Control, Form, Group, GroupKind, Look, Note, Row, Section, SectionId};
 
 pub(super) const ROTATION: &str = "settings-section-random-rotation";
-const SCHEDULE: &str = "settings-section-schedule";
-const LOCATION: &str = "settings-automation-location";
-const STARTUP: &str = "settings-automation-startup";
-const COMMANDS: &str = "settings-automation-commands";
+pub(super) const SCHEDULE: &str = "settings-section-schedule";
+pub(super) const LOCATION: &str = "settings-automation-location";
+pub(super) const STARTUP: &str = "settings-automation-startup";
+pub(super) const COMMANDS: &str = "settings-automation-commands";
 const LOCATION_CARD: &str = "settings-section-location-weather";
 const STARTUP_CARD: &str = "settings-section-startup-notifications";
 const BEHAVIOUR_CARD: &str = "settings-section-post-apply-behaviour";
@@ -37,6 +41,10 @@ const COMMAND_COUNT: &str = "settings-automation-command-count";
 const COMMANDS_SAY: &str = "settings-automation-commands-say";
 const PENDING: &str = "settings-outdoors-pending-desc";
 const HELD: &str = "settings-outdoors-held-desc";
+const NOWHERE_SAY: &str = "settings-automation-weather-nowhere";
+const NOWHERE: &str = "settings-weather-state-no-location";
+const UNREACHED_SAY: &str = "settings-automation-weather-unreached";
+const STUCK_SAY: &str = "settings-automation-weather-stuck";
 const INTERVAL_HINT: &str = "settings-automation-interval-hint";
 const POOL_HEADING: &str = "settings-automation-pool-heading";
 const TIMING: &str = "settings-automation-timing";
@@ -121,11 +129,17 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
 
 fn rotation(cfg: &dyn SettingsSource, mut card: Vec<Row>) -> Section {
     let master = take_control_paths(&mut card, &[keys::general::RANDOM_ROTATE]).pop();
-    let interval = rows(&mut card, &[(keys::general::RANDOM_INTERVAL, Some(INTERVAL_HINT))]);
+    let timing = rows(
+        &mut card,
+        &[
+            (keys::general::RANDOM_INTERVAL, Some(INTERVAL_HINT)),
+            (keys::general::RANDOM_NO_REPEAT, None),
+        ],
+    );
     let pool = pool(cfg);
     let section = Section {
         master,
-        groups: vec![column(Some(POOL_HEADING), noted(card, None)), column(Some(TIMING), interval)],
+        groups: vec![column(Some(POOL_HEADING), noted(card, None)), column(Some(TIMING), timing)],
         ..Section::new(
             SectionId::new(AUTOMATION, ROTATION),
             tr(ROTATION),
@@ -226,6 +240,48 @@ fn review(source: &PlaceSource<'_>) -> Row {
     menu(REVIEW_TITLE, WEATHER_REVIEW_KEY, options, current)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trouble {
+    Nowhere,
+    Unreached,
+    Stuck,
+}
+
+impl Trouble {
+    fn say(self) -> &'static str {
+        match self {
+            Self::Nowhere => NOWHERE_SAY,
+            Self::Unreached => UNREACHED_SAY,
+            Self::Stuck => STUCK_SAY,
+        }
+    }
+}
+
+fn trouble(source: &PlaceSource<'_>, mode: &str) -> Option<Trouble> {
+    if mode == WEATHER_MODES[0] || source.runtime.weather_pending {
+        return None;
+    }
+    if placeless(source.cfg) {
+        return Some(Trouble::Nowhere);
+    }
+    match source.runtime.weather?.status {
+        WeatherState::NoLocation => Some(Trouble::Nowhere),
+        WeatherState::Unavailable => Some(Trouble::Unreached),
+        WeatherState::Missing | WeatherState::SearchUnavailable => Some(Trouble::Stuck),
+        WeatherState::Disabled
+        | WeatherState::Loading
+        | WeatherState::Unmapped
+        | WeatherState::Empty
+        | WeatherState::Active
+        | WeatherState::Paused => None,
+    }
+}
+
+fn titled(rows: &mut Vec<Row>, title: &'static str) -> Option<String> {
+    let at = rows.iter().position(|row| row.title == tr(title))?;
+    Some(rows.remove(at).desc)
+}
+
 fn display(row: Row, notes: &mut Vec<String>) -> Row {
     let Control::StackBar { summary, rows, .. } = row.control else {
         return row;
@@ -275,11 +331,23 @@ fn location(source: &PlaceSource<'_>, rows: Vec<Row>) -> Section {
         .zip(MODE_LABELS)
         .map(|(mode, label)| ((*mode).to_string(), tr(label).to_string()))
         .collect();
-    head.push(menu(MODE_TITLE, WEATHER_MODE_KEY, options, mode(cfg, following)));
-    let mut notes = Vec::new();
+    let mode = mode(cfg, following);
+    head.push(menu(MODE_TITLE, WEATHER_MODE_KEY, options, mode));
+    let trouble = trouble(source, mode);
+    let mut told: Vec<Row> = Vec::new();
     for row in take(&mut rows, |control| matches!(control, Control::Static)) {
-        notes.push(note(&row));
+        if told.iter().all(|seen| seen.title != row.title) {
+            told.push(row);
+        }
     }
+    let mut state = titled(&mut told, WEATHER_STATUS);
+    if placeless(cfg) {
+        titled(&mut told, WEATHER_SPOT);
+    }
+    if trouble == Some(Trouble::Nowhere) {
+        state = Some(tr(NOWHERE).to_string());
+    }
+    let mut notes: Vec<String> = told.iter().map(note).collect();
     let reviews = take(&mut rows, |control| {
         matches!(control, Control::ActionBtn { id: ActionId::ReviewWeather(_), .. })
     });
@@ -319,19 +387,24 @@ fn location(source: &PlaceSource<'_>, rows: Vec<Row>) -> Section {
         let line = transition.into_iter().chain(retheme).chain(footer).collect();
         groups.push(Group::new(GroupKind::Lines, None, noted(line, None)));
     }
+    if trouble.is_none() {
+        notes.splice(0..0, state.take());
+    }
     if source.runtime.weather_pending {
         notes.insert(0, tr(PENDING).to_string());
     }
+    if !notes.is_empty() {
+        let status = tr(WEATHER_STATUS).to_string();
+        let row = Row::of(status, notes.join(SUMMARY_JOINER), Control::Static);
+        groups.push(column(None, vec![row]));
+    }
     let id = SectionId::new(AUTOMATION, LOCATION);
     let desc = tr("settings-automation-location-desc");
-    let mut composed =
-        spoken(Section { head, groups, ..Section::new(id, tr(LOCATION), desc) }, |section| {
-            bind(section, LOCATION_SAY, &PLACE_SLOTS, &[])
-        });
-    if !notes.is_empty() {
-        composed.say.notes.push(notes.join(SUMMARY_JOINER));
+    let section = Section { head, groups, ..Section::new(id, tr(LOCATION), desc) };
+    if let Some(trouble) = trouble {
+        return warned(section, tr(trouble.say()).to_string(), state.into_iter().collect());
     }
-    composed
+    spoken(section, |section| bind(section, LOCATION_SAY, &PLACE_SLOTS, &[]))
 }
 
 fn startup(cfg: &dyn SettingsSource, mut rows: Vec<Row>) -> Section {

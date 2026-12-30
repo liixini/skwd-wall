@@ -10,7 +10,6 @@ settings-search-note-found = { $count ->
 settings-search-note-top = أول { $shown } من { $count } إعدادات، كل منها بقيمته الحالية. غيّرها هنا أو افتحها في موضعها.
 settings-search-open = فتح
 settings-search-matched = طابق «{ $terms }»
-settings-search-depends = يعتمد على { $setting }.
 settings-search-key-space = مسافة
 settings-search-key-enter = إدخال
 settings-search-key-esc = Esc

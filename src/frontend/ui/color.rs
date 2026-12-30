@@ -1,5 +1,23 @@
 use iced::Color;
 
+use crate::i18n::tr;
+
+const SWATCH_TITLES: [&str; 13] = [
+    "browser-red",
+    "browser-orange",
+    "browser-yellow",
+    "filter-bar-colour-lime",
+    "browser-green",
+    "filter-bar-colour-mint",
+    "filter-bar-colour-cyan",
+    "filter-bar-colour-azure",
+    "browser-blue",
+    "browser-purple",
+    "browser-magenta",
+    "browser-pink",
+    "browser-gray",
+];
+
 fn hsl(h: f32, s: f32, l: f32) -> Color {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let hp = (h * 6.0).rem_euclid(6.0);
@@ -42,6 +60,10 @@ pub fn color_bucket_name(bucket: i64) -> &'static str {
         11 => "pink",
         _ => "gray",
     }
+}
+
+pub fn swatch_title(index: usize) -> &'static str {
+    tr(SWATCH_TITLES[index.min(SWATCH_TITLES.len() - 1)])
 }
 
 pub fn parse_color_bucket(name: &str) -> Option<i64> {

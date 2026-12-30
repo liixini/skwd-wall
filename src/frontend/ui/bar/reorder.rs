@@ -1,9 +1,11 @@
+use std::ops::RangeInclusive;
+
 use iced::{Color, Point, Rectangle, Vector};
 
 use crate::frontend::animation::{MotionProfile, MotionTier, Spring};
 
 use super::action::BarAction;
-use super::model::{BarItem, BarModel, BarVisualStyle};
+use super::model::{BarItem, BarModel, BarVisualStyle, FacetsLayout, Group};
 
 const SLOT_HYSTERESIS: f32 = 8.0;
 const SLOT_ANCHOR: f32 = 0.28;
@@ -21,6 +23,8 @@ pub(crate) struct ReorderPreview {
     ids: Vec<(usize, String)>,
     others: Vec<usize>,
     slot: usize,
+    home: usize,
+    reach: RangeInclusive<usize>,
     pointer: Point,
     grab: Vector,
     vertical: bool,
@@ -37,6 +41,7 @@ pub(crate) struct EditBar {
     pub(crate) style: BarVisualStyle,
     pub(crate) rtl: bool,
     pub(crate) scale: f32,
+    pub(crate) facets: Option<FacetsLayout>,
 }
 
 impl ReorderPreview {
@@ -52,15 +57,19 @@ impl ReorderPreview {
         let item = model.items.get(source)?;
         item.edit_id()?;
         let grab = pointer - Point::new(bar.x + item.x, bar.y + item.y);
-        let ids: Vec<_> = model
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| item.edit_id().map(|id| (index, id)))
-            .collect();
+        let mut ids: Vec<(usize, String)> = Vec::new();
+        for (index, item) in model.items.iter().enumerate() {
+            let Some(id) = item.edit_id() else { continue };
+            match ids.iter_mut().find(|(_, seen)| *seen == id) {
+                None => ids.push((index, id)),
+                Some(held) if index == source => held.0 = index,
+                Some(_) => {}
+            }
+        }
         let slot = ids.iter().position(|(index, _)| *index == source)?;
-        let others =
+        let others: Vec<usize> =
             ids.iter().filter(|(index, _)| *index != source).map(|(index, _)| *index).collect();
+        let reach = reach(&model, &others, source, slot);
         let motion = model
             .items
             .iter()
@@ -81,6 +90,8 @@ impl ReorderPreview {
             ids,
             others,
             slot,
+            home: slot,
+            reach,
             pointer,
             grab,
             vertical,
@@ -100,8 +111,10 @@ impl ReorderPreview {
             return false;
         };
         if slot != self.slot && distance + SLOT_HYSTERESIS * self.scale < current {
+            let slot = if self.reach.contains(&slot) { slot } else { self.home };
+            let moved = slot != self.slot;
             self.slot = slot;
-            return true;
+            return moved;
         }
         false
     }
@@ -166,10 +179,33 @@ impl ReorderPreview {
         self.ids.iter().map(|(_, id)| id).ne(self.order().iter())
     }
 
+    pub(crate) fn saved_order(&self, mut saved: Vec<String>) -> Option<Vec<String>> {
+        if !self.changed() {
+            return None;
+        }
+        let shown = || self.ids.iter().map(|(_, id)| id.clone()).collect();
+        let layout = self.model.facets.as_ref();
+        for id in layout.map_or_else(shown, |layout| layout.sequence.clone()) {
+            if !saved.contains(&id) {
+                saved.push(id);
+            }
+        }
+        let order = self.order();
+        let earlier = self.slot < self.home;
+        let passed = &order[if earlier { self.slot + 1 } else { self.slot - 1 }];
+        let dragged = &order[self.slot];
+        saved.retain(|id| id != dragged);
+        let at = saved.iter().position(|id| id == passed)?;
+        saved.insert(at + usize::from(!earlier), dragged.clone());
+        Some(saved)
+    }
+
     pub(crate) fn retarget(&mut self, target: &BarModel, bar: Rectangle) {
         for (index, item) in self.model.items.iter().enumerate() {
             let next = if let Some(id) = item.edit_id() {
-                target.items.iter().find(|next| next.edit_id().as_deref() == Some(&id))
+                let same = |other: &&BarItem| other.edit_id().as_deref() == Some(&id);
+                let ordinal = self.model.items[..index].iter().filter(same).count();
+                target.items.iter().filter(same).nth(ordinal)
             } else if item.notice.is_some() {
                 let ordinal = self.model.items[..index]
                     .iter()
@@ -261,10 +297,23 @@ impl ReorderPreview {
             lifted: self.source,
             swatch_at: self.swatch.as_ref().map(|swatch| (swatch.x.value(), swatch.y.value())),
             swatches: swatches.to_vec(),
-            style,
+            style: self.model.drawn_style(style),
             rtl: self.model.rtl,
             scale: self.scale,
+            facets: self.model.facets.clone(),
         }
+    }
+}
+
+fn reach(model: &BarModel, others: &[usize], source: usize, slot: usize) -> RangeInclusive<usize> {
+    if model.facets.is_none() {
+        return 0..=others.len();
+    }
+    let group = Group::of(&model.items[source]);
+    let mate = |&other: &usize| Group::of(&model.items[other]) == group;
+    match (others.iter().position(mate), others.iter().rposition(mate)) {
+        (Some(first), Some(last)) => first..=last + 1,
+        _ => slot..=slot,
     }
 }
 

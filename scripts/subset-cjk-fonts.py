@@ -14,8 +14,21 @@ from fontTools.ttLib.scaleUpem import scale_upem
 ROOT = Path(__file__).resolve().parents[1]
 CJK_SOURCE = Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc")
 NOTO_DIR = Path("/usr/share/fonts/noto")
-UI_SYMBOLS = {0x25C6, 0x25C7, 0x26A0, 0x2713}
-SYMBOLS_SOURCE = "NotoSansSymbols2-Regular.ttf"
+ADWAITA_DIR = Path("/usr/share/fonts/Adwaita")
+NOTO = "noto"
+ADWAITA = "adwaita"
+UI_SYMBOLS = [
+    (NOTO, "NotoSansSymbols2-Regular.ttf", {0x25C6, 0x25C7, 0x26A0, 0x2713, 0x270E}),
+    (
+        NOTO,
+        "NotoSansMono-Bold.ttf",
+        {0x2190, 0x2192, 0x2195, 0x2261, 0x25A7, 0x25B4, 0x25B6, 0x25B8, 0x25BE},
+    ),
+    (NOTO, "NotoSansSymbols-Bold.ttf", {0x2315}),
+    (ADWAITA, "AdwaitaMono-Bold.ttf", {0x2328}),
+]
+UI_CJK_SYMBOLS = {0xFF0B}
+UI_CJK_SOURCE = "JP"
 SUBSET_COMMAND = (sys.executable, "-m", "fontTools.subset")
 UI_FONT = ROOT / "assets" / "RobotoCondensed-Bold.ttf"
 LANGUAGE_LABELS = ROOT / "locales" / "en-US" / "settings" / "language.ftl"
@@ -57,6 +70,24 @@ SHAPED_FACES = [
         [(0x0900, 0x097F), (0x200C, 0x200D)],
     ),
 ]
+
+COPYRIGHT_NAME = 0
+VERTICAL_METRICS = {
+    "hhea": ("ascent", "descent", "lineGap"),
+    "OS/2": (
+        "sTypoAscender",
+        "sTypoDescender",
+        "sTypoLineGap",
+        "usWinAscent",
+        "usWinDescent",
+    ),
+}
+
+METRIC_VALUES = {
+    "tall": (2376, -1290, 0, 2189, -1290, 102, 2376, 1290),
+    "flat": (2376, -600, 0, 2189, -600, 102, 2376, 600),
+}
+FACE_METRICS = {"UI": "tall", "AR": "tall", "BN": "tall", "HI": "tall", "JP": "flat", "SC": "flat"}
 
 MAXP_FIELDS = (
     "maxZones",
@@ -168,7 +199,7 @@ class CjkSource:
 class ShapedSource:
     def __init__(self, path, work, template):
         if not path.is_file():
-            sys.exit(f"missing source font {path}; install noto-fonts")
+            sys.exit(f"missing source font {path}")
         self.full = path
         self.work = work
         self.upem = template["head"].unitsPerEm
@@ -185,8 +216,19 @@ class ShapedSource:
         return output
 
 
-def merge(parts, output):
-    Merger().merge([str(UI_FONT), *map(str, parts)]).save(output)
+def merge(parts, face, output):
+    fonts = [str(UI_FONT), *map(str, parts)]
+    merged = Merger().merge(fonts)
+    notices = dict.fromkeys(TTFont(path)["name"].getDebugName(COPYRIGHT_NAME) for path in fonts)
+    notice = "; ".join(filter(None, notices))
+    for record in merged["name"].names:
+        if record.nameID == COPYRIGHT_NAME:
+            record.string = notice
+    values = iter(METRIC_VALUES[FACE_METRICS[face]])
+    for tag, fields in VERTICAL_METRICS.items():
+        for field in fields:
+            setattr(merged[tag], field, next(values))
+    merged.save(output)
     size = output.stat().st_size // 1024
     print(f"{output.name}: {size} KB, {len(TTFont(output).getGlyphOrder())} glyphs")
 
@@ -195,6 +237,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cjk-source", type=Path, default=CJK_SOURCE)
     parser.add_argument("--noto-dir", type=Path, default=NOTO_DIR)
+    parser.add_argument("--adwaita-dir", type=Path, default=ADWAITA_DIR)
     args = parser.parse_args()
     if not args.cjk_source.is_file():
         sys.exit(f"missing source font {args.cjk_source}; install noto-cjk")
@@ -218,7 +261,11 @@ def main():
         wanted[face] = ranges(blocks) | catalog_codepoints(locales)
         labels[face] = label_codepoints(label_keys)
 
-    symbols = ShapedSource(args.noto_dir / SYMBOLS_SOURCE, work, template)
+    dirs = {NOTO: args.noto_dir, ADWAITA: args.adwaita_dir}
+    symbols = [
+        (ShapedSource(dirs[folder] / file, work, template), Path(file).stem, codepoints)
+        for folder, file, codepoints in UI_SYMBOLS
+    ]
     for face in ["UI", *sources]:
         covered = set(base)
         parts = []
@@ -233,10 +280,15 @@ def main():
             part = sources[script].part(missing, f"{face}-label-{script}")
             parts.append(part)
             covered |= set(TTFont(part).getBestCmap())
-        missing = UI_SYMBOLS - covered
+        for source, stem, codepoints in symbols:
+            missing = codepoints - covered
+            if missing:
+                parts.append(source.part(missing, f"{face}-{stem}"))
+                covered |= missing
+        missing = UI_CJK_SYMBOLS - covered
         if missing:
-            parts.append(symbols.part(missing, f"{face}-symbols"))
-        merge(parts, ROOT / "assets" / f"RobotoCondensed-Bold-{face}.ttf")
+            parts.append(sources[UI_CJK_SOURCE].part(missing, f"{face}-cjk-symbols"))
+        merge(parts, face, ROOT / "assets" / f"RobotoCondensed-Bold-{face}.ttf")
 
 
 if __name__ == "__main__":

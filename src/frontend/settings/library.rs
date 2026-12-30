@@ -5,6 +5,7 @@ mod tests;
 use std::collections::HashSet;
 
 use crate::contracts::daemon::{LibraryWatchMode, LibraryWatchStatus};
+use crate::contracts::settings::drawing::{CacheSide, PackIssue, PackState, Phase, Status, stage};
 use crate::contracts::settings::{
     EVERYTHING_PROFILE, FolderKind, ProfileState, SettingsSource, keys,
 };
@@ -12,7 +13,7 @@ use crate::i18n::{text, tr, tr_args};
 
 use super::category::LIBRARY;
 use super::places::{Bind, NO_SLOTS, PlaceSource, bind, column, noted, park, rows, spoken, take};
-use super::tabs::{take_card, take_control_paths};
+use super::tabs::{Watching, take_card, take_control_paths, watching};
 use super::{
     ActionId, Control, FoldersCtx, Group, GroupKind, Note, PageSection, ProfilesCtx, ProfilesPage,
     Row, STATES, Section, SectionId, TreeNode, Trim, mark_folds, page_section, profile_commands,
@@ -22,10 +23,12 @@ use super::{
 use keys::effects;
 use keys::library;
 use keys::performance as perf;
+use keys::we_render;
 
 pub(super) const FOLDERS: &str = "settings-section-folders";
 pub(super) const EXCLUDED: &str = "settings-paths-excluded-card";
 pub(super) const PROFILES: &str = "settings-profiles-card";
+pub(crate) const PROFILES_EDITOR: SectionId = SectionId::new(LIBRARY, PROFILES);
 pub(super) const STORAGE: &str = "settings-library-storage";
 pub(super) const THUMBNAILS: &str = "settings-library-thumbnails";
 
@@ -72,10 +75,37 @@ const THUMBS_DESC: &str = "settings-library-thumbnails-desc";
 const THUMBS_SAY: &str = "settings-library-thumbnails-say";
 const REBUILD: &str = "settings-library-rebuild";
 const START_OVER: &str = "settings-library-start-over";
+const LIVE_PREVIEWS: &str = "settings-library-live-previews";
+const LIVE_HINT: &str = "settings-library-live-previews-hint";
+pub(super) const TRANSITION_CACHE: &str = "settings-drawing-library-label";
+const TRANSITION_CACHE_DESC: &str = "settings-drawing-library-desc";
+const PREPARE_CACHE: &str = "settings-drawing-library-action";
+const EXCLUDE: &str = "settings-drawing-library-exclude-label";
+const EXCLUDE_DESC: &str = "settings-drawing-library-exclude-desc";
+const EXCLUDE_HINT: &str = "settings-library-exclude-hint";
+const REMOVE_CACHE: &str = "settings-drawing-remove-action";
+const REMOVALS: [Removal; 2] = [
+    Removal {
+        side: CacheSide::Drawing,
+        title: "settings-drawing-remove-drawing-label",
+        desc: "settings-drawing-remove-drawing-desc",
+        hint: "settings-library-remove-drawing-hint",
+    },
+    Removal {
+        side: CacheSide::SubjectFirst,
+        title: "settings-drawing-remove-subject-label",
+        desc: "settings-drawing-remove-subject-desc",
+        hint: "settings-library-remove-subject-hint",
+    },
+];
+const PACK_CHECKING: &str = "settings-drawing-pack-checking";
+const PACK_MISSING: &str = "settings-drawing-pack-missing";
+pub(super) const PACK_INVALID: &str = "settings-drawing-pack-invalid";
 const RECOMPUTE_HINT: &str = "settings-library-recompute-hint";
 const CLEAR_HINT: &str = "settings-library-clear-hint";
 const CHOOSE: &str = "settings-paths-folder-choose-action";
 const REMOVE: &str = "settings-paths-remove-action";
+const SMB_SHARE: &str = "settings-paths-smb-share";
 const ADD: &str = "settings-paths-add-action";
 const UNDO: &str = "settings-paths-undo-action";
 const FOLDER_BLANK: &str = "settings-paths-empty-path";
@@ -150,13 +180,6 @@ fn unread(watch: Option<&LibraryWatchStatus>) -> usize {
     })
 }
 
-fn plainly_native(watch: Option<&LibraryWatchStatus>) -> bool {
-    watch.is_some_and(|watch| {
-        watch.mode == LibraryWatchMode::NATIVE
-            && watch.last_successful_convergence_unix_ms.is_none()
-    })
-}
-
 fn folders(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
     let cfg = source.cfg;
     let watch = source.runtime.library_watch;
@@ -179,11 +202,12 @@ fn folders(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
         groups: vec![column(Some(WATCHING), fallback), paired],
         ..Section::new(SectionId::new(LIBRARY, FOLDERS), tr(FOLDERS_TITLE), tr(FOLDERS_DESC))
     };
+    let watched = watching(watch);
     let state = if polling {
         POLLING
-    } else if plainly_native(watch) {
+    } else if watched == Watching::Native {
         NATIVE
-    } else if watch.is_some_and(|watch| watch.mode == LibraryWatchMode::UNAVAILABLE) {
+    } else if watched == Watching::Down {
         DOWN
     } else {
         UNKNOWN
@@ -201,7 +225,8 @@ fn folders(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
             [(STATE_ARG, state), (FOLDERS_ARG, shown.as_str()), (UNREAD_ARG, reads.as_str())];
         bind(section, FOLDERS_SAY, slots, &args)
     });
-    if count > 0 && !plainly_native(watch) {
+    section.say.warns = count > 0 && (state == DOWN || failed > 0);
+    if count > 0 && watched != Watching::Native {
         section.say.notes.extend(status.first().map(super::places::note));
     }
     section
@@ -340,22 +365,121 @@ fn storage(cfg: &dyn SettingsSource, mut images: Vec<Row>, mut variants: Vec<Row
     section
 }
 
+struct Removal {
+    side: CacheSide,
+    title: &'static str,
+    desc: &'static str,
+    hint: &'static str,
+}
+
+pub(super) fn transition_rows(cfg: &dyn SettingsSource, status: Option<&Status>) -> Vec<Row> {
+    let mut rows = vec![transition_cache(status)];
+    let Some(status) = status else { return rows };
+    let mut options = vec![(String::new(), tr(NO_VALUE).to_string())];
+    options.extend(REMOVALS.iter().map(|removal| {
+        (removal.side.label().to_string(), super::tables::side_label(removal.side))
+    }));
+    let exclude = Control::Dropdown {
+        path: keys::drawing::LIBRARY_EXCLUDE.to_string(),
+        options,
+        current: cfg.text(keys::drawing::LIBRARY_EXCLUDE),
+        palettes: Vec::new(),
+    };
+    rows.push(Row::of(tr(EXCLUDE).into(), tr(EXCLUDE_DESC).into(), exclude));
+    if status.cache_bytes > 0 {
+        rows.extend(REMOVALS.iter().map(|removal| {
+            let control = Control::ActionBtn {
+                id: ActionId::ClearCacheSide(removal.side),
+                label: tr(REMOVE_CACHE).into(),
+            };
+            Row::of(tr(removal.title).into(), tr(removal.desc).into(), control)
+        }));
+    }
+    rows
+}
+
+pub(super) fn transition_cache(status: Option<&Status>) -> Row {
+    let removing =
+        |status: &&Status| status.phase == Phase::Preparing && status.stage == stage::REMOVING;
+    if let Some(status) = status.filter(removing) {
+        let control = Control::ActionBtn {
+            id: ActionId::CancelDrawing,
+            label: tr(super::tabs::STOP_REMOVING).into(),
+        };
+        let progress = super::tabs::drawing_progress(status);
+        return Row::of(tr(TRANSITION_CACHE).into(), progress, control);
+    }
+    let (desc, control) = match status {
+        Some(status) if status.phase == Phase::Checking => (PACK_CHECKING, Control::Static),
+        Some(status) if status.pack == PackState::Available => (
+            TRANSITION_CACHE_DESC,
+            Control::ActionBtn {
+                id: ActionId::PrepareAllDrawings,
+                label: tr(PREPARE_CACHE).into(),
+            },
+        ),
+        Some(status) if status.policy.issue == Some(PackIssue::GpuRequired) => {
+            (super::wallpapers::NO_GPU_SAY, Control::Static)
+        }
+        Some(status) if status.pack == PackState::Invalid => (PACK_INVALID, Control::Static),
+        Some(_) => (super::DRAWING_PACK_INSTALL, Control::Static),
+        None => (PACK_MISSING, Control::Static),
+    };
+    Row::of(tr(TRANSITION_CACHE).into(), tr(desc).into(), control)
+}
+
 fn thumbnails(mut pool: Vec<Row>) -> Section {
     let head = noted(take_control_paths(&mut pool, &[perf::MAX_THUMB_JOBS]), None);
     let mut rebuild = noted(acted(&mut pool, &ActionId::RecomputeColors), Some(RECOMPUTE_HINT));
-    let capture = acted(&mut pool, &ActionId::CaptureWeThumbnails);
-    rebuild.extend(capture.into_iter().map(|row| Row {
-        desc: String::new(),
-        look: super::Look { note: Note::Desc, ..row.look },
-        ..row
-    }));
-    let start_over = noted(acted(&mut pool, &ActionId::ClearCache), Some(CLEAR_HINT));
+    rebuild.extend(tracked(acted(&mut pool, &ActionId::CaptureWeThumbnails)));
+    rebuild.extend(noted(
+        take_control_paths(
+            &mut pool,
+            &[we_render::CLIP_THUMBNAILS, perf::STILL_BLOCKS, perf::STILL_SIZE],
+        ),
+        None,
+    ));
+    let mut live = tracked(acted(&mut pool, &ActionId::GenerateLivePreviews));
+    live.extend(noted(take_control_paths(&mut pool, &[we_render::SCENE_CLIPS]), Some(LIVE_HINT)));
+    let mut start_over = noted(acted(&mut pool, &ActionId::ClearCache), Some(CLEAR_HINT));
+    let mut cache = take(&mut pool, |control| {
+        matches!(
+            control,
+            Control::ActionBtn { id: ActionId::PrepareAllDrawings | ActionId::CancelDrawing, .. }
+                | Control::Static
+        )
+    });
+    cache.extend(noted(
+        take_control_paths(&mut pool, &[keys::drawing::LIBRARY_EXCLUDE]),
+        Some(EXCLUDE_HINT),
+    ));
+    for removal in &REMOVALS {
+        start_over.extend(noted(
+            acted(&mut pool, &ActionId::ClearCacheSide(removal.side)),
+            Some(removal.hint),
+        ));
+    }
     let section = Section {
         head,
-        groups: vec![column(Some(REBUILD), rebuild), column(Some(START_OVER), start_over)],
+        groups: vec![
+            column(Some(REBUILD), rebuild),
+            column(Some(LIVE_PREVIEWS), live),
+            column(Some(super::wallpapers::MOTION_TITLE), cache),
+            column(Some(START_OVER), start_over),
+        ],
         ..Section::new(SectionId::new(LIBRARY, THUMBNAILS), tr(THUMBNAILS), tr(THUMBS_DESC))
     };
     spoken(section, |section| bind(section, THUMBS_SAY, &[JOBS_SLOT], &[]))
+}
+
+fn tracked(rows: Vec<Row>) -> Vec<Row> {
+    rows.into_iter()
+        .map(|row| Row {
+            desc: String::new(),
+            look: super::Look { note: Note::Desc, ..row.look },
+            ..row
+        })
+        .collect()
 }
 
 pub fn draft_key(kind: FolderKind) -> String {
@@ -397,6 +521,16 @@ fn folder_rows(kind: FolderKind, ctx: &PageCtx<'_>) -> Vec<Row> {
         rows.push(line(field(folder.key, tr(FOLDER_BLANK))));
         rows.push(action(ActionId::ChooseFolder(kind, Some(folder.index)), tr(CHOOSE)));
         rows.push(action(ActionId::RemoveFolder(kind, folder.index), tr(REMOVE)));
+        if kind == FolderKind::Source {
+            rows.push(Row::of(
+                tr(SMB_SHARE).to_owned(),
+                String::new(),
+                Control::ToggleAction {
+                    id: ActionId::ToggleSmbFolder(folder.index),
+                    value: folder.smb,
+                },
+            ));
+        }
     }
     if ctx.lists.undo.is_some_and(|(undone, _)| undone == kind) {
         rows.push(action(ActionId::UndoFolderRemove, tr(UNDO)));

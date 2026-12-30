@@ -48,12 +48,12 @@ settings-playback-paused-process = Pausado: { $names } está em execução
 settings-playback-paused-fullscreen = Pausado: janela em tela cheia
 settings-playback-paused-focused = Pausado: janela em foco
 settings-playback-resuming = Aguardando para retomar
-settings-playback-no-rule = Nenhuma regra de pausa automática está ativa
+settings-playback-no-rule = Nada está pausando os papéis de parede no momento
 
 settings-paper-layer-label = Camada do papel de parede
 settings-paper-layer-desc = Camada Wayland para vídeos e cenas. Use Fundo com a regra place-within-backdrop do Niri para mostrar o papel de parede ativo atrás da visão geral.
-settings-paper-layer-bottom = Inferior (padrão)
-settings-paper-layer-background = Fundo
+settings-paper-layer-bottom = Inferior
+settings-paper-layer-background = Fundo (padrão)
 settings-paper-layer-top = Superior
 settings-paper-layer-overlay = Sobreposição
 settings-paper-overview-only-label = Animar só na visão geral do Niri

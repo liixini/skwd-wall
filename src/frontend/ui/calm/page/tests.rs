@@ -45,6 +45,7 @@ fn shown(body: f32, floor: f32) -> Vec<f32> {
 #[test]
 #[ignore = "offscreen layout probe"]
 fn open_row_takes_rest() {
+    let _renderer = crate::frontend::headless::share(UI_FONT);
     let room = SCREEN.height - SHUT - FOOT;
     assert_eq!(shown(120.0, 0.0), [120.0], "fits");
     assert_eq!(shown(400.0, 0.0), [room], "capped");

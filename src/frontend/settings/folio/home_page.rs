@@ -1,10 +1,10 @@
-use iced::widget::{button, column, container};
+use iced::widget::button;
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::Message;
 use crate::contracts::settings::SettingChange;
 use crate::frontend::ui::calm::{self, Piece, SAY_LEADING, SentenceSpec};
-use crate::frontend::ui::{label, legible_type_scale, row, rtl};
+use crate::frontend::ui::{column, container, label, legible_type_scale, row, rtl};
 use crate::i18n::tr;
 
 use super::super::{ActionId, Row, Section, SettingsFocus, SettingsMsg};

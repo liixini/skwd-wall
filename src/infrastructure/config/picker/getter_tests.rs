@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use skwd_config::FilterBarVisibility;
 
 fn cfg(data: Value) -> Config {
+    let dir = super::test_dir();
     Config {
         data,
         layout: None,
@@ -13,11 +14,15 @@ fn cfg(data: Value) -> Config {
         layout_cache: std::sync::OnceLock::new(),
         palette_previews: std::sync::OnceLock::new(),
         overview: crate::contracts::settings::OverviewMemo::default(),
-        config_path: std::env::temp_dir().join("skwd_getter_test.json"),
+        path: dir.join("config.json"),
+        state: super::state::PickerState::empty(dir.join("picker.json")),
         small: false,
         transient: false,
         writes: super::document::Writes::default(),
+        writer: super::saver::Writer::Inline,
+        on_disk: super::document::OnDisk::default(),
         on_battery: false,
+        probes: super::document::HostProbes::default(),
     }
 }
 
@@ -47,8 +52,7 @@ fn preset_duration_selection() {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn sel(map: Value) -> Config {
+fn sel(map: &Value) -> Config {
     cfg(json!({ "components": { "wallpaperSelector": map } }))
 }
 
@@ -60,7 +64,7 @@ fn slices_default_to_touching_edges_and_preserve_explicit_spacing() {
         assert_eq!(config.slice_spacing(), 0.0);
 
         for spacing in [-70.0, -30.0, 0.0, 12.0] {
-            let mut config = sel(json!({"sliceSpacing": spacing}));
+            let mut config = sel(&json!({"sliceSpacing": spacing}));
             config.small = small;
             assert_eq!(config.slice_spacing(), spacing);
         }
@@ -154,7 +158,7 @@ fn open_fade_getters() {
 
 #[test]
 fn filter_swap_ms_floor() {
-    let conf = sel(json!({}));
+    let conf = sel(&json!({}));
     assert_eq!(conf.filter_swap_ms(), 450.0);
     let conf = Config::from_data(json!({ "motion": { "slowMs": 900.0 } }));
     assert_eq!(conf.filter_swap_ms(), 900.0);
@@ -183,7 +187,7 @@ fn card_flip_defaults() {
 
 #[test]
 fn slice_getters() {
-    let conf = sel(json!({
+    let conf = sel(&json!({
         "sliceHeight": 400.0, "visibleCount": 9, "expandedWidth": 800.0,
         "sliceWidth": 150.0, "sliceSpacing": -10.0, "skewOffset": 20.0,
         "sliceEdgeTilt": 42.0
@@ -200,41 +204,41 @@ fn slice_getters() {
 #[test]
 fn corners_round_toggle() {
     let sizes = |conf: &Config| conf.corners(&skwd_config::corners::SLICES).sizes();
-    let off = sel(json!({"roundCorners": false, "cornerTL": 12.0}));
+    let off = sel(&json!({"roundCorners": false, "cornerTL": 12.0}));
     assert_eq!(sizes(&off), [0.0; 4]);
-    let on = sel(json!({
+    let on = sel(&json!({
         "roundCorners": true, "cornerTL": 1.0, "cornerTR": 2.0, "cornerBR": 3.0, "cornerBL": 4.0
     }));
     assert_eq!(sizes(&on), [1.0, 2.0, 3.0, 4.0]);
-    let base = sel(json!({"roundCorners": true, "cornerRadius": 8.0}));
+    let base = sel(&json!({"roundCorners": true, "cornerRadius": 8.0}));
     assert_eq!(sizes(&base), [8.0; 4]);
 }
 
 #[test]
 fn corner_paths_fall_back() {
-    let old = sel(json!({"gridRoundCorners": false, "gridCornerRadius": 18.0}));
+    let old = sel(&json!({"gridRoundCorners": false, "gridCornerRadius": 18.0}));
     assert_eq!(old.str_path(skwd_config::keys::selector::GRID_CORNER_STYLE), "straight");
     assert_eq!(old.num_path(skwd_config::keys::selector::GRID_CORNER_BR), 18.0);
     assert!(old.flag_default_config(skwd_config::keys::selector::GRID_CORNERS_SAME));
-    let uneven = sel(json!({"roundCorners": true, "cornerTL": 3.0}));
+    let uneven = sel(&json!({"roundCorners": true, "cornerTL": 3.0}));
     assert!(!uneven.flag_default_config(skwd_config::keys::selector::CORNERS_SAME));
 }
 
 #[test]
 fn legacy_same_draws_values() {
-    let old = sel(json!({
+    let old = sel(&json!({
         "cornerStyle": "round", "cornersSame": true, "cornerTL": 3.0, "cornerTR": 9.0
     }));
     let slices = old.corners(&skwd_config::corners::SLICES);
     assert!(!slices.same);
     assert_eq!(slices.sizes(), [3.0, 9.0, 16.0, 16.0]);
-    let shared = sel(json!({"cornerStyle": "round", "cornersSame": true, "cornerAll": 7.0}));
+    let shared = sel(&json!({"cornerStyle": "round", "cornersSame": true, "cornerAll": 7.0}));
     assert_eq!(shared.corners(&skwd_config::corners::SLICES).sizes(), [7.0; 4]);
 }
 
 #[test]
 fn hex_getters() {
-    let conf = sel(json!({
+    let conf = sel(&json!({
         "hexRadius": 120.0, "hexRows": 4, "hexCols": 8, "hexScrollStep": 2,
         "hexArc": false, "hexArcIntensity": 1.5, "hexCurveFrequency": 2.5,
         "hexGapX": 20, "hexGapY": 12, "hexAspect": 135, "hexStagger": 65,
@@ -260,22 +264,22 @@ fn hex_getters() {
     assert_eq!(conf.hex_stage(), [0.2, -0.1, 1.25, 8.0, 0.22, 0.15, -0.08, 42.0]);
     assert_eq!((conf.hex_orbit(), conf.hex_orbit_radius()), (-0.35, 900.0));
     assert_eq!((conf.hex_twist(), conf.hex_scatter()), (27.0, 19.0));
-    let floors = sel(json!({"hexRows": 0, "hexCols": 1, "hexScrollStep": 0}));
+    let floors = sel(&json!({"hexRows": 0, "hexCols": 1, "hexScrollStep": 0}));
     assert_eq!(floors.hex_rows(), 1);
     assert_eq!(floors.hex_cols(), 3);
     assert_eq!(floors.hex_scroll_step(), 1);
-    assert!(sel(json!({})).hex_arc());
-    assert_eq!(sel(json!({})).hex_shape(), "hexagon");
-    assert_eq!(sel(json!({"hexShape": "triangle"})).hex_shape(), "triangle");
-    assert_eq!(sel(json!({"hexShape": "diamond"})).hex_shape(), "diamond");
-    assert_eq!(sel(json!({"hexShape": "rhombus"})).hex_shape(), "rhombus");
-    assert_eq!(sel(json!({"hexShape": "pentagram"})).hex_shape(), "hexagon");
-    assert_eq!(sel(json!({"hexShape": "made-up"})).hex_shape(), "hexagon");
+    assert!(sel(&json!({})).hex_arc());
+    assert_eq!(sel(&json!({})).hex_shape(), "hexagon");
+    assert_eq!(sel(&json!({"hexShape": "triangle"})).hex_shape(), "triangle");
+    assert_eq!(sel(&json!({"hexShape": "diamond"})).hex_shape(), "diamond");
+    assert_eq!(sel(&json!({"hexShape": "rhombus"})).hex_shape(), "rhombus");
+    assert_eq!(sel(&json!({"hexShape": "pentagram"})).hex_shape(), "hexagon");
+    assert_eq!(sel(&json!({"hexShape": "made-up"})).hex_shape(), "hexagon");
 }
 
 #[test]
 fn grid_getters() {
-    let conf = sel(json!({
+    let conf = sel(&json!({
         "gridColumns": 5,
         "gridRows": 2,
         "gridThumbWidth": 280.0,
@@ -306,55 +310,55 @@ fn grid_getters() {
     assert_eq!(conf.grid_gap_y(), 22.0);
     let grid = conf.corners(&skwd_config::corners::GRID);
     assert_eq!((grid.style, grid.values), (skwd_config::corners::CornerStyle::Straight, [18.0; 4]));
-    assert_eq!(conf.grid_border_width(), 4.0);
+    assert_eq!(conf.borders(&skwd_config::borders::GRID).selected, 4.0);
 
-    let defaults = sel(json!({}));
+    let defaults = sel(&json!({}));
     assert_eq!(defaults.grid_gap_x(), 8.0);
     assert_eq!(defaults.grid_gap_y(), 8.0);
     assert_eq!(defaults.corners(&skwd_config::corners::GRID).sizes(), [6.0; 4]);
-    assert_eq!(defaults.grid_border_width(), 2.0);
+    assert_eq!(defaults.borders(&skwd_config::borders::GRID).selected, 2.0);
     assert_eq!((defaults.grid_cylinder_bend(), defaults.grid_cylinder_radius()), (0.65, 720.0));
-    assert_eq!(sel(json!({"gridLayout": "cylinder"})).grid_layout(), "cylinder");
+    assert_eq!(sel(&json!({"gridLayout": "cylinder"})).grid_layout(), "cylinder");
 }
 
 #[test]
 fn tag_cloud_dims_clamp() {
-    let conf = sel(json!({"tagCloudWidth": 600.0, "tagCloudHeight": 200.0}));
+    let conf = sel(&json!({"tagCloudWidth": 600.0, "tagCloudHeight": 200.0}));
     assert_eq!(conf.tag_cloud_width(), 600.0);
     assert_eq!(conf.tag_cloud_height(), 200.0);
     assert_eq!(conf.tag_cloud_rows(), 2);
-    let lo = sel(json!({"tagCloudWidth": 10.0, "tagCloudHeight": 10.0}));
+    let lo = sel(&json!({"tagCloudWidth": 10.0, "tagCloudHeight": 10.0}));
     assert_eq!(lo.tag_cloud_width(), 360.0);
     assert_eq!(lo.tag_cloud_height(), 90.0);
-    assert_eq!(sel(json!({"tagCloudRows": "1"})).tag_cloud_rows(), 1);
-    assert_eq!(sel(json!({"tagCloudRows": "3"})).tag_cloud_rows(), 3);
-    assert_eq!(sel(json!({"tagCloudRows": "12"})).tag_cloud_rows(), 3);
-    assert_eq!(sel(json!({"tagCloudRows": 2})).tag_cloud_rows(), 2);
+    assert_eq!(sel(&json!({"tagCloudRows": "1"})).tag_cloud_rows(), 1);
+    assert_eq!(sel(&json!({"tagCloudRows": "3"})).tag_cloud_rows(), 3);
+    assert_eq!(sel(&json!({"tagCloudRows": "12"})).tag_cloud_rows(), 3);
+    assert_eq!(sel(&json!({"tagCloudRows": 2})).tag_cloud_rows(), 2);
 }
 
 #[test]
 fn wobble_offset_getters() {
-    assert!(!sel(json!({})).slice_wobble());
-    assert!(sel(json!({"sliceWobble": true})).slice_wobble());
-    assert!(!sel(json!({"sliceWobble": false})).slice_wobble());
-    assert_eq!(sel(json!({"sliceWobbleStrength": 150.0})).slice_wobble_strength(), 1.5);
-    assert_eq!(sel(json!({"sliceWobbleStrength": 500.0})).slice_wobble_strength(), 2.0);
-    assert_eq!(sel(json!({})).slice_wobble_strength(), 1.0);
+    assert!(!sel(&json!({})).slice_wobble());
+    assert!(sel(&json!({"sliceWobble": true})).slice_wobble());
+    assert!(!sel(&json!({"sliceWobble": false})).slice_wobble());
+    assert_eq!(sel(&json!({"sliceWobbleStrength": 150.0})).slice_wobble_strength(), 1.5);
+    assert_eq!(sel(&json!({"sliceWobbleStrength": 500.0})).slice_wobble_strength(), 2.0);
+    assert_eq!(sel(&json!({})).slice_wobble_strength(), 1.0);
     assert_eq!(
-        sel(json!({"sliceStageX": 25.0, "sliceStageY": -40.0})).slice_position(),
+        sel(&json!({"sliceStageX": 25.0, "sliceStageY": -40.0})).slice_position(),
         (0.25, -0.4)
     );
-    assert_eq!(sel(json!({})).slice_position(), (0.0, 0.0));
+    assert_eq!(sel(&json!({})).slice_position(), (0.0, 0.0));
     assert_eq!(
-        sel(json!({"sandyStageX": -30.0, "sandyStageY": 45.0})).sandy_position(),
+        sel(&json!({"sandyStageX": -30.0, "sandyStageY": 45.0})).sandy_position(),
         (-0.3, 0.45)
     );
-    assert_eq!(sel(json!({})).sandy_position(), (0.0, 0.0));
+    assert_eq!(sel(&json!({})).sandy_position(), (0.0, 0.0));
     assert_eq!(
-        sel(json!({"tagCloudOffsetX": 15.0, "tagCloudOffsetY": 25.0})).tag_cloud_offset(),
+        sel(&json!({"tagCloudOffsetX": 15.0, "tagCloudOffsetY": 25.0})).tag_cloud_offset(),
         (15.0, 25.0)
     );
-    assert_eq!(sel(json!({})).tag_cloud_offset(), (0.0, 0.0));
+    assert_eq!(sel(&json!({})).tag_cloud_offset(), (0.0, 0.0));
     assert_eq!(
         cfg(json!({"filterBar": {"offsetX": 10.0, "offsetY": 20.0}})).filter_bar_offset(),
         (10.0, 20.0)
@@ -365,7 +369,7 @@ fn wobble_offset_getters() {
 fn picker_frame_bounds() {
     assert_eq!(cfg(json!({})).picker_frame(), None);
     assert_eq!(
-        sel(json!({"frameEnabled": true, "frameX": 90, "frameY": 75,
+        sel(&json!({"frameEnabled": true, "frameX": 90, "frameY": 75,
             "frameWidth": 40, "frameHeight": 35}))
         .picker_frame(),
         Some([0.6, 0.65, 0.4, 0.35])
@@ -399,16 +403,16 @@ fn bar_position_getter() {
 fn search_position_getter() {
     assert_eq!(cfg(json!({})).tag_cloud_position(), None);
     assert_eq!(
-        sel(json!({"tagCloudPositionX": 25, "tagCloudPositionY": 40})).tag_cloud_position(),
+        sel(&json!({"tagCloudPositionX": 25, "tagCloudPositionY": 40})).tag_cloud_position(),
         None
     );
     assert_eq!(
-        sel(json!({"tagCloudPositionEnabled": true, "tagCloudPositionX": 25, "tagCloudPositionY": 40}))
+        sel(&json!({"tagCloudPositionEnabled": true, "tagCloudPositionX": 25, "tagCloudPositionY": 40}))
             .tag_cloud_position(),
         Some((0.25, 0.4))
     );
     assert_eq!(
-        sel(json!({"tagCloudPositionEnabled": true, "tagCloudPositionX": 120, "tagCloudPositionY": -10}))
+        sel(&json!({"tagCloudPositionEnabled": true, "tagCloudPositionX": 120, "tagCloudPositionY": -10}))
             .tag_cloud_position(),
         Some((1.0, 0.0))
     );
@@ -417,7 +421,7 @@ fn search_position_getter() {
 #[test]
 fn display_mode_getter() {
     assert_eq!(cfg(json!({})).display_mode(), "slices");
-    assert_eq!(sel(json!({"displayMode": "hex"})).display_mode(), "hex");
+    assert_eq!(sel(&json!({"displayMode": "hex"})).display_mode(), "hex");
 }
 
 #[test]
@@ -516,22 +520,21 @@ fn general_defaults_clamps() {
 fn sticky_filter_bar_getters() {
     let def = cfg(json!({}));
     assert!(!def.filter_bar_sticky());
-    assert_eq!(def.last_filter_color(), -1);
-    assert_eq!(def.last_filter_kind(), "");
+    assert_eq!(def.state.last_filter_color(), -1);
+    assert_eq!(def.state.last_filter_kind(), "");
     assert_eq!(def.last_filter_folder(), "*");
-    assert_eq!(def.last_filter_sort(), "color");
-    assert!(!def.last_filter_favourites());
-    let conf = cfg(json!({"filterBar": {
-        "sticky": true,
-        "defaultFolder": "anime",
+    assert_eq!(def.state.last_filter_sort(), "color");
+    assert!(!def.state.last_filter_favourites());
+    let mut conf = cfg(json!({"filterBar": {"sticky": true, "defaultFolder": "anime"}}));
+    conf.state.data = json!({"filterBar": {
         "last": {"color": 5, "kind": "video", "sort": "date", "favouritesOnly": true}
-    }}));
+    }});
     assert!(conf.filter_bar_sticky());
-    assert_eq!(conf.last_filter_color(), 5);
-    assert_eq!(conf.last_filter_kind(), "video");
+    assert_eq!(conf.state.last_filter_color(), 5);
+    assert_eq!(conf.state.last_filter_kind(), "video");
     assert_eq!(conf.last_filter_folder(), "anime");
-    assert_eq!(conf.last_filter_sort(), "date");
-    assert!(conf.last_filter_favourites());
+    assert_eq!(conf.state.last_filter_sort(), "date");
+    assert!(conf.state.last_filter_favourites());
 }
 
 #[test]
@@ -539,7 +542,9 @@ fn default_folder_all() {
     assert_eq!(cfg(json!({})).default_folder(), "*");
     assert_eq!(cfg(json!({"filterBar": {"defaultFolder": "anime"}})).default_folder(), "anime");
     assert_eq!(cfg(json!({"filterBar": {"defaultFolder": ""}})).default_folder(), "*");
-    assert_eq!(cfg(json!({"filterBar": {"last": {"folder": ""}}})).last_filter_folder(), "*");
+    let mut empty = cfg(json!({}));
+    empty.state.data = json!({"filterBar": {"last": {"folder": ""}}});
+    assert_eq!(empty.last_filter_folder(), "*");
 }
 
 #[test]
@@ -582,7 +587,7 @@ fn resolution_presets_dedup() {
 
 #[test]
 fn browser_grid_sizes() {
-    let conf = sel(json!({
+    let conf = sel(&json!({
         "wallhavenColumns": 5, "wallhavenRows": 4, "wallhavenThumbWidth": 250.0, "wallhavenThumbHeight": 150.0,
         "steamColumns": 8, "steamRows": 2, "steamThumbWidth": 320.0, "steamThumbHeight": 180.0,
         "wallhavenGapX": 14.0, "wallhavenGapY": 18.0,
@@ -595,7 +600,7 @@ fn browser_grid_sizes() {
     assert_eq!(st, wh);
     assert_eq!(wh.cell_h(), 168.0);
 
-    let separate = sel(json!({
+    let separate = sel(&json!({
         "gridGapX": 99.0,
         "gridCornerRadius": 99.0,
         "wallhavenGapX": 7.0,
@@ -604,7 +609,7 @@ fn browser_grid_sizes() {
     assert_eq!(separate.browser_grid(false).gap_x, 7.0);
     assert_eq!(separate.browser_grid(false).corner_radius, 5.0);
 
-    let named = sel(json!({
+    let named = sel(&json!({
         "downloaderWallColumns": 7,
         "downloaderWallRows": 2,
         "downloaderWallGapX": 9.0
@@ -633,9 +638,9 @@ fn hand_getters_default_and_clamp() {
     assert!(!def.hand_bob());
     assert!(def.hand_backdrop());
     assert!(def.hand_reveal_fill());
-    assert!(!sel(json!({"handRevealFill": false})).hand_reveal_fill());
+    assert!(!sel(&json!({"handRevealFill": false})).hand_reveal_fill());
 
-    let wild = sel(json!({
+    let wild = sel(&json!({
         "handCount": 40, "handRibbons": 0, "handSpeed": 5, "handPerspective": 10,
         "handRibbonAxis": "columns", "handCut": "steep", "handCutVariance": "wild",
         "handMove": "spiral", "handBob": true, "handStageX": 30.0, "handStageY": -10.0
@@ -647,10 +652,10 @@ fn hand_getters_default_and_clamp() {
     assert_eq!(def.corners(&skwd_config::corners::HAND).sizes(), [0.0; 4]);
     assert_eq!(def.hand_skew(), 0.0);
     assert_eq!(def.hand_backdrop_blur(), 1.0);
-    assert_eq!(sel(json!({"handCount": 1})).hand_count(), 2);
-    assert_eq!(sel(json!({"handFanAngle": 90})).hand_fan_angle(), 60.0);
-    assert_eq!(sel(json!({"handSkew": -500})).hand_skew(), -200.0);
-    assert_eq!(sel(json!({"handBackdropBlur": 250})).hand_backdrop_blur(), 2.5);
+    assert_eq!(sel(&json!({"handCount": 1})).hand_count(), 2);
+    assert_eq!(sel(&json!({"handFanAngle": 90})).hand_fan_angle(), 60.0);
+    assert_eq!(sel(&json!({"handSkew": -500})).hand_skew(), -200.0);
+    assert_eq!(sel(&json!({"handBackdropBlur": 250})).hand_backdrop_blur(), 2.5);
     assert_eq!(wild.hand_ribbons(), 2);
     assert_eq!(wild.hand_speed(), 0.35);
     assert_eq!(wild.hand_perspective(), 400.0);
@@ -659,13 +664,13 @@ fn hand_getters_default_and_clamp() {
     assert_eq!(wild.hand_cut_variance(), "wild");
     assert_eq!(wild.hand_move(), "cycle");
     assert_eq!(wild.hand_moves(), [false, false, false, false, true]);
-    let random = sel(json!({"handMove": "random", "handMoveShuffle": false}));
+    let random = sel(&json!({"handMove": "random", "handMoveShuffle": false}));
     assert_eq!(random.hand_move(), "random");
     assert_eq!(random.hand_moves(), [true, true, false, true, true]);
     assert!(wild.hand_bob());
     assert_eq!(wild.hand_position(), (0.3, -0.1));
-    assert_eq!(sel(json!({"handMove": "bogus"})).hand_move(), "cycle");
-    assert_eq!(sel(json!({"handMove": "bogus"})).hand_moves(), [true; 5]);
+    assert_eq!(sel(&json!({"handMove": "bogus"})).hand_move(), "cycle");
+    assert_eq!(sel(&json!({"handMove": "bogus"})).hand_moves(), [true; 5]);
 }
 
 #[test]
@@ -683,24 +688,24 @@ fn sandy_arc_getters() {
     assert_eq!(def.sandy_ring_soft(), 1.0);
     assert!((def.sandy_ring_hold() - 0.2).abs() < 1e-6);
     assert_eq!(def.sandy_grain(), 3.0);
-    assert_eq!(sel(json!({"sandyGrain": 0.0})).sandy_grain(), 1.0);
-    assert_eq!(sel(json!({"sandyGrain": 500.0})).sandy_grain(), 32.0);
+    assert_eq!(sel(&json!({"sandyGrain": 0.0})).sandy_grain(), 1.0);
+    assert_eq!(sel(&json!({"sandyGrain": 500.0})).sandy_grain(), 32.0);
     assert_eq!(def.sandy_res_scale(), 1.0);
-    assert_eq!(sel(json!({"sandyResScale": 50.0})).sandy_res_scale(), 0.5);
-    assert_eq!(sel(json!({"sandyResScale": 10.0})).sandy_res_scale(), 0.25);
-    assert_eq!(sel(json!({"sandyResScale": 500.0})).sandy_res_scale(), 1.0);
+    assert_eq!(sel(&json!({"sandyResScale": 50.0})).sandy_res_scale(), 0.5);
+    assert_eq!(sel(&json!({"sandyResScale": 10.0})).sandy_res_scale(), 0.25);
+    assert_eq!(sel(&json!({"sandyResScale": 500.0})).sandy_res_scale(), 1.0);
     assert_eq!(def.sandy_lod(), 2.0);
-    assert_eq!(sel(json!({"sandyLod": 0.0})).sandy_lod(), 1.0);
-    assert_eq!(sel(json!({"sandyLod": 9.0})).sandy_lod(), 4.0);
+    assert_eq!(sel(&json!({"sandyLod": 0.0})).sandy_lod(), 1.0);
+    assert_eq!(sel(&json!({"sandyLod": 9.0})).sandy_lod(), 4.0);
     assert!(def.sandy_lod_auto());
-    assert!(!sel(json!({"sandyLodAuto": false})).sandy_lod_auto());
+    assert!(!sel(&json!({"sandyLodAuto": false})).sandy_lod_auto());
     assert!(def.sandy_video_out_live());
-    assert!(!sel(json!({"sandyOutgoingLive": false})).sandy_video_out_live());
-    assert_eq!(sel(json!({"sandyRingSoft": 300.0})).sandy_ring_soft(), 3.0);
-    assert_eq!(sel(json!({"sandyRingSize": 10.0})).sandy_ring_size(), 0.25);
-    assert_eq!(sel(json!({"sandyRingSize": 400.0})).sandy_ring_size(), 3.0);
-    assert_eq!(sel(json!({"sandyEdgeSpeed": 0.0})).sandy_edge_speed(), 0.0);
-    assert_eq!(sel(json!({"sandySpacing": -30.0})).sandy_spacing(), -30.0);
+    assert!(!sel(&json!({"sandyOutgoingLive": false})).sandy_video_out_live());
+    assert_eq!(sel(&json!({"sandyRingSoft": 300.0})).sandy_ring_soft(), 3.0);
+    assert_eq!(sel(&json!({"sandyRingSize": 10.0})).sandy_ring_size(), 0.25);
+    assert_eq!(sel(&json!({"sandyRingSize": 400.0})).sandy_ring_size(), 3.0);
+    assert_eq!(sel(&json!({"sandyEdgeSpeed": 0.0})).sandy_edge_speed(), 0.0);
+    assert_eq!(sel(&json!({"sandySpacing": -30.0})).sandy_spacing(), -30.0);
     assert!(!def.sandy_swap_loop());
     assert_eq!(def.sandy_swap_style(), "vortex");
     assert_eq!(def.sandy_swap_style_index(), 1.0);
@@ -724,13 +729,13 @@ fn sandy_arc_getters() {
     assert_eq!(sandy_style_index("storm"), 1.0);
     assert_eq!(sandy_style_index("nonsense"), 1.0);
     assert_eq!(sandy_style_index("sweep"), 1.0);
-    assert_eq!(sel(json!({"sandySwapStyle": "hourglass"})).sandy_swap_style(), "hourglass");
+    assert_eq!(sel(&json!({"sandySwapStyle": "hourglass"})).sandy_swap_style(), "hourglass");
     assert_eq!(
-        sel(json!({"sandyVortex": true, "sandySwapStyle": "storm"})).sandy_swap_style(),
+        sel(&json!({"sandyVortex": true, "sandySwapStyle": "storm"})).sandy_swap_style(),
         "storm"
     );
-    assert_eq!(sel(json!({"sandyArc": 500.0})).sandy_arc(), 3.0);
-    assert_eq!(sel(json!({"sandyArc": 0.0})).sandy_arc(), 0.0);
+    assert_eq!(sel(&json!({"sandyArc": 500.0})).sandy_arc(), 3.0);
+    assert_eq!(sel(&json!({"sandyArc": 0.0})).sandy_arc(), 0.0);
 }
 
 #[test]
@@ -764,19 +769,18 @@ fn video_preview_getters() {
 #[test]
 fn reload_partial_writes() {
     let mut conf = cfg(json!({"transition": {"durationMs": 4000.0}}));
-    conf.config_path =
-        std::env::temp_dir().join(format!("skwd_reload_test_{}.json", std::process::id()));
+    conf.path = std::env::temp_dir().join(format!("skwd_reload_test_{}.json", std::process::id()));
     conf.set_screen_width(1024.0);
-    std::fs::write(&conf.config_path, r#"{"transition": {"durationMs": 4000.0}}"#).unwrap();
+    std::fs::write(&conf.path, r#"{"transition": {"durationMs": 4000.0}}"#).unwrap();
     assert!(!conf.reload());
-    std::fs::write(&conf.config_path, r#"{"transition": {"durationMs": 750.0}}"#).unwrap();
+    std::fs::write(&conf.path, r#"{"transition": {"durationMs": 750.0}}"#).unwrap();
     assert!(conf.reload());
     assert_eq!(conf.num_path("transition.durationMs"), 750.0);
     assert_eq!(conf.slice_height(), 360.0);
-    std::fs::write(&conf.config_path, r#"{"transition": {"durat"#).unwrap();
+    std::fs::write(&conf.path, r#"{"transition": {"durat"#).unwrap();
     assert!(!conf.reload());
     assert_eq!(conf.num_path("transition.durationMs"), 750.0);
-    let _ = std::fs::remove_file(&conf.config_path);
+    let _ = std::fs::remove_file(&conf.path);
 }
 
 #[test]
@@ -840,4 +844,31 @@ fn bar_visibility_migrates() {
     assert_eq!(old(true).filter_bar_visibility(), FilterBarVisibility::Always);
     assert_eq!(old(false).filter_bar_visibility(), FilterBarVisibility::Hover);
     assert_eq!(old(false).str_path(skwd_config::keys::general::FILTER_BAR_VISIBILITY), "hover");
+}
+
+#[test]
+fn mode_style_overrides() {
+    let style = |global: &str, mode: &str, pinned: &str| {
+        let data = json!({
+            "components": {"wallpaperSelector": {"displayMode": mode}},
+            "filterBar": {"visualStyle": global, "modeStyle": {mode: pinned}}
+        });
+        cfg(data).filter_bar_visual_style()
+    };
+    let cases = [
+        ("match", "crescents", "inherit", "crescents"),
+        ("match", "lighthouse", "inherit", "wall"),
+        ("match", "crescents", "hex", "hex"),
+        ("hex", "slices", "inherit", "hex"),
+        ("hex", "slices", "wall", "wall"),
+        ("match", "sandy", "unknown", "slices"),
+        ("facets", "slices", "inherit", "facets"),
+        ("facets", "hand", "wall", "wall"),
+        ("match", "crescents", "facets", "facets"),
+        ("sentence", "slices", "inherit", "sentence"),
+        ("match", "depth", "sentence", "sentence"),
+    ];
+    for (global, mode, pinned, expected) in cases {
+        assert_eq!(style(global, mode, pinned), expected, "{global} {mode} {pinned}");
+    }
 }

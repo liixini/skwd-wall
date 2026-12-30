@@ -15,8 +15,9 @@ fn map(bindings: &[(InputAction, &str)]) -> InputMap {
 
 #[test]
 fn groups_cover_all() {
+    let placed: Vec<_> = SHEET_COLUMNS.into_iter().flatten().collect();
     for group in KeyBindingGroup::ALL {
-        assert!(SHEET_GROUPS.contains(&group));
+        assert_eq!(placed.iter().filter(|shown| ***shown == group).count(), 1);
     }
 }
 
@@ -30,7 +31,15 @@ fn board_group_order() {
         .collect();
     assert_eq!(
         titles,
-        ["Wallpaper actions", "Folders", "Filters & tags", "Panels", "Navigation", "Downloads"]
+        [
+            "Wallpaper actions",
+            "Layout",
+            "Folders",
+            "Filters & tags",
+            "Panels",
+            "Navigation",
+            "Downloads"
+        ]
     );
 }
 
@@ -99,8 +108,16 @@ fn default_has_no_links() {
 }
 
 #[test]
+fn own_key_no_links() {
+    let own = map(&[(InputAction::Playlists, "shift+l")]);
+    let cfg = FakeSettingsSource::default().with_bindings(own);
+    let section = sheet(&cfg);
+    assert!((0..section.rows().count()).all(|at| !conflict_links(&section, at)));
+}
+
+#[test]
 fn clash_makes_links() {
-    let clash = map(&[(InputAction::Playlists, "f")]);
+    let clash = map(&[(InputAction::Playlists, "f"), (InputAction::Favourite, "f")]);
     let cfg = FakeSettingsSource::default().with_bindings(clash.clone());
     let section = sheet(&cfg);
     let at = (0..section.rows().count()).find(|at| conflict_links(&section, *at)).expect("links");
@@ -142,11 +159,10 @@ fn find_matches_keys() {
 fn keys_stay_findable() {
     let cfg = FakeSettingsSource::default();
     let found =
-        crate::i18n::with_language("en-US", || search_settings("Favourite card", source(&cfg)));
+        crate::i18n::with_language("en-US", || search_settings("Favourite card", &source(&cfg)));
     let hit = found.first().expect("result");
-    assert_eq!(hit.tab, place::KEYBINDS);
-    assert_eq!(hit.section, 0);
-    let section = sheet(&cfg);
+    assert_eq!(hit.tab, "keybinds-all-keys");
+    let section = source(&cfg).place(&hit.tab).sections.swap_remove(hit.section);
     assert_eq!(section.row(hit.row).map(|row| row.title.as_str()), Some("Favourite card"));
 }
 

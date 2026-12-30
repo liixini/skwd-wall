@@ -113,3 +113,10 @@ fn unbounded_paths_scrub() {
         assert!(range.min < range.max && range.step > 0.0, "{}", range.path);
     }
 }
+
+#[test]
+fn degrees_hug_number() {
+    let angle = crate::contracts::settings::keys::selector::HAND_FAN_ANGLE;
+    assert_eq!(number_caption(angle, "12", DEGREES), "12°");
+    assert_eq!(number_caption(angle, "12", "px"), "12 px");
+}

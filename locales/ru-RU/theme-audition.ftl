@@ -48,12 +48,12 @@ settings-playback-paused-process = Приостановлено: запущен 
 settings-playback-paused-fullscreen = Приостановлено: полноэкранное окно
 settings-playback-paused-focused = Приостановлено: окно в фокусе
 settings-playback-resuming = Ожидание возобновления
-settings-playback-no-rule = Нет активных правил автоматической паузы
+settings-playback-no-rule = Сейчас ничто не приостанавливает обои
 
 settings-paper-layer-label = Слой обоев
 settings-paper-layer-desc = Слой Wayland для видео и сцен. Используйте «Фон» вместе с правилом place-within-backdrop в Niri, чтобы показывать активные обои за обзором.
-settings-paper-layer-bottom = Нижний (по умолчанию)
-settings-paper-layer-background = Фон
+settings-paper-layer-bottom = Нижний
+settings-paper-layer-background = Фон (по умолчанию)
 settings-paper-layer-top = Верхний
 settings-paper-layer-overlay = Наложение
 settings-paper-overview-only-label = Анимировать только в обзоре Niri

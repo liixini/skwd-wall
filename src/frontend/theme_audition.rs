@@ -1,4 +1,4 @@
-use iced::widget::{Column, Space, button, column, container, mouse_area, scrollable, text};
+use iced::widget::{Column, Space, button, column, container, scrollable, text};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::app::{Message, ThemeAuditionPreview};
@@ -110,15 +110,8 @@ fn preview_card(
     ]
     .spacing(8.0 * scale);
     let colors = *palette;
-    button(body)
-        .width(Length::Fixed(width))
-        .padding(8.0 * scale)
-        .on_press(Message::ThemeAuditionSelect {
-            backend: preview.backend.clone(),
-            key: preview.key.clone(),
-            value: preview.value.clone(),
-        })
-        .style(move |_theme, status| {
+    let card = button(body).width(Length::Fixed(width)).padding(8.0 * scale).style(
+        move |_theme, status| {
             let hovered = matches!(status, button::Status::Hovered);
             crate::frontend::ui::flat_button_style(
                 colors.surface,
@@ -127,8 +120,16 @@ fn preview_card(
                 if active { 2.0 } else { 1.0 },
                 status,
             )
-        })
-        .into()
+        },
+    );
+    crate::frontend::ui::probe::pressing(
+        card,
+        Some(Message::ThemeAuditionSelect {
+            backend: preview.backend.clone(),
+            key: preview.key.clone(),
+            value: preview.value.clone(),
+        }),
+    )
 }
 
 fn backend_picker<'a>(
@@ -157,7 +158,6 @@ fn backend_picker<'a>(
                     .color(if is_inspected { palette.primary_text } else { palette.surface_text }),
             )
             .padding([5.0 * scale, 9.0 * scale])
-            .on_press(Message::ThemeAuditionBackend(backend.clone()))
             .style(move |_theme, status| {
                 crate::frontend::ui::flat_button_style(
                     if is_inspected { colors.primary } else { colors.surface_variant },
@@ -167,7 +167,8 @@ fn backend_picker<'a>(
                     status,
                 )
             });
-            line = line.push(control);
+            let message = Message::ThemeAuditionBackend(backend.clone());
+            line = line.push(crate::frontend::ui::probe::pressing(control, Some(message)));
         }
         lines = lines.push(line);
     }
@@ -227,12 +228,14 @@ pub fn view<'a>(
             ))
             .into()
     };
-    let close = button(text("×").font(UI_FONT).size(18.0 * legible_type_scale(scale)))
-        .padding([2.0 * scale, 9.0 * scale])
-        .on_press(Message::CloseThemeAudition)
-        .style(move |_theme, status| {
-            crate::frontend::ui::folio_button_style(false, false, palette, status)
-        });
+    let close = crate::frontend::ui::probe::pressing(
+        button(text("×").font(UI_FONT).size(18.0 * legible_type_scale(scale)))
+            .padding([2.0 * scale, 9.0 * scale])
+            .style(move |_theme, status| {
+                crate::frontend::ui::folio_button_style(false, false, palette, status)
+            }),
+        Some(Message::CloseThemeAudition),
+    );
     let heading = row![
         column![
             text(tr("theme-audition-title"))
@@ -262,14 +265,13 @@ pub fn view<'a>(
                 with_alpha(palette.primary, 0.48),
             )
         });
-    mouse_area(
+    crate::frontend::ui::inert_backdrop(
         container(iced::widget::opaque(panel))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .style(|_| crate::frontend::ui::bg_style(with_alpha(Color::BLACK, 0.58))),
+        Message::CloseThemeAudition,
     )
-    .on_press(Message::CloseThemeAudition)
-    .into()
 }

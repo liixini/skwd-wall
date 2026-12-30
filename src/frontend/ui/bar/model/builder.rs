@@ -1,43 +1,49 @@
-use crate::domain::library::filter::Filters;
 use crate::i18n::tr;
 
 use super::super::super::misc::{EYE_CLOSED, text_width};
 use super::super::super::rtl;
-use super::super::super::theme_bar::ThemeBar;
 use super::super::action::BarAction;
 use super::super::catalog::{
     ICON_COLOUR_STUDIO, ICON_FAV, ICON_FOLDER, ICON_HIDDEN, ICON_RANDOM, ICON_WIDGETS,
-    MENU_CHROME_H, MENU_MAX_ROWS, MENU_ROW_H, SORTS, SWATCH_CELL_SIZE, TYPES, next_orient,
-    next_resolution, orient_label, resolution_label, type_label_key,
+    MENU_MAX_ROWS, SORTS, SWATCH_CELL_SIZE, SWATCH_HUES, TYPES, next_orient, next_resolution,
+    orient_label, resolution_label, type_label_key,
 };
+use super::super::menu::{ALL_FOLDERS, MenuKind};
+use super::facets::{FacetPlace, lay_facets, shape_cells, size_cells};
 use super::layout::{menu_rows, menu_space, theme_rows, wrap_items};
-use super::types::{BarItem, BarModel, BarNotice, BarShow, dropdown_item};
+use super::sentence::{Sentence, lay_sentence, popup_space};
+use super::types::{
+    BarAudio, BarInput, BarItem, BarModel, BarNotice, BarVisualStyle, dropdown_item,
+};
 
-#[allow(clippy::fn_params_excessive_bools)]
-pub fn build_bar_with_tasks(
-    filters: &Filters,
-    folder_options: &[String],
-    folder_menu_open: bool,
-    _filtered: usize,
-    _total: usize,
-    scale: f32,
-    downloads_enabled: bool,
-    audio_visible: bool,
-    audio_muted: bool,
-    show: &BarShow,
-    max_width: f32,
-    menu_up: bool,
-    random_on: bool,
-    theme: Option<&ThemeBar>,
-    tasks: &[&crate::contracts::daemon::TaskStatus],
-) -> BarModel {
-    let bar_h = 24.0 * scale;
+pub fn build_bar(input: BarInput<'_>) -> BarModel {
+    let BarInput {
+        filters,
+        folders: folder_options,
+        show,
+        theme,
+        tasks,
+        menu,
+        audio,
+        downloads,
+        random_on,
+        menu_up,
+        scale,
+        max_width,
+        facets,
+    } = input;
+    let folder_menu_open = menu == Some(MenuKind::Folders);
+    let bar_h = ROW_HEIGHT * scale;
     let mut items = Vec::new();
     let mut x = 0.0f32;
 
     type_items(&mut items, &mut x, scale, &filters.kind, &show.types);
 
-    if show.orient {
+    if show.orient && facets.is_some() {
+        for (label, active, action) in shape_cells(&filters.orient) {
+            push_item(&mut items, &mut x, scale, label, false, active, Some(action));
+        }
+    } else if show.orient {
         let action = Some(BarAction::Orient(next_orient(&filters.orient).to_string()));
         push_item(
             &mut items,
@@ -52,7 +58,12 @@ pub fn build_bar_with_tasks(
 
     let has_resolution =
         show.resolution_presets.iter().any(|preset| preset.matches_shape(&filters.orient));
-    if show.resolution && (has_resolution || !filters.resolution.is_empty()) {
+    let sized = show.resolution && (has_resolution || !filters.resolution.is_empty());
+    if sized && facets.is_some() {
+        for (label, active, action) in size_cells(&filters.resolution, show, &filters.orient) {
+            push_item(&mut items, &mut x, scale, &label, false, active, Some(action));
+        }
+    } else if sized {
         let next = next_resolution(&filters.resolution, &show.resolution_presets, &filters.orient);
         push_item(
             &mut items,
@@ -109,17 +120,17 @@ pub fn build_bar_with_tasks(
     }
 
     if show.tagcloud {
-        let active = !filters.tags.is_empty() || !filters.numeric.is_empty();
+        let active = !filters.tags.is_empty() || !filters.fields.is_empty();
         let action = Some(BarAction::TagCloud);
         push_item(&mut items, &mut x, scale, "\u{f0349}", true, active, action);
     }
 
-    if downloads_enabled && show.download {
+    if downloads && show.download {
         push_item(&mut items, &mut x, scale, "\u{f01da}", true, false, Some(BarAction::Download));
     }
 
-    if audio_visible {
-        audio_items(&mut items, &mut x, scale, audio_muted);
+    if audio != BarAudio::Hidden {
+        audio_items(&mut items, &mut x, scale, audio == BarAudio::Muted);
     }
 
     if show.playlists {
@@ -136,6 +147,9 @@ pub fn build_bar_with_tasks(
             false,
             Some(BarAction::ColourStudio),
         );
+        if let Some(item) = items.last_mut() {
+            item.enabled = show.colour_studio_enabled;
+        }
     }
 
     if show.widgets {
@@ -148,11 +162,28 @@ pub fn build_bar_with_tasks(
     order_items(&mut items, &show.order, &show.hidden_buttons, &mut x);
     task_items(&mut items, &mut x, scale, tasks);
 
-    let gap = 6.0 * scale;
+    let gap = ROW_GAP * scale;
+    let mut layout = facets.map(|facets| {
+        let presets = &show.resolution_presets;
+        let folders = folder_options;
+        let place = FacetPlace { facets, filters, folders, presets, menu, scale, max_width };
+        let sequence = items.iter().filter_map(BarItem::edit_id).collect();
+        let mut layout = if facets.style == BarVisualStyle::Sentence {
+            lay_sentence(&mut items, &place)
+        } else {
+            lay_facets(&mut items, &place)
+        };
+        layout.sequence = sequence;
+        layout
+    });
     let content_w = items.iter().map(|item| item.x + item.w).fold(0.0, f32::max);
     let mut width;
     let mut rows_h = bar_h;
-    if max_width > 0.0 && content_w > max_width && items.len() > 1 {
+    if let Some(layout) = layout.as_ref() {
+        let plate = layout.plate;
+        width = content_w.max(plate.width).max(1.0);
+        rows_h = items.iter().map(|item| item.y + item.h).fold(plate.height, f32::max);
+    } else if max_width > 0.0 && content_w > max_width && items.len() > 1 {
         let (row, widest, _) = wrap_items(&mut items, max_width, bar_h, gap, 0.0);
         rows_h = (row as f32 + 1.0) * bar_h + row as f32 * gap;
         width = widest.min(max_width).max(1.0);
@@ -178,20 +209,40 @@ pub fn build_bar_with_tasks(
         item.x += primary_offset;
     }
 
-    let menu_len = menu_rows(folder_menu_open, has_folders, folder_options.len(), theme);
-    let height = rows_h + menu_space(&mut items, &mut swatch_at, menu_len, scale, menu_up);
+    let open = layout.as_ref().and_then(|layout| layout.sentence.as_ref()).and_then(Sentence::rows);
+    let menu_len = open
+        .unwrap_or_else(|| menu_rows(folder_menu_open, has_folders, folder_options.len(), theme));
+    let menu_h = match (open, layout.as_ref()) {
+        (Some(rows), Some(layout)) => {
+            let popup = popup_space(&mut items, &mut swatch_at, rows, scale, menu_up);
+            let below = (layout.plate.y + layout.plate.height + popup - rows_h).max(0.0);
+            if menu_up { popup } else { below }
+        }
+        _ => menu_space(&mut items, &mut swatch_at, menu_len, scale, menu_up),
+    };
+    if let Some(layout) = layout.as_mut() {
+        layout.translate(primary_offset, if menu_up { menu_h } else { 0.0 });
+        layout.cells.resize(items.len(), None);
+    }
+    let height = rows_h + menu_h;
     let mut model = BarModel {
         items,
         width,
         height: height.max(1.0),
         menu_up,
         menu_visible_rows: menu_len.min(MENU_MAX_ROWS),
+        menu_slot: None,
         swatch_at,
         rtl: false,
+        ring: None,
+        facets: layout,
     };
     mirror_model(&mut model, rtl(), width, scale);
     model
 }
+
+pub(in crate::frontend::ui::bar) const ROW_HEIGHT: f32 = 24.0;
+pub(in crate::frontend::ui::bar) const ROW_GAP: f32 = 6.0;
 
 pub(in crate::frontend::ui::bar) fn mirror_model(
     model: &mut BarModel,
@@ -206,6 +257,9 @@ pub(in crate::frontend::ui::bar) fn mirror_model(
     for item in &mut model.items {
         item.x = extent - item.x - item.w;
         item.skew = -item.skew;
+    }
+    if let Some(layout) = model.facets.as_mut() {
+        layout.mirror(extent);
     }
     if let Some((swatch_x, _)) = model.swatch_at.as_mut() {
         *swatch_x = extent - *swatch_x - SWATCH_CELLS as f32 * SWATCH_CELL_SIZE * scale;
@@ -248,24 +302,14 @@ pub fn verticalize_bar(model: &mut BarModel, max_height: f32, scale: f32) {
         *swatch_y = y + (item_h - SWATCH_CELL_SIZE * scale) * 0.5;
         y += item_h;
     }
-    model.width = columns as f32 * rail_w + columns.saturating_sub(1) as f32 * gap;
-    let content_height = if columns == 1 { y.max(item_h) } else { max_height };
-    let menu_height = if model.menu_visible_rows == 0 {
-        0.0
-    } else {
-        MENU_CHROME_H + model.menu_visible_rows as f32 * MENU_ROW_H * scale
-    };
-    model.height = content_height + menu_height;
-    if model.menu_up {
-        for item in &mut model.items {
-            item.y += menu_height;
-        }
-        if let Some((_, y)) = &mut model.swatch_at {
-            *y += menu_height;
-        }
-    }
+    let slant = model.items.iter().map(|item| item.skew).fold(0.0, f32::max);
+    model.width = columns as f32 * rail_w + columns.saturating_sub(1) as f32 * gap + slant;
+    model.height = if columns == 1 { y.max(item_h) } else { max_height };
     mirror_model(model, model.rtl, model.width, scale);
 }
+
+const RECOLOUR_TASK: &str = "recolour";
+const TASK_FAILED: &str = "status-task-failed";
 
 fn task_items(
     items: &mut Vec<BarItem>,
@@ -278,6 +322,8 @@ fn task_items(
             "semantic-tags" | "analysis" => tr("filter-bar-task-tags"),
             "semantic-index" => tr("filter-bar-task-index"),
             "scan" => tr("filter-bar-task-scan"),
+            RECOLOUR_TASK => tr("settings-library-recolour"),
+            crate::contracts::settings::scene_clip::TASK => tr("settings-library-live-previews"),
             crate::contracts::settings::drawing::TASK => tr("filter-bar-task-drawing"),
             id if id.starts_with("download:") => tr("filter-bar-task-download"),
             _ => task.label.as_str(),
@@ -298,12 +344,18 @@ fn task_items(
             crate::contracts::daemon::TaskState::Cancelled => tr("filter-bar-state-stopped"),
             crate::contracts::daemon::TaskState::Other(state) => state.as_str(),
         };
+        let failed = task
+            .counts
+            .filter(|_| task.state == crate::contracts::daemon::TaskState::Failed)
+            .map(|counts| crate::i18n::tr_args!(TASK_FAILED, count => counts.failed));
+        let state = failed.as_deref().unwrap_or(state);
         let label = format!("{name} · {state}{progress_label}");
         let text_size = 9.5 * scale;
         let skew = 10.0 * scale;
         let width = text_width(&label, text_size, false) + 34.0 * scale + skew;
         *x += 4.0 * scale;
         items.push(BarItem {
+            enabled: true,
             x: *x,
             y: 0.0,
             w: width,
@@ -360,6 +412,7 @@ fn push_item(
     let skew = 10.0 * scale;
     let w = text_width(label, size, nerd) + 24.0 * scale + skew;
     items.push(BarItem {
+        enabled: true,
         x: *x,
         y: 0.0,
         w,
@@ -427,32 +480,35 @@ fn folder_item(
     menu_up: bool,
     open: bool,
 ) {
-    let current = if folder == crate::domain::library::filter::ALL_WALLPAPERS {
-        tr("filter-bar-folder-all").to_string()
-    } else {
-        super::super::menu::folder_short_label(folder, folder_options)
-    }
-    .to_uppercase();
     dropdown_item(
         items,
         x,
         scale,
         ICON_FOLDER,
-        &current,
+        &folder_caption(folder, folder_options),
         menu_up,
         folder != "*" || open,
         BarAction::FolderToggle,
     );
 }
 
+pub fn folder_caption(folder: &str, folder_options: &[String]) -> String {
+    let caption = if folder == crate::domain::library::filter::ALL_WALLPAPERS {
+        tr(ALL_FOLDERS).to_string()
+    } else {
+        super::super::menu::folder_short_label(folder, folder_options)
+    };
+    crate::i18n::capitals(&caption)
+}
+
 fn color_items(items: &mut Vec<BarItem>, x: &mut f32, scale: f32, color: i64) {
     *x += 6.0 * scale;
     let w = 28.0 * scale;
     let skew = 10.0 * scale;
-    for idx in 0..13usize {
-        let value = if idx == 12 { 99 } else { idx as i64 };
+    for (idx, value) in SWATCH_HUES.into_iter().enumerate() {
         let selected = color == value;
         items.push(BarItem {
+            enabled: true,
             x: *x,
             y: 0.0,
             w,

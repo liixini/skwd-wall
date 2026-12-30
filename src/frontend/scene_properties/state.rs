@@ -1,11 +1,45 @@
-use crate::domain::scene_properties::{SceneProperty, ScenePropertyKind, ScenePropertyValue};
+use std::path::PathBuf;
+
+use crate::domain::scene_properties::{
+    Pasted, ScenePresets, SceneProperty, ScenePropertyKind, ScenePropertyValue, SceneShortcut,
+    ShareText, ShortcutKind, slider_text, visible,
+};
+
+pub const NUMBER_FIELD: &str = "scene-props-number";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutStep {
+    Apply,
+    Test,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScenePropMsg {
     Toggle(String),
     Slide(String, f64),
     Commit(String),
-    Choose(String, f64),
+    Choose(String, usize),
+    EditNumber(String),
+    FieldInput(String, String),
+    FieldCommit,
+    PickTexture(String),
+    TextureChosen(String, Result<Option<PathBuf>, String>),
+    RevealTexture(String),
+    ClearFile(String),
+    EditShortcut(String),
+    ShortcutKind(ShortcutKind),
+    ShortcutPath(String),
+    ShortcutArguments(String),
+    PickShortcutPath,
+    ShortcutPathChosen(Result<Option<PathBuf>, String>),
+    ShortcutConfirm(ShortcutStep),
+    ShortcutAllowed(ShortcutStep),
+    ShortcutClear,
+    ShortcutCancel,
+    OpenLink(String),
+    LinkAllowed(String),
+    LinkOpened(Result<(), String>),
+    ToggleGroup(String),
     ColourInput(String, String),
     ColourSlide(String, usize, f64),
     ColourCommit(String),
@@ -14,8 +48,131 @@ pub enum ScenePropMsg {
     FpsCommit,
     Reset,
     Close,
+    PresetOpen(PresetView),
+    PresetClose,
+    PresetName(String),
+    PresetSave,
+    PresetOverwrite,
+    PresetLoad(String),
+    PresetDelete(String),
+    WorkshopLoad(String),
+    ShareCopy(ShareForm),
+    SharePaste,
+    SharePasted(Option<String>),
+    ShareApply,
+    DefaultToggle(usize),
+    DefaultRestore,
+    DefaultScope(bool),
+    DefaultApply,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetView {
+    Save,
+    Load,
+    Share,
+    Defaults,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareForm {
+    Json,
+    Base64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultOption {
+    pub key: &'static str,
+    pub value: ScenePropertyValue,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PresetPanel {
+    Save { name: String },
+    Load,
+    Share { text: ShareText, pasted: Option<Pasted> },
+    Defaults { options: Vec<DefaultOption>, everywhere: bool },
+}
+
+impl PresetPanel {
+    #[must_use]
+    pub fn view(&self) -> PresetView {
+        match self {
+            Self::Save { .. } => PresetView::Save,
+            Self::Load => PresetView::Load,
+            Self::Share { .. } => PresetView::Share,
+            Self::Defaults { .. } => PresetView::Defaults,
+        }
+    }
+}
+
+#[must_use]
+pub fn default_options(rows: &[SceneProperty]) -> Vec<DefaultOption> {
+    paper_control::we_builtin::SHARED
+        .iter()
+        .filter_map(|shared| {
+            let row = rows.iter().find(|row| row.name == shared.key)?;
+            Some(DefaultOption { key: shared.key, value: row.value.clone(), on: shared.on })
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn seed_value(seed: paper_control::we_builtin::Seed) -> ScenePropertyValue {
+    match seed {
+        paper_control::we_builtin::Seed::Number(number) => {
+            ScenePropertyValue::Number(number as f64)
+        }
+        paper_control::we_builtin::Seed::Flag(flag) => ScenePropertyValue::Flag(flag),
+        paper_control::we_builtin::Seed::Text(text) => ScenePropertyValue::Text(text.to_owned()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutDraft {
+    pub name: String,
+    pub kind: Option<ShortcutKind>,
+    pub path: String,
+    pub arguments: String,
+}
+
+impl ShortcutDraft {
+    #[must_use]
+    pub fn of(name: &str, current: Option<&SceneShortcut>) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind: current.map(|shortcut| shortcut.kind),
+            path: current.map(|shortcut| shortcut.path.clone()).unwrap_or_default(),
+            arguments: current.map(|shortcut| shortcut.arguments.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn choose(&mut self, kind: ShortcutKind) {
+        if self.kind != Some(kind) {
+            self.kind = Some(kind);
+            self.path.clear();
+            self.arguments.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn shortcut(&self) -> Option<SceneShortcut> {
+        let kind = self.kind?;
+        let path = self.path.trim();
+        (!path.is_empty()).then(|| SceneShortcut {
+            kind,
+            path: path.to_owned(),
+            arguments: if kind == ShortcutKind::File {
+                self.arguments.clone()
+            } else {
+                String::new()
+            },
+        })
+    }
+}
+
+#[cfg_attr(test, derive(Debug))]
 pub struct SceneProperties {
     pub we_id: String,
     pub title: String,
@@ -29,6 +186,11 @@ pub struct SceneProperties {
     accepted_revision: u64,
     edits: std::collections::BTreeMap<String, u64>,
     pub colour_drafts: std::collections::BTreeMap<String, String>,
+    pub draft: Option<(String, String)>,
+    pub shortcut: Option<ShortcutDraft>,
+    pub groups_open: std::collections::BTreeMap<String, bool>,
+    pub presets: ScenePresets,
+    pub preset: Option<PresetPanel>,
 }
 
 impl SceneProperties {
@@ -47,6 +209,11 @@ impl SceneProperties {
             accepted_revision: 0,
             edits: std::collections::BTreeMap::new(),
             colour_drafts: std::collections::BTreeMap::new(),
+            draft: None,
+            shortcut: None,
+            groups_open: std::collections::BTreeMap::new(),
+            presets: ScenePresets::default(),
+            preset: None,
         }
     }
 
@@ -84,6 +251,9 @@ impl SceneProperties {
             }
         }
         self.edits.retain(|name, edited| *edited > revision || !writes.contains(name));
+        for group in rows.iter().filter(|row| row.is_group()) {
+            self.groups_open.entry(group.name.clone()).or_insert(group.open);
+        }
         self.accepted_revision = revision;
         self.rows = rows;
         self.loading = false;
@@ -124,13 +294,56 @@ impl SceneProperties {
 
     #[must_use]
     pub fn shown_rows(&self) -> Vec<&SceneProperty> {
-        self.rows.iter().filter(|row| row.shown(&self.rows)).collect()
+        let mut folded = false;
+        self.rows
+            .iter()
+            .zip(visible(&self.rows))
+            .filter(|(row, shown)| {
+                match row.kind {
+                    ScenePropertyKind::Group => folded = !self.group_open(&row.name),
+                    ScenePropertyKind::GroupEnd => folded = false,
+                    _ if folded => return false,
+                    _ => {}
+                }
+                *shown
+            })
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn group_open(&self, name: &str) -> bool {
+        self.groups_open.get(name).copied().unwrap_or(false)
+    }
+
+    pub fn toggle_group(&mut self, name: &str) {
+        let open = !self.group_open(name);
+        self.groups_open.insert(name.to_string(), open);
     }
 
     #[must_use]
     pub fn editable_count(&self) -> usize {
-        self.rows.iter().filter(|row| row.editable() && row.shown(&self.rows)).count()
+        self.rows
+            .iter()
+            .zip(visible(&self.rows))
+            .filter(|(row, shown)| row.editable() && *shown)
+            .count()
             + usize::from(self.global_fps.is_some())
+    }
+
+    pub fn edit_number(&mut self, name: &str) {
+        if let Some(row) = self.row(name) {
+            self.draft = Some((name.to_string(), slider_text(row.value.number())));
+        }
+    }
+
+    pub fn type_into(&mut self, name: &str, text: String) {
+        self.draft = Some((name.to_string(), text));
+    }
+
+    #[must_use]
+    pub fn draft(&self, name: &str) -> Option<&str> {
+        self.draft.as_ref().filter(|(editing, _)| editing == name).map(|(_, text)| text.as_str())
     }
 
     #[must_use]

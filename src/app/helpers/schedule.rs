@@ -5,8 +5,7 @@ use crate::infrastructure::config::schedule::{
     decode_day_night, decode_schedule_rows, encode_schedule_rows,
 };
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::App;
 
 pub(crate) fn sched_open(app: &mut App) {
     let mut rows =

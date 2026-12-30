@@ -57,13 +57,9 @@ settings-tab-note-displays = প্রতিটি ডিসপ্লে কী 
 settings-tab-note-sources = নতুন ওয়ালপেপার কোথায় খুঁজে পাওয়া ও ডাউনলোড করা যাবে তা বেছে নিন।
 settings-tab-note-automation = ওয়ালপেপার পরিবর্তন ঘিরে সময়সূচি ও কমান্ড চালান।
 settings-tab-note-theme = ওয়ালপেপারের রং ডেস্কটপের বাকি অংশে কীভাবে প্রয়োগ হবে তা বেছে নিন।
-settings-studio-preview = লেআউট প্রিভিউ
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = সেটিংস খুঁজুন
-settings-studio-title = { $mode } গড়ুন
-settings-studio-intro = একটি লেআউট পরিবার বেছে নিন, তারপর পুরো লেআউট বা আলাদা কার্ড সামঞ্জস্য করুন।
-settings-studio-back = < সেটিংস
 settings-control-enabled = চালু
 settings-control-disabled = বন্ধ
 settings-control-confirm = { $label } নিশ্চিত করুন
@@ -115,14 +111,12 @@ settings-place-bar = বার ও খোঁজ
 settings-place-wallpapers = ওয়ালপেপার
 settings-place-keybinds = কীবাইন্ড
 settings-place-system = সিস্টেম
-settings-place-note-home = প্রতিটি সেটিং মাত্র একটি খোঁজ দূরে। পরিবর্তন করার সঙ্গে সঙ্গে সংরক্ষিত হয়।
 settings-place-note-bar = পিকারের ওপরের ফিল্টার বার এবং ওয়ালপেপার খোঁজ কীভাবে শুরু হয়।
 settings-place-note-wallpapers = প্রতিটি ডিসপ্লে কী দেখায় এবং কীভাবে চলে, শব্দ করে ও বিশ্রাম নেয়।
 settings-place-note-colours = রং কোথা থেকে আসে, কেমন দেখায় এবং কোথায় যায়, ওপর থেকে নিচে।
 settings-place-note-library = আপনার ফোল্ডার, কে কোনটি দেখে, এবং Skwd যে ফাইল রাখে।
 settings-place-note-automation = যা আপনাকে ছাড়াই ঘটে: ঘূর্ণন, সময়সূচি, শুরু এবং আপনার নিজের কমান্ড।
 settings-place-note-system = পিকারের পারফরম্যান্স, ব্যাটারি, ভাষা ও সাহায্য।
-settings-place-index-home = সবকিছুতে খুঁজুন, অথবা যা সবচেয়ে বেশি ব্যবহার করেন সেখান থেকে শুরু করুন।
 settings-place-index-layout = পিকারের আকার, অবস্থান এবং এটি কীভাবে খোলে।
 settings-place-index-bar = ফিল্টার, খোঁজের বিকল্প, সিম্যান্টিক মডেল এবং দৃশ্যমান থাকা প্যানেল বেছে নিন।
 settings-place-index-library = অবস্থান, প্রোফাইল, থাম্বনেইল, ক্যাশ ও পুনরুদ্ধার।
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } ও { $fourth }
         [many] { $first }, { $second }, { $third } ও অন্যান্য
     }
+settings-studio-open = লেআউট খুলুন

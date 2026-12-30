@@ -17,17 +17,10 @@ pub(super) fn defer(app: &mut App, action: &ArrangeMsg) -> bool {
     let previous = std::mem::take(&mut session.outputs.request);
     app.daemon.pending.remove(&previous);
     session.outputs = OutputRefresh::default();
-    if session.preview_config.is_some() || session.gesturing() {
+    if session.gesturing() {
         return false;
     }
-    if !matches!(
-        action,
-        ArrangeMsg::OpenDisplays
-            | ArrangeMsg::ReviewDisplay(_)
-            | ArrangeMsg::ApplyDisplay
-            | ArrangeMsg::Done
-            | ArrangeMsg::ResolveConflict(_)
-    ) {
+    if !matches!(action, ArrangeMsg::Done | ArrangeMsg::ResolveConflict(_)) {
         return false;
     }
     let request = app.call_tracked(
@@ -74,10 +67,7 @@ pub(in crate::app) fn resume(app: &mut App) -> Task<Message> {
 
 fn same_action(pending: &ArrangeMsg, action: &ArrangeMsg) -> bool {
     match (pending, action) {
-        (ArrangeMsg::OpenDisplays, ArrangeMsg::OpenDisplays)
-        | (ArrangeMsg::ApplyDisplay, ArrangeMsg::ApplyDisplay)
-        | (ArrangeMsg::Done, ArrangeMsg::Done) => true,
-        (ArrangeMsg::ReviewDisplay(previous), ArrangeMsg::ReviewDisplay(next)) => previous == next,
+        (ArrangeMsg::Done, ArrangeMsg::Done) => true,
         (ArrangeMsg::ResolveConflict(previous), ArrangeMsg::ResolveConflict(next)) => {
             previous == next
         }

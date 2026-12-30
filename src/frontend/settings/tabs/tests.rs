@@ -2,7 +2,7 @@
 
 use super::builder::plasma_lock_rows;
 use super::*;
-use crate::contracts::settings::FolderKind;
+use crate::contracts::settings::{FolderKind, ModelTask, ModelWork, transitions};
 use crate::frontend::settings::SectionId;
 use crate::frontend::settings::tables::{TABS, canonical_category};
 use crate::frontend::settings::test_source::FakeSettingsSource;
@@ -42,7 +42,7 @@ fn category_routes() {
 
 #[test]
 fn app_exposes_configuration_transfer() {
-    let cards = build_tab("app", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg(), &[], &[], &[]);
     let rows = &cards
         .iter()
         .find(|(card, _)| card.title == "Configuration transfer")
@@ -104,7 +104,7 @@ fn outdoors_display_controls() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&status), ..Default::default() },
     );
@@ -140,7 +140,7 @@ fn outdoors_display_controls() {
 
 #[test]
 fn outdoors_missing_location() {
-    let cards = build_tab("automation", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("automation", &cfg(), &[], &[], &[]);
     let rows = weather_rows(&cards);
     assert!(rows.iter().any(|row| matches!(
         &row.control,
@@ -156,7 +156,7 @@ fn outdoors_policy_controls() {
     let config = cfg()
         .with_text(keys::transition::SHADER, "sand-helix")
         .with_text(keys::theme::POLICY, "wallpaper");
-    let cards = build_tab("automation", &config, &[], &[], "", &[]);
+    let cards = build_tab("automation", &config, &[], &[], &[]);
     let rows = weather_rows(&cards);
     let transition = rows.iter().find(|row| row.title == "Transition type").unwrap();
     let Control::Dropdown { path, options, current, .. } = &transition.control else { panic!() };
@@ -164,7 +164,12 @@ fn outdoors_policy_controls() {
     assert_eq!(current, "crossfade");
     assert!(options.iter().any(|option| option == &("crossfade".into(), "Crossfade".into())));
     assert!(options.iter().any(|option| option == &("random".into(), "Random".into())));
-    assert_eq!(options.len(), super::super::tables::SHADERS.len());
+    let plain = super::super::tables::SHADERS
+        .iter()
+        .filter(|shader| transitions::needs_of(shader) == transitions::Needs::Nothing)
+        .count();
+    assert_eq!(options.len(), plain);
+    assert!(!options.iter().any(|(value, _)| value == transitions::DRAWING));
     let retheme = rows.iter().find(|row| row.title == "Colour retheming").unwrap();
     assert!(matches!(&retheme.control, Control::Toggle { path, value: false }
         if path == keys::weather::OUTDOORS_RETHEME));
@@ -172,7 +177,7 @@ fn outdoors_policy_controls() {
     let config = cfg()
         .with_text(keys::weather::OUTDOORS_TRANSITION_SHADER, "sand-helix")
         .with_flag(keys::weather::OUTDOORS_RETHEME, true);
-    let rows = weather_rows(&build_tab("automation", &config, &[], &[], "", &[]));
+    let rows = weather_rows(&build_tab("automation", &config, &[], &[], &[]));
     assert!(rows.iter().any(|row| matches!(&row.control,
         Control::Dropdown { path, current, .. }
             if path == keys::weather::OUTDOORS_TRANSITION_SHADER && current == "sand-helix")));
@@ -201,7 +206,7 @@ fn outdoors_pending_controls() {
         &cfg(),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&status), weather_pending: true, ..Default::default() },
     );
@@ -241,7 +246,7 @@ fn outdoors_fallback_feedback() {
         &cfg(),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&status), ..Default::default() },
     );
@@ -271,7 +276,7 @@ fn outdoors_fallback_feedback() {
         &cfg(),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&status), ..Default::default() },
     );
@@ -317,7 +322,7 @@ fn weather_mapping_controls() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), playlists: &playlists, ..Default::default() },
     );
@@ -352,7 +357,7 @@ fn semantic_weather_controls() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), ..Default::default() },
     );
@@ -401,7 +406,7 @@ fn semantic_search_unavailable() {
         &cfg(),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), ..Default::default() },
     );
@@ -421,7 +426,7 @@ fn semantic_unmapped_copy() {
         &cfg().with_text(keys::weather::SOURCE, "semantic"),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), ..Default::default() },
     );
@@ -444,7 +449,7 @@ fn unmapped_weather_visible() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), ..Default::default() },
     );
@@ -465,7 +470,7 @@ fn loading_weather_visible() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { weather: Some(&weather), ..Default::default() },
     );
@@ -490,7 +495,7 @@ fn resume_requires_direct_pause() {
             &cfg,
             &[],
             &[],
-            "",
+            &ModelTask::Idle,
             &[],
             RuntimeStatus { weather: Some(&weather), ..Default::default() },
         );
@@ -675,7 +680,7 @@ fn matugen_toggle_reflects_the_active_generator_and_keeps_configuration_editable
 
 #[test]
 fn playback_exposes_wallpaper_load_timeout_in_seconds() {
-    let cards = build_tab("playback", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("playback", &cfg(), &[], &[], &[]);
     let controls: Vec<_> = cards
         .iter()
         .flat_map(|(_, rows)| rows)
@@ -693,7 +698,7 @@ fn playback_exposes_wallpaper_load_timeout_in_seconds() {
 fn noctalia_mode_overrides_in_integrations() {
     for mode in ["follow", "keep", "dark", "light", "auto"] {
         let cfg = cfg().with_text(keys::noctalia::THEME_MODE, mode);
-        let cards = build_tab("integrations", &cfg, &[], &[], "", &[]);
+        let cards = build_tab("integrations", &cfg, &[], &[], &[]);
         let controls: Vec<_> = cards
             .iter()
             .flat_map(|(_, rows)| rows)
@@ -723,7 +728,7 @@ fn caelestia_sync_stays_independent() {
                 .with_text(keys::theme::AUTHORITY, authority)
                 .with_text(keys::theme::POLICY, "off")
                 .with_flag(keys::caelestia::WALLPAPER_SYNC, enabled);
-            let cards = build_tab("integrations", &source, &[], &[], "", &[]);
+            let cards = build_tab("integrations", &source, &[], &[], &[]);
             let controls: Vec<_> = cards
                 .iter()
                 .flat_map(|(_, rows)| rows)
@@ -741,7 +746,7 @@ fn caelestia_sync_stays_independent() {
 
 #[test]
 fn picker_controls_bindings() {
-    let cards = build_tab("app", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg(), &[], &[], &[]);
     let titles: Vec<_> = cards.iter().map(|(card, _)| card.title).collect();
     assert_eq!(titles.last(), Some(&"Controls"));
     let controls =
@@ -760,6 +765,7 @@ fn picker_controls_bindings() {
             "Folders",
             "Navigation",
             "Downloads",
+            "Layout",
             "Fixed controls",
             "Reset controls",
         ]
@@ -783,7 +789,7 @@ fn shortcut_conflicts_get_their_own_segment() {
         (crate::domain::input::InputAction::Playlists, String::from("x")),
         (crate::domain::input::InputAction::ThemePanel, String::from("x")),
     ]));
-    let cards = build_tab("app", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg, &[], &[], &[]);
     let rows = &cards.iter().find(|(card, _)| card.title == "Controls").unwrap().1;
     let conflicts = rows
         .iter()
@@ -802,7 +808,7 @@ fn theme_dropdown_presets() {
     let cfg = FakeSettingsSource::default()
         .with_text(keys::theme::BACKEND, "static")
         .with_saved_theme("Mine");
-    let cards = build_tab("theme", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("theme", &cfg, &[], &[], &[]);
     let options = cards
         .iter()
         .flat_map(|(_, rows)| rows)
@@ -827,7 +833,7 @@ fn theme_page_separation() {
         .with_text(keys::theme::AUTHORITY, "skwd")
         .with_text(keys::theme::ENGINE, "wallust");
     let available = [String::from("wallust"), String::from("noctalia")];
-    let cards = build_tab("theme", &cfg, &[], &[], "", &available);
+    let cards = build_tab("theme", &cfg, &[], &[], &available);
     let titles: Vec<_> = cards.iter().map(|(card, _)| card.title).collect();
     assert!(titles.contains(&"Behaviour"));
     assert!(titles.contains(&"Who drives colour"));
@@ -853,7 +859,7 @@ fn external_authority_replaces_engine() {
     let cfg = FakeSettingsSource::default()
         .with_text(keys::theme::POLICY, "wallpaper")
         .with_text(keys::theme::AUTHORITY, "noctalia");
-    let cards = build_tab("theme", &cfg, &[], &[], "", &[String::from("noctalia")]);
+    let cards = build_tab("theme", &cfg, &[], &[], &[String::from("noctalia")]);
     let titles: Vec<_> = cards.iter().map(|(card, _)| card.title).collect();
     assert!(titles.contains(&"Who drives colour"));
     assert!(titles.contains(&"Imported result"));
@@ -878,8 +884,8 @@ fn matugen_under_theme() {
     }
 
     let cfg = FakeSettingsSource::default().with_array_len(keys::integrations::LIST, 1);
-    let theme = build_tab("theme", &cfg, &[], &[], "", &[]);
-    let integrations = build_tab("integrations", &cfg, &[], &[], "", &[]);
+    let theme = build_tab("theme", &cfg, &[], &[], &[]);
+    let integrations = build_tab("integrations", &cfg, &[], &[], &[]);
     let theme_paths = paths(&theme);
     let integration_paths = paths(&integrations);
 
@@ -895,7 +901,7 @@ fn matugen_under_theme() {
 
 #[test]
 fn lockscreens_under_integrations() {
-    let cards = build_tab("integrations", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("integrations", &cfg(), &[], &[], &[]);
     let lockscreens = &cards.iter().find(|(card, _)| card.title == "Lockscreens").unwrap().1;
     let names: Vec<_> = lockscreens.iter().map(|row| row.title.as_str()).collect();
     assert_eq!(
@@ -912,9 +918,9 @@ fn lockscreens_under_integrations() {
 
 #[test]
 fn lockscreen_source_controls() {
-    let off = build_tab("integrations", &cfg(), &[], &[], "", &[]);
+    let off = build_tab("integrations", &cfg(), &[], &[], &[]);
     let static_cfg = cfg().with_text(keys::lock_screens::MODE, keys::lock_screens::STATIC);
-    let static_cards = build_tab("integrations", &static_cfg, &[], &[], "", &[]);
+    let static_cards = build_tab("integrations", &static_cfg, &[], &[], &[]);
     let source = |cards: Vec<(Card, Vec<Row>)>| {
         cards.into_iter().find(|(card, _)| card.title == "Lockscreens").unwrap().1
     };
@@ -939,7 +945,7 @@ fn lockscreen_actions_match_state() {
         .with_text(keys::lock_screens::MODE, keys::lock_screens::FOLLOW)
         .with_flag(keys::lock_screens::HYPRLOCK, true);
     for (source, expected) in [(legacy, false), (enabled, true)] {
-        let cards = build_tab("integrations", &source, &[], &[], "", &[]);
+        let cards = build_tab("integrations", &source, &[], &[], &[]);
         let rows = &cards.iter().find(|(card, _)| card.title == "Lockscreens").unwrap().1;
         assert!(matches!(&rows[0].control,
             Control::ActionBtn { id: ActionId::SetLockScreen(LockScreenTarget::Hyprlock, next), label }
@@ -955,7 +961,7 @@ fn sddm_theme_choices() {
         &cfg(),
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { sddm_themes: &themes, ..Default::default() },
     );
@@ -1097,7 +1103,7 @@ fn monitor_choices_detected() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus {
             outputs: &[String::from("HDMI-A-1"), String::from("DP-1"), String::from("DP-1")],
@@ -1141,16 +1147,17 @@ fn displays_placement_lock() {
         fill: String::from("fit"),
         ..Default::default()
     }];
-    let previews = std::collections::HashMap::from([(
-        String::from("DP-1"),
-        String::from("/thumbs/forest.webp"),
-    )]);
+    let art = crate::frontend::settings::Art {
+        image: Some(String::from("/thumbs/forest.webp")),
+        ..Default::default()
+    };
+    let previews = std::collections::HashMap::from([(String::from("DP-1"), art)]);
     let cards = build_tab_with_runtime_status(
         "displays",
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus {
             outputs: &[String::from("DP-1")],
@@ -1199,7 +1206,7 @@ fn display_placement_shows_resolved_global_choice() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { statuses: &statuses, ..Default::default() },
     );
@@ -1229,7 +1236,7 @@ fn remembered_monitor_offline() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus {
             outputs: &[],
@@ -1240,12 +1247,16 @@ fn remembered_monitor_offline() {
     );
     let row = &cards[0].1[1];
     assert_eq!(row.title, "DP-3");
-    assert_eq!(row.desc, "Offline · 2560 × 1440");
-    let Control::StackBar { id, summary, .. } = &row.control else {
+    assert_eq!(row.desc, "Last on DP-3 · 2560 × 1440");
+    let Control::StackBar { id, summary, rows, .. } = &row.control else {
         panic!("remembered display uses the compact stack bar");
     };
     assert_eq!(id, "display:@monitor:Dell U2723QE @ DP-3");
     assert_eq!(summary, "return.png");
+    assert!(matches!(&rows[..], [forget, screen]
+        if matches!(&forget.control, Control::ActionBtn { id: ActionId::ForgetMonitor(record), .. }
+            if record == "Dell U2723QE @ DP-3")
+            && matches!(&screen.control, Control::Screen(shown) if !shown.connected)));
 }
 
 #[test]
@@ -1276,7 +1287,7 @@ fn library_watching_surfaces_polling_state_and_controls() {
         &cfg,
         &[],
         &[],
-        "",
+        &ModelTask::Idle,
         &[],
         RuntimeStatus { library_watch: Some(&status), ..RuntimeStatus::default() },
     );
@@ -1286,8 +1297,7 @@ fn library_watching_surfaces_polling_state_and_controls() {
         .expect("library watching section")
         .1;
 
-    assert_eq!(rows[0].title, "Polling fallback active");
-    assert!(rows[0].desc.contains("one library folder"));
+    assert_eq!(rows[0].title, "Polling active");
     assert!(rows[0].desc.contains("2048 entries"));
     assert!(rows[0].desc.contains("every 45 seconds"));
     assert!(rows[0].desc.contains("1 minute ago"));
@@ -1300,6 +1310,24 @@ fn library_watching_surfaces_polling_state_and_controls() {
         Control::Number { path, unit, .. }
             if path == keys::library::POLLING_INTERVAL_SECONDS && *unit == "s"
     ));
+}
+
+#[test]
+fn mixed_watches_show_failure() {
+    use crate::contracts::daemon::{LibraryWatchMode, LibraryWatchRootStatus, LibraryWatchStatus};
+
+    let status = LibraryWatchStatus {
+        mode: LibraryWatchMode::POLLING.into(),
+        roots: vec![
+            LibraryWatchRootStatus { mode: LibraryWatchMode::POLLING.into(), ..Default::default() },
+            LibraryWatchRootStatus {
+                mode: LibraryWatchMode::UNAVAILABLE.into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(super::builder::library_watch_label(Some(&status)), "Library watching unavailable");
 }
 
 #[test]
@@ -1326,7 +1354,7 @@ fn library_watching_explains_recovery_and_unavailable_states() {
             &cfg,
             &[],
             &[],
-            "",
+            &ModelTask::Idle,
             &[],
             RuntimeStatus { library_watch: Some(&status), ..RuntimeStatus::default() },
         );
@@ -1342,7 +1370,7 @@ fn library_watching_explains_recovery_and_unavailable_states() {
 
 #[test]
 fn selector_no_shader_modes() {
-    let cards = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg(), &[], &[], &[]);
     for (_, rows) in &cards {
         for row in rows {
             if let Control::Dropdown { path, options, .. } = &row.control {
@@ -1357,35 +1385,17 @@ fn selector_no_shader_modes() {
 
 #[test]
 fn picker_layout_presets() {
-    let cards = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg(), &[], &[], &[]);
     assert!(cards.iter().all(|(card, _)| card.title != "Presets"));
-    let (_, rows) = cards
-        .iter()
-        .find(|(card, _)| card.title == "Layout & presets")
-        .expect("picker exposes its layout studio");
+    let (_, rows) =
+        cards.iter().find(|(card, _)| card.title == "Layout & presets").expect("layout card");
     assert!(rows.iter().any(|row| row.title == "Display mode"));
-}
-
-#[test]
-fn picker_layout_predicate() {
-    use crate::frontend::settings::is_picker_layout_section;
-    let cards = build_tab("picker", &cfg(), &[], &[], "", &[]);
-    let live: Vec<usize> = (0..cards.len())
-        .filter(|&section| {
-            is_picker_layout_section(Some(SectionId::new("picker", cards[section].0.key)))
-        })
-        .collect();
-    let studio = cards
-        .iter()
-        .position(|(card, _)| card.title == "Layout & presets")
-        .expect("picker exposes its layout studio");
-    assert_eq!(live, [studio], "the live-scene predicate must follow the composed picker tab");
 }
 
 #[test]
 fn library_page_predicate() {
     use crate::frontend::settings::{PageSection, page_section};
-    let cards = build_tab("library", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("library", &cfg(), &[], &[], &[]);
     let pages: Vec<(&str, PageSection)> = (0..cards.len())
         .filter_map(|section| {
             page_section(SectionId::new("library", cards[section].0.key))
@@ -1406,7 +1416,7 @@ fn library_page_predicate() {
 fn transition_preview_predicate() {
     use crate::frontend::settings::is_transition_preview_section;
     let sand = FakeSettingsSource::default().with_text(keys::transition::SHADER, "sand-helix");
-    let cards = build_tab("transitions", &sand, &[], &[], "", &[]);
+    let cards = build_tab("transitions", &sand, &[], &[], &[]);
     let titles: Vec<&str> = cards.iter().map(|(card, _)| card.title).collect();
     let live: Vec<usize> = (0..cards.len())
         .filter(|&section| {
@@ -1422,7 +1432,7 @@ fn transition_preview_predicate() {
 #[test]
 fn wall_studio_mode_led() {
     let config = FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "wall");
-    let cards = build_tab("picker", &config, &[], &[], "", &[]);
+    let cards = build_tab("picker", &config, &[], &[], &[]);
     let (_, rows) =
         cards.iter().find(|(card, _)| card.title == "Wall picker").expect("wall geometry section");
     let paths = rows
@@ -1460,7 +1470,7 @@ fn wall_studio_mode_led() {
     let cylinder = FakeSettingsSource::default()
         .with_text(keys::selector::DISPLAY_MODE, "wall")
         .with_text(keys::selector::GRID_LAYOUT, "cylinder");
-    let cylinder_cards = build_tab("picker", &cylinder, &[], &[], "", &[]);
+    let cylinder_cards = build_tab("picker", &cylinder, &[], &[], &[]);
     let cylinder_rows = &cylinder_cards
         .iter()
         .find(|(card, _)| card.title == "Wall picker")
@@ -1473,7 +1483,7 @@ fn wall_studio_mode_led() {
 #[test]
 fn hex_studio_shape_families() {
     let config = FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "hex");
-    let cards = build_tab("picker", &config, &[], &[], "", &[]);
+    let cards = build_tab("picker", &config, &[], &[], &[]);
     let (_, rows) = cards
         .iter()
         .find(|(card, _)| card.title == "Geometric picker")
@@ -1518,7 +1528,7 @@ fn hex_studio_shape_families() {
 
 #[test]
 fn picker_type_badges() {
-    let cards = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg(), &[], &[], &[]);
     let (_, rows) = cards
         .iter()
         .find(|(card, _)| card.title == "Cards & previews")
@@ -1535,7 +1545,7 @@ fn picker_type_badges() {
 #[test]
 fn slices_expose_live_edge_tilt() {
     let config = FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "slices");
-    let cards = build_tab("picker", &config, &[], &[], "", &[]);
+    let cards = build_tab("picker", &config, &[], &[], &[]);
     let (_, rows) = cards
         .iter()
         .find(|(card, _)| card.title == "Slices picker")
@@ -1551,7 +1561,7 @@ fn slices_expose_live_edge_tilt() {
 
 #[test]
 fn filter_search_top_level() {
-    let picker = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let picker = build_tab("picker", &cfg(), &[], &[], &[]);
     assert!(picker.iter().all(|(card, _)| card.title != "Filter bar"));
 
     let first_filter = picker
@@ -1576,14 +1586,14 @@ fn filter_search_top_level() {
                 if path == keys::filter_bar::VISUAL_STYLE
                     && current == "match"
                     && options.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>()
-                        == ["match", "slices", "hex", "wall"]
+                        == ["match", "slices", "hex", "wall", "facets", "sentence"]
         )
     }));
 }
 
 #[test]
 fn position_tab_groups_independent_surfaces() {
-    let picker = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let picker = build_tab("picker", &cfg(), &[], &[], &[]);
     for (title, x, y) in [
         ("Slices picker", keys::selector::SLICE_STAGE_X, keys::selector::SLICE_STAGE_Y),
         ("Geometric picker", keys::selector::HEX_STAGE_X, keys::selector::HEX_STAGE_Y),
@@ -1630,7 +1640,7 @@ fn resolution_preset_items() {
         .with_text(&format!("{root}.1.orientation"), "tall")
         .with_text(&format!("{root}.1.from"), "2560x1440")
         .with_text(&format!("{root}.1.to"), "3839x2159");
-    let cards = build_tab("picker", &config, &[], &[], "", &[]);
+    let cards = build_tab("picker", &config, &[], &[], &[]);
     let rows = &cards
         .iter()
         .find(|(card, _)| card.title == "Resolution presets")
@@ -1676,7 +1686,7 @@ fn resolution_preset_items() {
 
 #[test]
 fn selector_flip_controls() {
-    let cards = build_tab("picker", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg(), &[], &[], &[]);
     let (_, rows) = cards
         .iter()
         .find(|(card, _)| card.title == "Picker motion")
@@ -1713,7 +1723,7 @@ fn selector_flip_controls() {
 #[test]
 fn transition_style_section() {
     let cfg = FakeSettingsSource::default().with_text(keys::transition::SHADER, "sand-helix");
-    let cards = build_tab("transitions", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("transitions", &cfg, &[], &[], &[]);
     assert_eq!(
         cards.iter().map(|(card, _)| card.title).collect::<Vec<_>>(),
         ["Wallpaper transitions", "Drawing transitions", "Transition performance"]
@@ -1722,7 +1732,7 @@ fn transition_style_section() {
         .iter()
         .find(|(card, _)| card.title == "Wallpaper transitions")
         .expect("wallpaper transitions section");
-    assert!(rows.iter().any(|row| row.title == "Family"));
+    assert!(rows.iter().any(|row| row.title == "Effect"));
     assert!(rows.iter().any(|row| row.title == "Transition"));
     assert!(rows.iter().any(|row| row.title == "Show preview"));
     assert!(rows.iter().any(|row| matches!(row.control, Control::Preview)));
@@ -1731,18 +1741,18 @@ fn transition_style_section() {
 #[test]
 fn transition_perf_families() {
     let cfg = FakeSettingsSource::default().with_text(keys::transition::SHADER, "fadecolor");
-    let cards = build_tab("transitions", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("transitions", &cfg, &[], &[], &[]);
     let (_, rows) = cards
         .iter()
         .find(|(card, _)| card.title == "Transition performance")
         .expect("transition performance section");
     assert!(rows.iter().any(|row| row.title == "Fadecolor"));
-    assert!(!rows.iter().any(|row| row.title == "Quality"));
+    assert!(!rows.iter().any(|row| row.title == "Sand effect quality"));
 }
 
 #[test]
 fn performance_power_controls() {
-    let cards = build_tab("app", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg(), &[], &[], &[]);
     assert!(cards.iter().any(|(card, _)| card.title == "Power"));
     let mut rows: Vec<&Row> = cards.iter().flat_map(|(_, rows)| rows).collect();
     let nested: Vec<&Row> = rows
@@ -1829,7 +1839,7 @@ fn sources_compact_index() {
     let cfg = cfg()
         .with_flag(keys::features::WALLHAVEN, false)
         .with_flag(keys::sources::UNSPLASH_ENABLED, true);
-    let cards = build_tab("sources", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("sources", &cfg, &[], &[], &[]);
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].0.title, "Source providers");
 
@@ -1873,6 +1883,10 @@ fn theme_options_available() {
     let legacy = super::theme_tabs::engine_options(&detected, "skwd-wallust");
     assert!(legacy.iter().any(|(id, label)| { *id == "skwd-wallust" && label.contains("legacy") }));
 
+    let engine = crate::contracts::picker::STUDIO_ENGINE;
+    let chosen = super::theme_tabs::engine_options(&detected, engine);
+    assert!(chosen.contains(&(engine, "Skwd-colour".to_string())));
+
     let drivers = super::theme_tabs::authority_options(&detected, "skwd");
     assert_eq!(
         drivers.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -1885,7 +1899,7 @@ fn search_single_index() {
     let cfg =
         FakeSettingsSource::default().with_text(keys::tagging::DEFAULT_SEARCH_MODE, "describe");
     assert_eq!(crate::frontend::settings::place_title("library"), "Library");
-    let cards = build_tab("picker", &cfg, &[], &[], "Tagging 3/10", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let at = cards
         .iter()
         .position(|(card, _)| card.key == "settings-section-search-tagging")
@@ -1938,7 +1952,7 @@ fn model_shelf_packs() {
         .with_text("semantic.models.0.manifest", manifest)
         .with_text(keys::semantic::MANIFEST, manifest)
         .with_text(keys::semantic::INDEX_PROFILE, "multiview");
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let rows = &cards.iter().find(|(card, _)| card.title == "Semantic models").unwrap().1;
     assert!(rows.iter().any(|row| {
         matches!(row.control, Control::ActionBtn { id: ActionId::ImportSemanticModel, .. })
@@ -1970,12 +1984,19 @@ fn model_shelf_packs() {
 
 #[test]
 fn model_import_progress() {
-    let cards =
-        build_tab("picker", &FakeSettingsSource::default(), &[], &[], "Validating pack", &[]);
+    let cards = build_tab_with_runtime_status(
+        "picker",
+        &FakeSettingsSource::default(),
+        &[],
+        &[],
+        &ModelTask::Running(ModelWork::Import),
+        &[],
+        RuntimeStatus::default(),
+    );
     assert!(cards.iter().find(|(card, _)| card.title == "Semantic models").unwrap().1.iter().any(
         |row| {
             row.title == "Model status"
-                && row.desc == "Validating pack"
+                && row.desc.starts_with("Importing the model pack")
                 && matches!(row.control, Control::Static)
         }
     ));
@@ -1983,7 +2004,7 @@ fn model_import_progress() {
 
 #[test]
 fn controls_no_ghosts() {
-    let cards = build_tab("app", &cfg(), &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg(), &[], &[], &[]);
     let (_, rows) =
         cards.iter().find(|(card, _)| card.title == "Controls").expect("app controls section");
     let mut dump = Vec::new();
@@ -2032,7 +2053,7 @@ fn performance_lists_detected_devices_and_retains_unavailable_selection() {
     let cfg = FakeSettingsSource::default()
         .with_devices(devices.clone())
         .with_text(keys::performance::GPU_DEVICE, &devices[1].id);
-    let cards = build_tab("app", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg, &[], &[], &[]);
     let row = cards.iter().flat_map(|(_, rows)| rows).find(|row| matches!(&row.control, Control::Dropdown { path, .. } if path == keys::performance::GPU_DEVICE)).unwrap();
     let Control::Dropdown { options, current, .. } = &row.control else { unreachable!() };
     assert_eq!(current, &devices[1].id);
@@ -2046,7 +2067,7 @@ fn performance_lists_detected_devices_and_retains_unavailable_selection() {
     );
     let cfg =
         FakeSettingsSource::default().with_text(keys::performance::GPU_DEVICE, &devices[1].id);
-    let cards = build_tab("app", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("app", &cfg, &[], &[], &[]);
     assert!(cards.iter().flat_map(|(_, rows)| rows).any(|row| matches!(&row.control, Control::Dropdown { path, options, current, .. } if path == keys::performance::GPU_DEVICE && current == &devices[1].id && options.iter().any(|(id, label)| id == current && label.contains("unavailable")))));
 }
 
@@ -2061,7 +2082,7 @@ fn language_tab_lists_supported_languages_and_system_default() {
         ("tr", "tr-TR"),
     ] {
         let cfg = cfg().with_text(keys::general::LANGUAGE, saved);
-        let cards = build_tab("app", &cfg, &[], &[], "", &[]);
+        let cards = build_tab("app", &cfg, &[], &[], &[]);
         assert_eq!(cards[0].0.title, "Interface language");
         let Control::Dropdown { path, options, current, .. } = &cards[0].1[0].control else {
             panic!("language choice missing");
@@ -2110,7 +2131,7 @@ fn automatic_pause_controls_have_one_playback_owner() {
         keys::playback::RESUME_DELAY,
         keys::playback::MUTE_ON_OTHER_AUDIO,
     ];
-    let cards = build_tab("playback", &config, &[], &[], "", &[]);
+    let cards = build_tab("playback", &config, &[], &[], &[]);
     for path in paths {
         assert!(
             cards.iter().flat_map(|(_, rows)| rows).any(|row| match &row.control {
@@ -2147,7 +2168,7 @@ fn focused_pause_reports_support_and_active_focus() {
             &config,
             &[],
             &[],
-            "",
+            &ModelTask::Idle,
             &[],
             RuntimeStatus { playback: Some(&status), ..RuntimeStatus::default() },
         )
@@ -2163,7 +2184,7 @@ fn focused_pause_reports_support_and_active_focus() {
 fn full_width_pause_is_only_exposed_on_niri() {
     for niri in [false, true] {
         let config = cfg().with_niri(niri).with_flag(keys::niri::FULL_WIDTH_PAUSE, true);
-        let cards = build_tab("playback", &config, &[], &[], "", &[]);
+        let cards = build_tab("playback", &config, &[], &[], &[]);
         let count = cards.iter().flat_map(|(_, rows)| rows).filter(|row| {
             matches!(&row.control, Control::Toggle { path, .. } if path == keys::niri::FULL_WIDTH_PAUSE)
         }).count();
@@ -2174,7 +2195,7 @@ fn full_width_pause_is_only_exposed_on_niri() {
 #[test]
 fn hand_mode_exposes_every_hand_knob_in_the_picker_page() {
     let cfg = cfg().with_text(keys::selector::DISPLAY_MODE, "hand");
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let paths: Vec<String> = cards
         .iter()
         .flat_map(|(_, rows)| rows)
@@ -2227,7 +2248,7 @@ fn hand_mode_exposes_every_hand_knob_in_the_picker_page() {
 #[test]
 fn hand_separates_geometry_motion() {
     let cfg = cfg().with_text(keys::selector::DISPLAY_MODE, "hand");
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let section_paths = |title| {
         cards
             .iter()
@@ -2258,8 +2279,8 @@ fn hand_separates_geometry_motion() {
 
 #[test]
 fn app_owns_monitor_scale() {
-    let picker = build_tab("picker", &cfg(), &[], &[], "", &[]);
-    let app = build_tab("app", &cfg(), &[], &[], "", &[]);
+    let picker = build_tab("picker", &cfg(), &[], &[], &[]);
+    let app = build_tab("app", &cfg(), &[], &[], &[]);
     let has_path = |cards: &Vec<(Card, Vec<Row>)>, target: &str| {
         cards.iter().flat_map(|(_, rows)| rows).any(|row| match &row.control {
             Control::Toggle { path, .. }
@@ -2285,7 +2306,7 @@ fn shell_follow_switches_reflect_independent_targets() {
         for (index, provider) in targets.iter().enumerate() {
             source = source.with_text(&format!("{}.{index}", keys::theme::TARGETS), provider);
         }
-        let cards = build_tab("integrations", &source, &[], &[], "", &[]);
+        let cards = build_tab("integrations", &source, &[], &[], &[]);
         let switches: Vec<_> = cards
             .iter()
             .flat_map(|(_, rows)| rows)
@@ -2313,7 +2334,7 @@ fn other_audio_status_row_follows_daemon_playback_state() {
             cfg,
             &[],
             &[],
-            "",
+            &ModelTask::Idle,
             &[],
             RuntimeStatus { playback: Some(status), ..RuntimeStatus::default() },
         )
@@ -2351,7 +2372,7 @@ fn default_and_manual_models_have_destructive_delete_actions() {
     let cfg = FakeSettingsSource::default()
         .with_array_len(keys::semantic::MODELS, 1)
         .with_text("semantic.models.0.manifest", "/manual/model.json");
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let rows = &cards.iter().find(|(card, _)| card.title == "Semantic models").unwrap().1;
     assert!(rows.iter().any(|row| matches!(
         row.control,
@@ -2375,7 +2396,7 @@ fn default_and_manual_models_have_destructive_delete_actions() {
 #[test]
 fn removed_default_model_is_not_presented_as_installed() {
     let cfg = FakeSettingsSource::default().with_flag("test.defaultModelAvailable", false);
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let rows = &cards.iter().find(|(card, _)| card.title == "Semantic models").unwrap().1;
     assert!(!rows.iter().any(|row| matches!(
         row.control,
@@ -2425,7 +2446,7 @@ fn selector_parallax_toggle_belongs_to_the_active_layout() {
 #[test]
 fn collection_settings_include_own_controls_and_presets() {
     let cfg = cfg().with_text(keys::selector::DISPLAY_MODE, "collection");
-    let cards = build_tab("picker", &cfg, &[], &[], "", &[]);
+    let cards = build_tab("picker", &cfg, &[], &[], &[]);
     let rows: Vec<_> = cards.iter().flat_map(|(_, rows)| rows).collect();
     assert!(rows.iter().any(|row| matches!(&row.control, Control::Chips { options, .. }
         if options.iter().any(|(key, _)| key == "collection"))));
@@ -2440,11 +2461,11 @@ fn current_wallpapers_exposes_live_controls_only_for_connected_media() {
     use crate::contracts::media::MediaKind;
     use crate::frontend::display_control::DisplayControl;
     let cfg = cfg().with_text(keys::display::THEME_OUTPUT, "DP-1");
-    for (kind, connected, expected) in [
-        (MediaKind::Static, true, 1),
-        (MediaKind::Video, true, 3),
-        (MediaKind::WallpaperEngine, true, 3),
-        (MediaKind::Video, false, 0),
+    for (kind, connected, expected, count) in [
+        (MediaKind::Static, true, 1, 4),
+        (MediaKind::Video, true, 3, 6),
+        (MediaKind::WallpaperEngine, true, 3, 6),
+        (MediaKind::Video, false, 0, 2),
     ] {
         let output = OutputStatus {
             name: "DP-1".into(),
@@ -2462,7 +2483,7 @@ fn current_wallpapers_exposes_live_controls_only_for_connected_media() {
             &cfg,
             &[],
             &[],
-            "",
+            &ModelTask::Idle,
             &[],
             RuntimeStatus {
                 outputs: &[],
@@ -2474,7 +2495,7 @@ fn current_wallpapers_exposes_live_controls_only_for_connected_media() {
         let Control::StackBar { rows, .. } = &cards[0].1[1].control else {
             panic!("display controls")
         };
-        assert_eq!(rows.len(), 2 + expected);
+        assert_eq!(rows.len(), count);
         let live: Vec<_> = rows
             .iter()
             .filter_map(|row| {
@@ -2585,4 +2606,27 @@ fn fold_marks_nested() {
     mark_folds(&mut nodes, &toggled);
     let collapsed: Vec<bool> = nodes.iter().map(|node| node.collapsed).collect();
     assert_eq!(collapsed, [true, true, false, false]);
+}
+
+#[test]
+fn handover_tells_fallback() {
+    use crate::i18n::tr;
+    for language in crate::i18n::LANGUAGES {
+        crate::i18n::with_language(language.tag, || {
+            let told = [
+                "settings-selector-exit-picker-desc",
+                "settings-selector-lighthouse-exit-home-desc",
+                "settings-selector-crescents-exit-home-desc",
+                "settings-selector-bias-exit-home-desc",
+            ]
+            .map(|key| tr(key).to_lowercase());
+            let shared = told[0]
+                .char_indices()
+                .map(|(at, _)| &told[0][at..])
+                .find(|end| told.iter().all(|text| text.ends_with(end)))
+                .unwrap_or_default();
+            let mode = tr("settings-paper-performance-mode-label").to_lowercase();
+            assert!(shared.contains(&mode), "{}: {shared}", language.tag);
+        });
+    }
 }

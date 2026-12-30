@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{self, Paragraph as _, Span};
+use iced::advanced::widget::Operation;
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer, widget,
 };
@@ -15,9 +16,11 @@ use iced::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::frontend::components::touch::Touch;
 use crate::frontend::theme::Palette;
+use crate::frontend::ui::probe::ControlTag;
 use crate::frontend::ui::{
-    TWISTY_OPEN, UI_FONT, cached_line_width, has_rtl, legible_type_scale, shapes_across,
+    TWISTY_OPEN, UI_FONT, cached_line_width, has_rtl, legible_type_scale, shapes_across, wrap_text,
 };
 
 use super::popover::{Anchored, Popover, Side};
@@ -140,6 +143,7 @@ fn dashes(left: f32, right: f32, dash: f32, step: f32, clipped: bool) -> Vec<(f3
 
 pub enum Token<'a, Message> {
     Menu,
+    Count,
     Number { scrub: Scrub, change: Box<dyn Fn(f64) -> Message + 'a>, commit: Message },
     Text,
     Key(KeyLook),
@@ -147,19 +151,22 @@ pub enum Token<'a, Message> {
     Link,
     Mention { underlined: bool },
     Underlined(Color),
+    Shown,
 }
 
 impl<Message> Token<'_, Message> {
     fn glyph(&self) -> (&'static str, f32) {
         match self {
             Self::Menu => (TWISTY_OPEN, SMALL_GLYPH),
-            Self::Number { .. } => (NUMBER_GLYPH, SMALL_GLYPH),
+            Self::Number { .. } | Self::Count => (NUMBER_GLYPH, SMALL_GLYPH),
             Self::Text => (TEXT_GLYPH, WIDE_GLYPH),
             Self::Key(KeyLook::Add) => (ADD_GLYPH, ADD_GLYPH_SIZE),
             Self::Key(_) => (KEY_GLYPH, WIDE_GLYPH),
-            Self::KeyLead(_) | Self::Link | Self::Mention { .. } | Self::Underlined(_) => {
-                (NO_GLYPH, SMALL_GLYPH)
-            }
+            Self::Shown
+            | Self::KeyLead(_)
+            | Self::Link
+            | Self::Mention { .. }
+            | Self::Underlined(_) => (NO_GLYPH, SMALL_GLYPH),
         }
     }
 
@@ -202,6 +209,8 @@ impl<Message> Token<'_, Message> {
                 inks.stroke = Stroke::Solid;
             }
             Self::Menu
+            | Self::Count
+            | Self::Shown
             | Self::Number { .. }
             | Self::Text
             | Self::Key(KeyLook::Bound)
@@ -215,14 +224,19 @@ impl<Message> Token<'_, Message> {
     }
 
     fn takes_press(&self) -> bool {
-        !matches!(self, Self::Key(KeyLook::Listening) | Self::KeyLead(KeyLook::Listening))
+        !matches!(
+            self,
+            Self::Key(KeyLook::Listening) | Self::KeyLead(KeyLook::Listening) | Self::Shown
+        )
     }
 
     fn cursor(&self) -> mouse::Interaction {
         match self {
             Self::Number { .. } => mouse::Interaction::ResizingVertically,
             Self::Text => mouse::Interaction::Text,
+            Self::Shown => mouse::Interaction::None,
             Self::Menu
+            | Self::Count
             | Self::Key(_)
             | Self::KeyLead(_)
             | Self::Link
@@ -249,6 +263,8 @@ pub enum Piece<'a, Message> {
         kind: Token<'a, Message>,
         on_press: Message,
         muted: bool,
+        bare: bool,
+        control: Option<ControlTag>,
     },
 }
 
@@ -271,16 +287,39 @@ impl<'a, Message> Piece<'a, Message> {
         kind: Token<'a, Message>,
         on_press: Message,
     ) -> Self {
-        Self::Token { key, label: label.into(), kind, on_press, muted: false }
+        Self::Token {
+            key,
+            label: label.into(),
+            kind,
+            on_press,
+            muted: false,
+            bare: false,
+            control: None,
+        }
     }
 
-    pub fn muted(self) -> Self {
-        match self {
-            Self::Token { key, label, kind, on_press, .. } => {
-                Self::Token { key, label, kind, on_press, muted: true }
-            }
-            other => other,
+    #[must_use]
+    pub fn muted(mut self) -> Self {
+        if let Self::Token { muted, .. } = &mut self {
+            *muted = true;
         }
+        self
+    }
+
+    #[must_use]
+    pub fn bare(mut self) -> Self {
+        if let Self::Token { bare, .. } = &mut self {
+            *bare = true;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn control(mut self, tag: ControlTag) -> Self {
+        if let Self::Token { control, .. } = &mut self {
+            *control = Some(tag);
+        }
+        self
     }
 }
 
@@ -379,6 +418,19 @@ struct Cut {
     at: usize,
 }
 
+struct Wraps {
+    room: f32,
+    breaks: Vec<usize>,
+    cuts: Vec<Cut>,
+    loose: Vec<usize>,
+}
+
+impl Default for Wraps {
+    fn default() -> Self {
+        Self { room: f32::INFINITY, breaks: Vec::new(), cuts: Vec::new(), loose: Vec::new() }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Origin {
     cut: Cut,
@@ -420,6 +472,7 @@ struct State {
     origins: Vec<Option<Origin>>,
     hovered: Option<usize>,
     press: Option<Press>,
+    touch: Touch,
 }
 
 impl State {
@@ -438,14 +491,30 @@ pub(super) fn unbroken(label: &str) -> String {
     joined
 }
 
-fn shown<Message>(kind: &Token<'_, Message>, label: &str, rtl: bool) -> String {
-    let word = if matches!(kind, Token::Text) { wrapping(label) } else { glued(label) };
+fn shown<Message>(kind: &Token<'_, Message>, label: &str, rtl: bool, loose: bool) -> String {
+    let word = if loose || matches!(kind, Token::Text) { wrapping(label) } else { glued(label) };
     let mut spelled =
         if rtl && !has_rtl(label) { format!("{ISOLATE}{word}{ISOLATE_END}") } else { word };
-    if !matches!(kind, Token::Mention { .. } | Token::Underlined(_)) {
+    if !matches!(kind, Token::Shown | Token::Mention { .. } | Token::Underlined(_)) {
         spelled.push(GLYPH_GAP);
     }
     spelled
+}
+
+pub fn spoken<Message>(pieces: &[Piece<'_, Message>]) -> String {
+    let rtl = crate::frontend::ui::rtl();
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Plain(text)
+            | Piece::Aside(text)
+            | Piece::Soft(text)
+            | Piece::Faint(text)
+            | Piece::Value(text)
+            | Piece::Inked { text, .. } => text.to_string(),
+            Piece::Token { label, kind, .. } => shown(kind, label, rtl, false),
+        })
+        .collect()
 }
 
 fn wrapping(label: &str) -> String {
@@ -572,6 +641,12 @@ impl<'a, Message> Sentence<'a, Message> {
         )
     }
 
+    fn bare(&self, key: u64) -> bool {
+        self.spec.pieces.iter().any(
+            |piece| matches!(piece, Piece::Token { key: token, bare: true, .. } if *token == key),
+        )
+    }
+
     fn covered(&self, key: u64) -> bool {
         self.spec
             .popover
@@ -579,7 +654,8 @@ impl<'a, Message> Sentence<'a, Message> {
             .is_some_and(|popover| popover.side == Side::Over && popover.key == key)
     }
 
-    fn spans(&self, breaks: &[usize], cuts: &[Cut]) -> Laid<'_> {
+    fn spans(&self, wraps: &Wraps) -> Laid<'_> {
+        let Wraps { room, breaks, cuts, loose } = wraps;
         let palette = self.spec.palette;
         let plane = self.spec.plane;
         let glyph_scale = legible_type_scale(self.spec.scale);
@@ -592,6 +668,9 @@ impl<'a, Message> Sentence<'a, Message> {
                 laid.push(Span::new(RTL_MARK), None, None);
             }
         };
+        if rtl && self.arabic() {
+            laid.push(Span::new(RTL_MARK), None, None);
+        }
         let mut ordinal = 0;
         for (index, piece) in self.spec.pieces.iter().enumerate() {
             match piece {
@@ -634,19 +713,30 @@ impl<'a, Message> Sentence<'a, Message> {
                 Piece::Value(text) => {
                     laid.push(Span::new(text.as_ref()).color(palette.surface_text), None, None);
                 }
-                Piece::Token { key, label, kind, muted, .. } => {
+                Piece::Token { key, label, kind, muted, bare, .. } => {
                     let hidden = self.covered(*key);
                     let ink = |color: Color| if hidden { Color::TRANSPARENT } else { color };
-                    let (glyph, size) = kind.glyph();
+                    let (glyph, size) = if *bare { (NO_GLYPH, SMALL_GLYPH) } else { kind.glyph() };
                     if breaks.contains(&ordinal) {
                         newline(&mut laid);
                     }
                     let inks = kind.inks(&palette, plane, *muted);
-                    laid.push(
-                        Span::new(shown(kind, label, rtl)).color(ink(inks.text)),
-                        Some(ordinal),
-                        None,
-                    );
+                    let lines = if rtl {
+                        let mark = cached_line_width(glyph, size * glyph_scale, UI_FONT);
+                        self.stacked(kind, label, room - mark)
+                    } else {
+                        vec![label.to_string()]
+                    };
+                    if lines.len() > 1 && laid.spans.is_empty() {
+                        laid.push(Span::new(RTL_MARK), None, None);
+                    }
+                    for (nth, line) in lines.iter().enumerate() {
+                        if nth > 0 {
+                            newline(&mut laid);
+                        }
+                        let shown = shown(kind, line, rtl, loose.contains(&ordinal));
+                        laid.push(Span::new(shown).color(ink(inks.text)), Some(ordinal), None);
+                    }
                     if !glyph.is_empty() {
                         laid.push(
                             Span::new(glyph)
@@ -664,21 +754,42 @@ impl<'a, Message> Sentence<'a, Message> {
         laid
     }
 
+    fn arabic(&self) -> bool {
+        self.spec.pieces.iter().any(|piece| match piece {
+            Piece::Plain(text)
+            | Piece::Aside(text)
+            | Piece::Soft(text)
+            | Piece::Faint(text)
+            | Piece::Value(text)
+            | Piece::Inked { text, .. } => has_rtl(text),
+            Piece::Token { label, .. } => has_rtl(label),
+        })
+    }
+
+    fn stacked(&self, kind: &Token<'a, Message>, label: &str, room: f32) -> Vec<String> {
+        wrap_text(label, room, |text| {
+            cached_line_width(&shown(kind, text, true, false), self.type_size(), UI_FONT)
+        })
+    }
+
     fn shape(&self, state: &mut State, limits: &layout::Limits) -> layout::Node {
         layout::sized(limits, Length::Shrink, Length::Shrink, |limits| {
             let bounds = limits.max();
-            let mut breaks = Vec::new();
-            let mut cuts = Vec::new();
+            let mut wraps = Wraps { room: bounds.width, ..Wraps::default() };
             loop {
-                self.reshape(state, bounds, &breaks, &cuts);
+                self.reshape(state, bounds, &wraps);
                 if let Some(token) = overflow(state, bounds.width)
-                    && !breaks.contains(&token)
+                    && !wraps.breaks.contains(&token)
                 {
-                    breaks.push(token);
+                    wraps.breaks.push(token);
+                    continue;
+                }
+                if let Some(token) = self.split(state, &wraps.loose) {
+                    wraps.loose.push(token);
                     continue;
                 }
                 match cut(state, bounds.width) {
-                    Some(next) if !cuts.contains(&next) => cuts.push(next),
+                    Some(next) if !wraps.cuts.contains(&next) => wraps.cuts.push(next),
                     _ => break,
                 }
             }
@@ -686,8 +797,18 @@ impl<'a, Message> Sentence<'a, Message> {
         })
     }
 
-    fn reshape(&self, state: &mut State, bounds: Size, breaks: &[usize], cuts: &[Cut]) {
-        let Laid { spans, owners, origins, .. } = self.spans(breaks, cuts);
+    fn split(&self, state: &State, loose: &[usize]) -> Option<usize> {
+        self.tokens()
+            .enumerate()
+            .filter(|(ordinal, (_, kind, _))| {
+                !matches!(kind, Token::Text) && !loose.contains(ordinal)
+            })
+            .map(|(ordinal, _)| ordinal)
+            .find(|ordinal| state.lines(*ordinal).len() > 1)
+    }
+
+    fn reshape(&self, state: &mut State, bounds: Size, wraps: &Wraps) {
+        let Laid { spans, owners, origins, .. } = self.spans(wraps);
         let shape = |content| text::Text {
             content,
             bounds,
@@ -729,6 +850,8 @@ impl<'a, Message> Sentence<'a, Message> {
     ) where
         Message: Clone,
     {
+        let cursor = state.touch.cursor(event, cursor);
+        let event = &*state.touch.pointer(event, bounds);
         let over = cursor.position_in(bounds).and_then(|point| state.hit(point));
         if over != state.hovered {
             state.hovered = over;
@@ -887,7 +1010,12 @@ impl<'a, Message> Sentence<'a, Message> {
                     (_, Stroke::Dotted) => (DOT, DOT * 2.0),
                     (_, Stroke::Dashed) => (DASH, DASH * 2.0),
                 };
-                for (x, width) in dashes(line.left, line.right, dash, step, inks.clipped) {
+                let marks = if self.bare(key) {
+                    Vec::new()
+                } else {
+                    dashes(line.left, line.right, dash, step, inks.clipped)
+                };
+                for (x, width) in marks {
                     let piece = Size::new(width, DOT);
                     rule(renderer, Rectangle::new(Point::new(x, under), piece) + origin, ink);
                 }
@@ -1011,6 +1139,29 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for Sentence<'_, Mes
             .or_else(hovered)
             .and_then(|key| self.token(key))
             .map_or(mouse::Interaction::None, |(kind, _)| kind.cursor())
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut widget::Tree,
+        layout: Layout<'_>,
+        _renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.text(None, layout.bounds(), &spoken(&self.spec.pieces));
+        let state = tree.state.downcast_ref::<State>();
+        let size = self.type_size();
+        let origin = layout.position() - Point::ORIGIN;
+        let tags = self.spec.pieces.iter_mut().filter_map(|piece| match piece {
+            Piece::Token { control, .. } => Some(control.as_mut()),
+            _ => None,
+        });
+        for (ordinal, tag) in tags.enumerate() {
+            let (Some(tag), Some(line)) = (tag, state.lines(ordinal).first().copied()) else {
+                continue;
+            };
+            tag.announce(operation, line.glyph_box(size) + origin);
+        }
     }
 
     fn overlay<'b>(

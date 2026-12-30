@@ -2,11 +2,32 @@ use iced::Task;
 use log::info;
 use serde_json::{Value, json};
 
+use crate::app::helpers::modal::{Answer, Ask};
 use crate::app::state::{SettingsInputEdit, WeatherQueue};
+use crate::app::warm::RestoreLibrary;
 use crate::app::{App, EFFECT_NAMES, Message, Pending, WE_THUMBNAILS_TASK};
-use crate::contracts::daemon::AppThemeStatus;
+use crate::contracts::daemon::NO_TRANSITION;
+use crate::contracts::daemon::{AppThemeRefreshTarget, AppThemeStatus, AppThemeTarget};
+use crate::contracts::settings::{ModelTask, ModelWork};
 use crate::domain::library::filter::resolution_parts;
-use crate::frontend::settings::{ActionId, Control, SettingsFocus, SettingsKey, SettingsMsg};
+use crate::frontend::display_control::DisplayControl;
+use crate::frontend::effects::EffectsMsg;
+use crate::frontend::settings::{
+    ActionId, Control, PROFILES_EDITOR, SettingsFocus, SettingsKey, SettingsMsg,
+    SettingsSearchResult,
+};
+use crate::infrastructure::{config_pack, file_picker};
+
+const EXPORT_DIALOG: &str = "settings-configuration-export-dialog";
+const IMPORT_DIALOG: &str = "settings-configuration-import-dialog";
+const MONITOR_ID: &str = "id";
+const DRAWING_PACK_PATTERN: &str = "*.json";
+const PROCESSOR_ASK: &str = "settings-wallpapers-processor-ask";
+const PROCESSOR_COST: &str = "settings-wallpapers-processor-cost";
+const PROCESSOR_CANCEL: &str = "settings-wallpapers-processor-cancel";
+const APP_REVIEW_TITLE: &str = "settings-app-themes-confirm-title";
+const APP_KEEP: &str = "settings-app-themes-keep";
+const APP_CONFIRM: &str = "settings-app-themes-confirm";
 
 pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
     match msg {
@@ -103,6 +124,12 @@ pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
         SettingsMsg::Colour(path, hex) => super::settings_colour::change(app, &path, &hex),
         SettingsMsg::ColourCommit(path) => super::settings_colour::commit(app, &path),
         SettingsMsg::ToggleSection(section) => toggle_settings_section(app, section),
+        SettingsMsg::PickDisplay(name) => {
+            app.panels.settings.pop = None;
+            app.panels.settings.display = Some(name);
+            app.retick();
+            Task::none()
+        }
         SettingsMsg::OpenPop(key) => {
             close_token_edit(app);
             commit_settings_input_edit(app);
@@ -134,26 +161,6 @@ pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
             app.panels.settings.edit = Some(token);
             begin_settings_input_edit(app, &key);
             iced::widget::operation::focus(crate::frontend::settings::workbench_input_id(&key))
-        }
-        SettingsMsg::EnterLayoutStudio => {
-            if !crate::frontend::settings::is_picker_layout_section(
-                app.panels.settings.open_section,
-            ) {
-                return Task::none();
-            }
-            commit_settings_input_edit(app);
-            app.panels.settings.layout_studio = true;
-            app.panels.settings.previous = None;
-            app.panels.settings.pending = None;
-            app.panels.settings.section_anim.snap(1.0);
-            app.retick();
-            Task::none()
-        }
-        SettingsMsg::Layout(message) => super::settings_layouts::update(app, message),
-        SettingsMsg::LeaveLayoutStudio => {
-            app.panels.settings.layout_studio = false;
-            app.retick();
-            Task::none()
         }
         SettingsMsg::FocusControl(control) => {
             commit_settings_input_edit(app);
@@ -200,7 +207,6 @@ pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
                 .inputs
                 .insert(crate::frontend::settings::FILTER_KEY.to_string(), query.clone());
             settings.profile_filter = query;
-            app.invalidate_settings();
             Task::none()
         }
         SettingsMsg::ToggleFold(id, open_by_default) => {
@@ -209,7 +215,10 @@ pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
             app.retick();
             Task::none()
         }
-        SettingsMsg::SearchOpen => open_settings_search(app),
+        SettingsMsg::SearchOpen => {
+            app.panels.settings.drawer = false;
+            open_settings_search(app)
+        }
         SettingsMsg::SearchClose => search_cancel(app),
         SettingsMsg::SearchInput(query) => {
             app.panels.settings.search_query = query;
@@ -222,13 +231,25 @@ pub(super) fn update(app: &mut App, msg: SettingsMsg) -> Task<Message> {
         SettingsMsg::OpenSearchResult(tab, section, row) => {
             open_settings_search_result(app, tab, section, row)
         }
+        SettingsMsg::FindInStudio(path) => {
+            close_settings_search(app);
+            super::arrange::open_at(app, &path)
+        }
         SettingsMsg::SelectTab(tab) => {
             app.panels.settings.focus = SettingsFocus::Index;
+            app.panels.settings.drawer = false;
             set_settings_tab(app, &tab)
+        }
+        SettingsMsg::Drawer => {
+            app.panels.settings.drawer = !app.panels.settings.drawer;
+            app.retick();
+            Task::none()
         }
         SettingsMsg::Key(key) => settings_key(app, key),
         SettingsMsg::Run(id) => {
-            close_token_edit(app);
+            if !matches!(id, ActionId::ToggleSmbFolder(_)) {
+                close_token_edit(app);
+            }
             app.panels.settings.pop = None;
             app.panels.settings.keybind_capture = None;
             settings_run(app, id)
@@ -359,7 +380,6 @@ fn configured_processes(app: &App) -> Vec<String> {
 fn save_processes(app: &mut App, processes: &[String]) {
     app.config.save_key(skwd_config::keys::playback::PROCESSES, json!(processes.join(", ")));
     app.init_settings_inputs();
-    app.invalidate_settings();
     app.retick();
 }
 
@@ -429,7 +449,6 @@ fn undo_key_move(app: &mut App) {
     }
     super::settings_policy::flush_staged(app);
     app.reload_bindings();
-    app.invalidate_settings();
     app.retick();
 }
 
@@ -493,13 +512,13 @@ pub(super) fn store_keybind(app: &mut App, path: &str, value: &str) {
     super::settings_policy::stage_value(app, path, &json!(value));
     super::settings_policy::flush_staged(app);
     app.reload_bindings();
-    app.invalidate_settings();
     app.retick();
 }
 
 pub(super) fn keybind_capture_key(
     app: &mut App,
     key: &iced::keyboard::Key,
+    modified: Option<&iced::keyboard::Key>,
     modifiers: iced::keyboard::Modifiers,
 ) -> Task<Message> {
     use crate::domain::input::{KeyId, KeySpec, Trigger};
@@ -510,7 +529,9 @@ pub(super) fn keybind_capture_key(
         app.retick();
         return Task::none();
     }
-    let Some(id) = crate::app::input::key_id(key) else {
+    let Some(id) =
+        modified.and_then(crate::app::input::key_id).or_else(|| crate::app::input::key_id(key))
+    else {
         return Task::none();
     };
     app.input.quiet = Some(key.clone());
@@ -543,9 +564,7 @@ fn settings_key(app: &mut App, key: SettingsKey) -> Task<Message> {
         SettingsKey::Search => open_settings_search(app),
         SettingsKey::Space => search_space(app),
         SettingsKey::Cancel => {
-            if super::settings_layouts::cancel_rename(app) {
-                unfocus_settings_input()
-            } else if app.panels.settings.search_open {
+            if app.panels.settings.search_open {
                 search_cancel(app)
             } else if app.panels.settings.input_edit.is_some() {
                 app.panels.settings.edit = None;
@@ -563,6 +582,8 @@ fn settings_key(app: &mut App, key: SettingsKey) -> Task<Message> {
                 app.panels.settings.keys_query.clear();
                 app.retick();
                 unfocus_settings_input()
+            } else if let Some(open) = open_index(app) {
+                toggle_settings_section(app, open)
             } else {
                 super::panels::toggle_settings(app)
             }
@@ -609,13 +630,6 @@ fn settings_key(app: &mut App, key: SettingsKey) -> Task<Message> {
                 SettingsFocus::Index => match key {
                     SettingsKey::Up | SettingsKey::Down => move_settings_index(app, key),
                     SettingsKey::Next => focus_settings_sections(app),
-                    _ => Task::none(),
-                },
-                SettingsFocus::Strip => match key {
-                    SettingsKey::Up => super::settings_layouts::strip_choice(app, false),
-                    SettingsKey::Down => super::settings_layouts::strip_choice(app, true),
-                    SettingsKey::Next => super::settings_layouts::strip_arrow(app, true),
-                    SettingsKey::Previous => super::settings_layouts::strip_arrow(app, false),
                     _ => Task::none(),
                 },
                 SettingsFocus::Sections => match key {
@@ -673,14 +687,13 @@ fn open_settings_search(app: &mut App) -> Task<Message> {
 }
 
 fn disarm(app: &mut App) {
-    if app.panels.settings.armed.take().is_some() {
-        app.invalidate_settings();
-    }
+    app.panels.settings.armed = None;
 }
 
 fn close_settings_search(app: &mut App) {
     app.panels.settings.keybind_capture = None;
     app.panels.settings.search_open = false;
+    app.panels.settings.search_index = None;
     app.panels.settings.search_query.clear();
     app.panels.settings.search_results.clear();
     app.panels.settings.search_at = None;
@@ -692,16 +705,32 @@ fn refresh_settings_search(app: &mut App) {
         app.panels.settings.search_results.clear();
         return;
     }
-    let hits = crate::frontend::settings::search_hits(
-        &app.panels.settings.search_query,
-        app.place_source(),
-    );
+    let index = app.panels.settings.search_index.take();
+    let index =
+        index.unwrap_or_else(|| crate::frontend::settings::search_index(&app.place_source()));
+    let query = &app.panels.settings.search_query;
+    let hits = crate::frontend::settings::search_hits(query, &index, &app.place_source());
+    app.panels.settings.search_index = Some(index);
     app.panels.settings.search_results = hits.shown;
     app.panels.settings.search_total = hits.total;
     app.seed_search_inputs();
 }
 
+pub(super) fn keeps_index(message: &Message) -> bool {
+    use crate::infrastructure::runtime::Wake;
+    matches!(
+        message,
+        Message::Settings(SettingsMsg::SearchInput(_))
+            | Message::KeyReleased(_)
+            | Message::SetMods(_)
+            | Message::MouseMoved(..)
+            | Message::MouseLeft
+            | Message::Daemon(Wake::Frame(_) | Wake::Query(..))
+    )
+}
+
 pub(in crate::app) fn reread_search(app: &mut App) {
+    app.panels.settings.search_index = None;
     if app.panels.settings.search_results.is_empty() {
         return;
     }
@@ -711,7 +740,7 @@ pub(in crate::app) fn reread_search(app: &mut App) {
         .search_at
         .and_then(|at| app.panels.settings.search_results.get(at).cloned());
     let mut results = std::mem::take(&mut app.panels.settings.search_results);
-    let kept = crate::frontend::settings::reread_settings(&mut results, app.place_source());
+    let kept = crate::frontend::settings::reread_settings(&mut results, &app.place_source());
     app.panels.settings.search_results = results;
     if !kept {
         let at = app.panels.settings.search_at;
@@ -768,7 +797,6 @@ fn search_arrow(app: &mut App, key: SettingsKey) -> Task<Message> {
 }
 
 fn search_space(app: &mut App) -> Task<Message> {
-    use crate::frontend::settings::{TokenSide, token_key};
     if app.panels.settings.input_edit.is_some() {
         return Task::none();
     }
@@ -776,10 +804,7 @@ fn search_space(app: &mut App) -> Task<Message> {
         return Task::none();
     };
     match control {
-        Control::ActionChips { .. } => Task::none(),
-        Control::Colour { path, .. } => {
-            update(app, SettingsMsg::OpenPop(token_key(&path, 0, TokenSide::Body)))
-        }
+        Control::ActionChips { .. } | Control::Colour { .. } => Task::none(),
         Control::Resolution { .. } => {
             app.panels.settings.focused_choice.get_or_insert(0);
             activate_settings_control(app)
@@ -796,10 +821,10 @@ fn search_enter(app: &mut App) -> Task<Message> {
         activate_settings_control(app)
     } else {
         let at = settings.search_at.unwrap_or(0);
-        let Some(result) = settings.search_results.get(at).cloned() else {
+        let Some(open) = settings.search_results.get(at).map(SettingsSearchResult::open) else {
             return Task::none();
         };
-        open_settings_search_result(app, result.tab, result.section, result.row)
+        update(app, open)
     }
 }
 
@@ -845,7 +870,6 @@ pub(super) fn open_settings_search_result(
     let tab_task = if app.panels.settings.tab == tab {
         commit_settings_input_edit(app);
         close_settings_search(app);
-        app.panels.settings.layout_studio = false;
         Task::none()
     } else {
         set_settings_tab(app, &tab)
@@ -860,9 +884,12 @@ pub(super) fn open_settings_search_result(
     app.panels.settings.pop = None;
     app.panels.settings.edit = None;
     app.panels.settings.section = place.sections.iter().position(|item| item.id == id).unwrap_or(0);
-    if target.has_body() && app.panels.settings.open_section != Some(id) {
+    if (!place.paged() || target.fold)
+        && target.has_body()
+        && app.panels.settings.open_section != Some(id)
+    {
         let instant = section_instant(app);
-        app.panels.settings.toggle_section(id, instant);
+        unfold(app, id, instant);
     }
     app.panels.settings.control_page = 0;
     app.panels.settings.focused_control = row;
@@ -884,8 +911,13 @@ pub(super) fn open_settings_search_result(
     close_settings_search(app);
     app.panels.settings.control_anim.run(0.0, 1.0);
     app.retick();
-    let reveal_row =
-        if body_row { crate::frontend::settings::reveal_row(id, row) } else { Task::none() };
+    let reveal_row = if place.paged() {
+        crate::frontend::settings::reveal_page_row(id, row)
+    } else if body_row {
+        crate::frontend::settings::reveal_row(id, row)
+    } else {
+        Task::none()
+    };
     Task::batch([
         tab_task,
         unfocus_settings_input(),
@@ -905,6 +937,11 @@ fn reveal_focused(app: &App) -> Task<Message> {
         return Task::none();
     }
     let place = settings_place(app, &settings.tab);
+    if place.paged() {
+        return place.sections.get(settings.section).map_or_else(Task::none, |section| {
+            crate::frontend::settings::reveal_page_row(section.id, settings.focused_control)
+        });
+    }
     match place.sections.get(settings.section) {
         Some(section) if section.id == crate::frontend::settings::KEYS_SHEET => {
             crate::frontend::settings::reveal_row(section.id, settings.focused_control)
@@ -936,8 +973,13 @@ pub(super) fn settings_place(app: &App, tab: &str) -> crate::frontend::settings:
 }
 
 fn keyboard_section(app: &App) -> Option<crate::frontend::settings::Section> {
-    let mut sections = settings_place(app, &app.panels.settings.tab).sections;
+    let place = settings_place(app, &app.panels.settings.tab);
+    let paged = place.paged();
+    let mut sections = place.sections;
     let focused = app.panels.settings.section;
+    if paged && focused < sections.len() {
+        return Some(sections.swap_remove(focused));
+    }
     if sections.get(focused).is_some_and(|section| !section.has_body()) {
         return Some(sections.swap_remove(focused));
     }
@@ -1096,8 +1138,23 @@ fn next_choice(control: &Control, current: usize, forwards: bool) -> Option<usiz
         .find(|index| choice_enabled(control, *index))
 }
 
+pub(super) fn empty_pages(app: &mut App) -> &[&'static str] {
+    if app.panels.settings.empty_pages.is_none() {
+        let empty = crate::frontend::settings::empty_pages(&app.place_source());
+        app.panels.settings.empty_pages = Some(empty);
+    }
+    app.panels.settings.empty_pages.as_deref().unwrap_or_default()
+}
+
+fn index_keys(app: &mut App) -> Vec<&'static str> {
+    let empty = empty_pages(app);
+    std::iter::once(crate::frontend::settings::place::HOME)
+        .chain(crate::frontend::settings::page_keys().filter(|key| !empty.contains(key)))
+        .collect()
+}
+
 fn move_settings_tab(app: &mut App, delta: isize) -> Task<Message> {
-    let places = crate::frontend::settings::place_keys();
+    let places = index_keys(app);
     let current =
         places.iter().position(|key| *key == app.panels.settings.navigation_tab()).unwrap_or(0);
     let next = (current as isize + delta).rem_euclid(places.len() as isize) as usize;
@@ -1106,7 +1163,7 @@ fn move_settings_tab(app: &mut App, delta: isize) -> Task<Message> {
 }
 
 fn move_settings_index(app: &mut App, key: SettingsKey) -> Task<Message> {
-    let places = crate::frontend::settings::place_keys();
+    let places = index_keys(app);
     let current =
         places.iter().position(|place| *place == app.panels.settings.navigation_tab()).unwrap_or(0);
     let next = match key {
@@ -1128,11 +1185,14 @@ fn move_settings_section(app: &mut App, key: SettingsKey) -> Task<Message> {
         return Task::none();
     }
     let current = app.panels.settings.section.min(count - 1);
+    let open = app.panels.settings.open_section;
+    let shown = |at: &usize| place.shown(*at, open);
     let next = match key {
-        SettingsKey::Up => current.saturating_sub(1),
-        SettingsKey::Down => (current + 1).min(count - 1),
-        _ => current,
-    };
+        SettingsKey::Up => (0..current).rev().find(shown),
+        SettingsKey::Down => (current + 1..count).find(shown),
+        _ => None,
+    }
+    .unwrap_or(current);
     app.panels.settings.section = next;
     app.panels.settings.focus = SettingsFocus::Sections;
     app.panels.settings.focused_choice = None;
@@ -1152,9 +1212,10 @@ fn drill_into_settings_controls(app: &mut App) -> Task<Message> {
     let Some(section) = place.sections.get(app.panels.settings.section) else {
         return Task::none();
     };
-    if section.has_body() && app.panels.settings.open_section != Some(section.id) {
+    if !place.paged() && section.has_body() && app.panels.settings.open_section != Some(section.id)
+    {
         let instant = section_instant(app);
-        app.panels.settings.toggle_section(section.id, instant);
+        unfold(app, section.id, instant);
     }
     if section.rows().next().is_none()
         && crate::frontend::settings::page_section(section.id).is_none()
@@ -1205,9 +1266,9 @@ fn toggle_settings_section(app: &mut App, section: usize) -> Task<Message> {
     let Some(target) = place.sections.get(section) else {
         return Task::none();
     };
-    if target.has_body() {
+    if (!place.paged() || target.fold) && target.has_body() {
         let instant = section_instant(app);
-        app.panels.settings.toggle_section(target.id, instant);
+        unfold(app, target.id, instant);
     }
     app.panels.settings.section = section;
     app.panels.settings.focus = SettingsFocus::Sections;
@@ -1216,9 +1277,22 @@ fn toggle_settings_section(app: &mut App, section: usize) -> Task<Message> {
     app.panels.settings.control_page = 0;
     app.panels.settings.armed = None;
     app.panels.settings.folder_undo = None;
-    app.panels.settings.layout_studio = false;
     app.retick();
     Task::batch([unfocus_settings_input(), crate::frontend::settings::reveal_section(target.id)])
+}
+
+fn unfold(app: &mut App, id: crate::frontend::settings::SectionId, instant: bool) {
+    let opening = app.panels.settings.open_section != Some(id);
+    app.panels.settings.toggle_section(id, instant);
+    if opening && id == PROFILES_EDITOR {
+        super::settings_profiles::select_active(app);
+    }
+}
+
+fn open_index(app: &App) -> Option<usize> {
+    let open = app.panels.settings.open_section?;
+    let place = settings_place(app, &app.panels.settings.tab);
+    place.sections.iter().position(|section| section.id == open)
 }
 
 pub(super) fn open_settings_section(app: &mut App, section: usize) -> Task<Message> {
@@ -1261,22 +1335,7 @@ fn move_settings_tab_focus(app: &mut App, backwards: bool) {
                 app.panels.settings.focus = SettingsFocus::Sections;
             }
         }
-        SettingsFocus::Index if super::settings_layouts::strip_focusable(app) => {
-            super::settings_layouts::focus_strip(app);
-        }
         SettingsFocus::Index => app.panels.settings.focus = SettingsFocus::Sections,
-        SettingsFocus::Strip if backwards => {
-            app.panels.settings.pop = None;
-            app.panels.settings.focus = SettingsFocus::Index;
-        }
-        SettingsFocus::Strip => {
-            app.panels.settings.pop = None;
-            app.panels.settings.focused_control = 0;
-            app.panels.settings.focus = SettingsFocus::Sections;
-        }
-        SettingsFocus::Sections if backwards && super::settings_layouts::strip_focusable(app) => {
-            super::settings_layouts::focus_strip(app);
-        }
         SettingsFocus::Sections if backwards => app.panels.settings.focus = SettingsFocus::Index,
         SettingsFocus::Sections => {
             if let Some(&(page, control)) = positions.first() {
@@ -1459,7 +1518,7 @@ fn activate_settings_focus(app: &mut App) -> Task<Message> {
             Task::none()
         }
         SettingsFocus::Sections
-            if app.panels.settings.tab == crate::frontend::settings::place::KEYBINDS =>
+            if app.panels.settings.tab == crate::frontend::settings::page::KEYBINDS_ALL_KEYS =>
         {
             iced::widget::operation::focus(crate::frontend::settings::keys_find_id())
         }
@@ -1468,7 +1527,6 @@ fn activate_settings_focus(app: &mut App) -> Task<Message> {
             app.retick();
             reveal_focused(app)
         }
-        SettingsFocus::Strip => super::settings_layouts::strip_activate(app),
         SettingsFocus::Controls => activate_settings_control(app),
     }
 }
@@ -1487,9 +1545,15 @@ fn activate_settings_control(app: &mut App) -> Task<Message> {
         return Task::none();
     };
     match control {
-        Control::Display(_) => live_output(app).map_or_else(Task::none, |output| {
-            update(app, SettingsMsg::OpenPop(crate::frontend::settings::live_key(&output)))
-        }),
+        Control::Display(display) => match (live_output(app), display) {
+            (Some(output), _) => {
+                update(app, SettingsMsg::OpenPop(crate::frontend::settings::live_key(&output)))
+            }
+            (None, DisplayControl::Colours { target, .. }) => {
+                super::effects::update(app, EffectsMsg::MonitorTheme(target))
+            }
+            (None, _) => Task::none(),
+        },
         Control::AppTheme { app: entry, .. } if crate::frontend::settings::busy(&entry) => {
             Task::none()
         }
@@ -1507,10 +1571,6 @@ fn activate_settings_control(app: &mut App) -> Task<Message> {
             })
         }
         Control::Toggle { path, value } => settings_toggle(app, &path, !value),
-        Control::Colour { path, .. } => {
-            let key = focus_token(app, &path, 0);
-            update(app, SettingsMsg::OpenPop(key))
-        }
         Control::KeyBinding { path, .. } => {
             let Some(slot) = app.panels.settings.focused_choice else {
                 app.panels.settings.focused_choice = Some(0);
@@ -1563,9 +1623,13 @@ fn activate_settings_control(app: &mut App) -> Task<Message> {
             app.retick();
             Task::none()
         }
-        Control::Segment | Control::Static | Control::Code { .. } | Control::Preview => {
-            Task::none()
-        }
+        Control::Fold { at, .. } => toggle_settings_section(app, at),
+        Control::Segment
+        | Control::Static
+        | Control::Code { .. }
+        | Control::Preview
+        | Control::Colour { .. }
+        | Control::Screen(_) => Task::none(),
     }
 }
 
@@ -1660,10 +1724,21 @@ fn commit_closes_settings(app: &mut App) -> bool {
 }
 
 pub(super) fn commit_settings_input_edit(app: &mut App) {
-    if let Some(edit) = app.panels.settings.input_edit.take() {
+    if app.panels.settings.input_edit.as_ref().map(|edit| edit.key.as_str())
+        == Some(crate::frontend::settings::LAYOUT_NAME_KEY)
+    {
+        super::settings_layouts::rename(app);
+    }
+    if let Some(edit) = stage_settings_input_edit(app) {
         super::settings_policy::flush_staged(app);
         super::settings_folders::reveal_committed_folder(app, &edit.key, &edit.original);
     }
+}
+
+fn stage_settings_input_edit(app: &mut App) -> Option<SettingsInputEdit> {
+    let edit = app.panels.settings.input_edit.take()?;
+    super::settings_folders::stage_committed_smb_folder(app, &edit.key, &edit.original);
+    Some(edit)
 }
 
 fn cancel_settings_input_edit(app: &mut App) -> Task<Message> {
@@ -1685,7 +1760,6 @@ fn cancel_settings_input_edit(app: &mut App) -> Task<Message> {
     if super::settings_policy::changes_weather_members(&edit.key) {
         app.call_tracked(wall_proto::rpc::WALL_WEATHER, json!({}), Pending::Weather);
     }
-    app.invalidate_settings();
     app.retick();
     Task::batch([restore, unfocus_settings_input()])
 }
@@ -1695,16 +1769,18 @@ pub(super) fn settings_input(app: &mut App, key: &str, raw: &str) -> Task<Messag
     settings_input_store(app, key, raw);
     if key.starts_with(skwd_config::keys::filter_bar::RESOLUTION_PRESETS) {
         refresh_resolution_presets(app);
-        app.invalidate_settings();
     }
     if super::settings_policy::is_keybind(key) {
         app.reload_bindings();
-        app.invalidate_settings();
     }
     Task::none()
 }
 
 pub(super) fn settings_input_store(app: &mut App, key: &str, raw: &str) {
+    if key == crate::frontend::settings::LAYOUT_NAME_KEY {
+        return;
+    }
+    app.panels.settings.last_change = Some(key.to_string());
     if super::settings_folders::edit_folder(app, key, raw) {
         return;
     }
@@ -1775,31 +1851,24 @@ pub(super) fn settings_input_store(app: &mut App, key: &str, raw: &str) {
 }
 
 pub(super) fn settings_toggle(app: &mut App, path: &str, value: bool) -> Task<Message> {
-    if path == skwd_config::keys::drawing::ENABLED {
-        if value
-            && !app.daemon.drawing.as_ref().is_some_and(|status| {
-                status.prepared && app.drawing_selection() == Some(status.key.as_str())
-            })
-        {
-            app.show_toast(crate::i18n::tr("settings-drawing-enable-unprepared"));
-            return Task::none();
-        }
-        if !value {
-            app.daemon.client.call(wall_proto::rpc::DRAWING_CANCEL, json!({}));
-        }
-    }
+    app.panels.settings.last_change = Some(path.to_string());
     if path == skwd_config::keys::features::MATUGEN {
         return super::theme::set_matugen_enabled(app, value);
     }
     super::settings_policy::save_value(app, path, &json!(value));
     app.apply_layout();
     app.init_settings_inputs();
-    app.invalidate_settings();
     Task::none()
 }
 
 pub(super) fn settings_commit(app: &mut App) -> Task<Message> {
     let editing = app.panels.settings.input_edit.take();
+    if editing.as_ref().is_some_and(|edit| edit.key == crate::frontend::settings::LAYOUT_NAME_KEY) {
+        super::settings_layouts::rename(app);
+    }
+    if let Some(edit) = &editing {
+        super::settings_folders::stage_committed_smb_folder(app, &edit.key, &edit.original);
+    }
     super::settings_policy::flush_staged(app);
     if let Some(edit) = &editing {
         super::settings_folders::reveal_committed_folder(app, &edit.key, &edit.original);
@@ -1820,6 +1889,7 @@ pub(super) fn set_settings_tab(app: &mut App, requested: &str) -> Task<Message> 
     let Some(tab) = crate::frontend::settings::canonical_place(requested) else {
         return Task::none();
     };
+    let tab = crate::frontend::settings::shown_page(tab, empty_pages(app));
     commit_settings_input_edit(app);
     close_settings_search(app);
     app.panels.settings.pop = None;
@@ -1845,7 +1915,6 @@ pub(super) fn set_settings_tab(app: &mut App, requested: &str) -> Task<Message> 
     } else {
         app.panels.settings.section_anim.snap(1.0);
     }
-    app.panels.settings.layout_studio = false;
     app.panels.settings.tab = tab.to_string();
     app.panels.settings.control_page = 0;
     app.panels.settings.focused_control = 0;
@@ -1876,7 +1945,6 @@ pub(super) fn set_settings_tab(app: &mut App, requested: &str) -> Task<Message> 
         })
         .map_or_else(Task::none, |section| open_settings_section(app, section));
     app.panels.settings.focus = focus;
-    app.invalidate_settings();
     app.retick();
     Task::batch([top, opened])
 }
@@ -1884,12 +1952,12 @@ pub(super) fn set_settings_tab(app: &mut App, requested: &str) -> Task<Message> 
 pub(super) fn open_drawing_setup(app: &mut App) -> Task<Message> {
     let opening =
         if app.panels.settings.open { Task::none() } else { super::panels::toggle_settings(app) };
-    let tab = crate::frontend::settings::place::WALLPAPERS.to_string();
-    let Some(section) = settings_place(app, &tab)
-        .sections
-        .iter()
-        .position(|section| section.title == crate::i18n::tr("settings-drawing-card"))
-    else {
+    let tab = crate::frontend::settings::page::WALLPAPERS_PREPARATION.to_string();
+    let Some(section) = settings_place(app, &tab).sections.iter().position(|section| {
+        section.rows().any(|row| {
+            matches!(row.control, Control::ActionBtn { id: ActionId::ChooseDrawingPack, .. })
+        })
+    }) else {
         return opening;
     };
     let navigating = open_settings_search_result(app, tab, section, 0);
@@ -1931,9 +1999,7 @@ pub(super) fn finish_settings_transition(app: &mut App) -> Task<Message> {
 }
 
 pub(super) fn settings_pick(app: &mut App, path: &str, value: &str) -> Task<Message> {
-    if let Some(task) = drawing_pick(app, path, value) {
-        return task;
-    }
+    app.panels.settings.last_change = Some(path.to_string());
     if super::settings_profiles::pick(app, path, value) {
         return Task::none();
     }
@@ -1981,17 +2047,8 @@ pub(super) fn settings_pick(app: &mut App, path: &str, value: &str) -> Task<Mess
     if path == skwd_config::keys::theme::ENGINE && value == "matugen" {
         app.config.set_key(skwd_config::keys::features::MATUGEN, json!(true));
     }
-    let reveal_hand = path == skwd_config::keys::selector::DISPLAY_MODE
-        && crate::contracts::picker::Mode::try_from_key(value)
-            == Some(crate::contracts::picker::Mode::Hand)
-        && app.panels.settings.open
-        && app.panels.settings.tab == crate::frontend::settings::place::LAYOUT
-        && !app.panels.settings.layout_studio;
-    if reveal_hand {
-        snapshot_settings_page(app);
-    }
     if path == skwd_config::keys::theme::BACKEND {
-        super::theme::save_theme_selection(app, value);
+        super::theme::save_theme_settings(app, None, super::theme::theme_selection(value));
     } else {
         super::settings_policy::save_value(app, path, &json!(value));
     }
@@ -2004,14 +2061,14 @@ pub(super) fn settings_pick(app: &mut App, path: &str, value: &str) -> Task<Mess
             "mute": status.mute,
             "volume": status.volume,
             "notify": false,
-            "no_transition": true
+            NO_TRANSITION: true
         });
         if status.kind == crate::contracts::media::MediaKind::WallpaperEngine {
             params["we_id"] = json!(status.we_id);
         } else {
             params["path"] = json!(status.path);
         }
-        app.daemon.client.call("wall.apply", params);
+        app.call_apply(params);
     }
     refresh_theme_setting(app, path, value, profile_id);
     app.apply_layout();
@@ -2021,33 +2078,13 @@ pub(super) fn settings_pick(app: &mut App, path: &str, value: &str) -> Task<Mess
     settings_pick_side_effects(app, path, value);
     super::settings_background::sync_monitors(app);
     app.init_settings_inputs();
-    app.invalidate_settings();
     app.retick();
-    if reveal_hand
-        && let Some(section) = settings_place(app, &app.panels.settings.tab)
-            .sections
-            .iter()
-            .position(|section| section.id.key == crate::frontend::settings::layout_place::SHAPE)
-    {
-        return open_settings_section(app, section);
-    }
     Task::none()
 }
 
 fn refresh_theme_setting(app: &mut App, path: &str, value: &str, profile_id: Option<&str>) {
     if let Some(id) = profile_id {
-        if app
-            .daemon
-            .app_themes
-            .as_ref()
-            .is_some_and(|result| result.apps.iter().any(|entry| entry.id == id && entry.enabled))
-        {
-            app.call_tracked(
-                wall_proto::rpc::THEME_APP_SET,
-                json!(wall_proto::AppThemeSet { id: id.into(), enabled: true, adopt: false }),
-                Pending::AppThemeSet,
-            );
-        }
+        crate::app::helpers::write_app_theme(app, AppThemeTarget::App(id.into()));
     } else if let Some(index) = path
         .strip_prefix(&format!("{}.", skwd_config::keys::integrations::LIST))
         .and_then(|suffix| {
@@ -2060,11 +2097,8 @@ fn refresh_theme_setting(app: &mut App, path: &str, value: &str, profile_id: Opt
             skwd_config::keys::integrations::LIST,
             skwd_config::keys::integrations::ENABLED
         )) {
-            app.call_tracked(
-                wall_proto::rpc::THEME_APPS_REFRESH,
-                json!(wall_proto::AppThemeRefresh { integration: Some(index), profile: None }),
-                Pending::AppThemeSet,
-            );
+            let target = AppThemeRefreshTarget { integration: Some(index), profile: None };
+            crate::app::helpers::write_app_theme(app, AppThemeTarget::Refresh(target));
         }
     } else if path.starts_with(skwd_config::keys::matugen::PREFIX)
         || path.starts_with(skwd_config::keys::theme::PREFIX)
@@ -2078,12 +2112,20 @@ fn refresh_theme_setting(app: &mut App, path: &str, value: &str, profile_id: Opt
             app.theme.base_palette = pal;
             app.start_fade(&pal);
         }
-        app.daemon.client.call("wall.retheme", json!({}));
+        app.send("wall.retheme", json!({}));
         app.invalidate_swatch();
     }
 }
 
 pub(super) fn settings_pick_side_effects(app: &mut App, path: &str, value: &str) {
+    let processor = wall_proto::drawing::Device::Cpu.label();
+    let confirmed = skwd_config::keys::drawing::CPU_CONFIRMED;
+    if path == skwd_config::keys::drawing::DEVICE
+        && value != processor
+        && app.config.flag_default_config(confirmed)
+    {
+        super::settings_policy::save_value(app, confirmed, &json!(false));
+    }
     if path == skwd_config::keys::selector::DISPLAY_MODE {
         super::settings_layouts::close_vanished_section(app);
     }
@@ -2129,6 +2171,7 @@ struct ArrayAction {
     key: &'static str,
     template: fn() -> serde_json::Value,
     after: Option<fn(&mut App)>,
+    list: Option<crate::frontend::settings::SectionId>,
 }
 
 const ARRAY_ACTIONS: &[ArrayAction] = &[
@@ -2138,6 +2181,7 @@ const ARRAY_ACTIONS: &[ArrayAction] = &[
         key: skwd_config::keys::post_processing::LIST,
         template: || json!({"command": "", "type": "all"}),
         after: None,
+        list: Some(crate::frontend::settings::COMMANDS_LIST),
     },
     ArrayAction {
         add: ActionId::AddIntegration,
@@ -2145,6 +2189,7 @@ const ARRAY_ACTIONS: &[ArrayAction] = &[
         key: skwd_config::keys::integrations::LIST,
         template: || json!({"name": "", "template": "", "output": ""}),
         after: None,
+        list: Some(crate::frontend::settings::OUTPUTS_LIST),
     },
     ArrayAction {
         add: ActionId::AddResolutionPreset,
@@ -2152,6 +2197,7 @@ const ARRAY_ACTIONS: &[ArrayAction] = &[
         key: skwd_config::keys::filter_bar::RESOLUTION_PRESETS,
         template: || json!({"label": crate::i18n::tr("settings-filter-resolution-band-custom"), "orientation": "wide", "from": "1920x1080", "to": ""}),
         after: Some(refresh_resolution_presets),
+        list: None,
     },
     ArrayAction {
         add: ActionId::AddSemanticModel,
@@ -2159,6 +2205,7 @@ const ARRAY_ACTIONS: &[ArrayAction] = &[
         key: skwd_config::keys::semantic::MODELS,
         template: || json!({"name": "", "manifest": ""}),
         after: None,
+        list: None,
     },
 ];
 
@@ -2184,24 +2231,16 @@ fn run_array_action(app: &mut App, id: &ActionId) {
         Some(at) => app.config.array_remove(row.key, at as usize),
         None => app.config.array_push(row.key, (row.template)()),
     }
+    let settings = &mut app.panels.settings;
+    if let Some(list) = row.list.filter(|list| index.is_none() && settings.tab == list.category)
+        && settings.open_section != Some(list)
+    {
+        settings.toggle_section(list, true);
+    }
     app.init_settings_inputs();
     if let Some(after) = row.after {
         after(app);
     }
-}
-
-fn drawing_pick(app: &mut App, path: &str, value: &str) -> Option<Task<Message>> {
-    if path != crate::frontend::settings::DRAWING_SCOPE_KEY {
-        return None;
-    }
-    let library = value == crate::frontend::settings::DRAWING_LIBRARY_SCOPE;
-    app.panels.settings.drawing_library = library;
-    app.panels.settings.library_job = false;
-    Some(if library {
-        Task::none()
-    } else {
-        settings_pick(app, skwd_config::keys::drawing::SCOPE, value)
-    })
 }
 
 fn weather_pick(app: &mut App, path: &str, value: &str) -> Option<Task<Message>> {
@@ -2274,6 +2313,14 @@ pub(super) fn resume_weather_mode(app: &mut App) -> Task<Message> {
     weather_mode(app, &queue.mode)
 }
 
+fn run_or_stop(app: &mut App, task: &str, method: &str, params: Value) {
+    if app.daemon.tasks.values().any(|running| running.id == task && running.state.is_active()) {
+        super::dispatcher::control_task(app, task, crate::contracts::daemon::TaskControl::Stop);
+    } else {
+        app.send(method, params);
+    }
+}
+
 fn weather_action(app: &mut App, method: &str, params: Value) {
     if app.daemon.pending.values().any(|pending| *pending == Pending::WeatherAction) {
         return;
@@ -2281,11 +2328,69 @@ fn weather_action(app: &mut App, method: &str, params: Value) {
     app.call_tracked(method, params, Pending::WeatherAction);
 }
 
+fn review_app_theme(app: &mut App, index: u8) {
+    let Some(entry) = app.daemon.app_themes.as_ref().and_then(|apps| apps.apps.get(index as usize))
+    else {
+        return;
+    };
+    let (Some(key), Some(text)) = (&entry.confirmation, crate::frontend::settings::review(entry))
+    else {
+        return;
+    };
+    let confirm = ActionId::ConfirmAppTheme(index, entry.id.clone(), key.clone());
+    let ask = Ask {
+        topic: entry.name.clone(),
+        title: crate::i18n::tr_args!(APP_REVIEW_TITLE, app => entry.name.as_str()),
+        text: vec![text.into()],
+        dismiss: Some(Answer::of(APP_KEEP, None)),
+        alternative: None,
+        confirm: Answer::of(APP_CONFIRM, Some(Message::Settings(SettingsMsg::Run(confirm)))),
+    };
+    crate::app::helpers::modal::ask(app, ask);
+}
+
+fn ask_processor(app: &mut App) {
+    use crate::frontend::settings::{PROCESSING_SECTION, PROCESSOR, processor_cost};
+    let confirm = Message::Settings(SettingsMsg::Run(ActionId::ConfirmProcessor));
+    let ask = Ask {
+        topic: crate::i18n::tr(PROCESSING_SECTION).to_owned(),
+        title: crate::i18n::tr(PROCESSOR_ASK).to_owned(),
+        text: vec![processor_cost(PROCESSOR_COST).into()],
+        dismiss: Some(Answer::of(PROCESSOR_CANCEL, None)),
+        alternative: None,
+        confirm: Answer::of(PROCESSOR, Some(confirm)),
+    };
+    crate::app::helpers::modal::ask(app, ask);
+}
+
+fn confirm_processor(app: &mut App) {
+    use skwd_config::keys::drawing;
+    super::settings_policy::save_value(app, drawing::CPU_CONFIRMED, &json!(true));
+    let processor = wall_proto::drawing::Device::Cpu.label();
+    super::settings_policy::save_value(app, drawing::DEVICE, &json!(processor));
+    let unchecked = app.daemon.drawing.as_ref().filter(|status| {
+        status.pack != wall_proto::drawing::PackState::Available && !status.pack_path.is_empty()
+    });
+    if let Some(path) = unchecked.map(|status| status.pack_path.clone()) {
+        app.call_tracked(
+            wall_proto::rpc::DRAWING_REGISTER,
+            json!(wall_proto::drawing::RegisterRequest { path }),
+            Pending::DrawingAction,
+        );
+    }
+    app.init_settings_inputs();
+    app.retick();
+}
+
+fn installed_light(app: &App) -> Option<String> {
+    app.daemon.drawing.as_ref().and_then(|status| status.light_path.clone())
+}
+
 pub(super) fn drawing_pack_chosen(
     app: &mut App,
     result: Result<Option<std::path::PathBuf>, String>,
 ) -> Task<Message> {
-    app.panels.settings.folder_picking = false;
+    let library = library_after_choice(&result);
     match result {
         Ok(Some(path)) => {
             app.call_tracked(
@@ -2294,32 +2399,30 @@ pub(super) fn drawing_pack_chosen(
                 Pending::DrawingAction,
             );
         }
-        Ok(None) => {}
+        Ok(None) => crate::app::helpers::upgrade::declined(app),
         Err(error) => {
+            crate::app::helpers::upgrade::declined(app);
             app.show_toast(
                 crate::i18n::tr_args!(crate::app::constants::DRAWING_ERROR, error => error),
             );
         }
     }
-    crate::app::warm::unstash(app)
+    finish_file_pick(app, library)
 }
 
 pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
     if id.is_destructive() && app.panels.settings.armed.as_ref() != Some(&id) {
         app.panels.settings.armed = Some(id);
-        app.invalidate_settings();
         app.retick();
         return Task::none();
     }
     app.panels.settings.armed = None;
-    app.invalidate_settings();
+    if let Some(task) = super::settings_layouts::run(app, &id) {
+        return task;
+    }
     match id {
-        id @ (ActionId::UsePremade(_) | ActionId::Nudge(..) | ActionId::CentreNudge(_)) => {
-            return super::settings_layouts::run(app, &id);
-        }
-        ActionId::ArrangePicker => {
-            return super::arrange::update(app, crate::frontend::arrange::ArrangeMsg::Begin);
-        }
+        ActionId::OpenStudio(path) => return super::arrange::open_at(app, &path),
+        ActionId::MoveBarButton(id, shift) => super::arrange::move_button(app, &id, shift),
         ActionId::SetThemeTarget(provider, enabled) => {
             if !matches!(provider, "noctalia" | "dms") {
                 return Task::none();
@@ -2338,7 +2441,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
                 &json!(targets),
             );
             app.init_settings_inputs();
-            app.daemon.client.call("wall.retheme", json!({}));
+            app.send("wall.retheme", json!({}));
         }
         ActionId::SetLockScreen(target, enabled) => {
             if app
@@ -2356,7 +2459,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
                 app.show_toast(crate::i18n::tr("settings-lockscreens-pending"));
                 app.retick();
                 if enabled {
-                    return iced_runtime::task::blocking(|mut sender| {
+                    return super::blocking(|mut sender| {
                         let result = crate::infrastructure::lockscreen::sddm_choices();
                         let _ = sender.try_send(Message::SddmChoices(result));
                     });
@@ -2391,7 +2494,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             }
         }
         ActionId::CustomizeAppTheme(index, action) => {
-            if app.daemon.pending.values().any(|pending| matches!(pending, Pending::AppThemeSet)) {
+            if crate::app::helpers::app_theme_busy(app) {
                 return Task::none();
             }
             let Some(entry) = app
@@ -2412,9 +2515,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
                 return Task::none();
             }
             let id = entry.id.clone();
-            entry.state = "busy".into();
-            entry.can_enable = false;
-            entry.can_disable = false;
+            crate::app::helpers::mark_app_busy(entry);
             app.call_tracked(
                 "theme.app.customize",
                 json!({"id": id, "action": action}),
@@ -2422,18 +2523,23 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             );
         }
         ActionId::RefreshAppThemes => {
-            if app.daemon.pending.values().any(|pending| matches!(pending, Pending::AppThemeSet)) {
+            if crate::app::helpers::app_theme_busy(app) {
                 return Task::none();
             }
             app.call_tracked("theme.apps", json!({}), Pending::AppThemes);
         }
         ActionId::SetAppTheme(index, _)
         | ActionId::AdoptAppTheme(index)
+        | ActionId::ConfirmAppTheme(index, ..)
         | ActionId::RefreshAppTheme(index) => {
-            if app.daemon.pending.values().any(|pending| matches!(pending, Pending::AppThemeSet)) {
+            if crate::app::helpers::app_theme_busy(app) {
                 return Task::none();
             }
             let adopt = matches!(id, ActionId::AdoptAppTheme(_));
+            let confirm = match &id {
+                ActionId::ConfirmAppTheme(_, app, key) => Some((app, key)),
+                _ => None,
+            };
             let refresh = matches!(id, ActionId::RefreshAppTheme(_));
             let enabled = match id {
                 ActionId::SetAppTheme(_, value) => value,
@@ -2449,6 +2555,8 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             };
             if !(if adopt {
                 entry.can_adopt
+            } else if let Some((id, key)) = confirm {
+                entry.id == *id && entry.confirmation.as_ref() == Some(key)
             } else if refresh {
                 entry.enabled
                     && entry.can_disable
@@ -2460,31 +2568,33 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             }) {
                 return Task::none();
             }
+            let confirm = confirm.map(|(_, key)| key.clone());
             let id = entry.id.clone();
-            entry.state = "busy".into();
-            entry.can_enable = false;
-            entry.can_disable = false;
+            crate::app::helpers::mark_app_busy(entry);
             app.call_tracked(
                 wall_proto::rpc::THEME_APP_SET,
-                json!(wall_proto::AppThemeSet { id, enabled, adopt }),
+                json!(wall_proto::AppThemeSet { id, enabled, adopt, confirm }),
                 Pending::AppThemeSet,
             );
         }
+        ActionId::ReviewAppTheme(index) => review_app_theme(app, index),
         ActionId::CaptureWeThumbnails => {
-            if app
-                .daemon
-                .tasks
-                .values()
-                .any(|task| task.id == WE_THUMBNAILS_TASK && task.state.is_active())
-            {
-                super::dispatcher::control_task(
-                    app,
-                    WE_THUMBNAILS_TASK,
-                    crate::contracts::daemon::TaskControl::Stop,
-                );
-            } else {
-                app.daemon.client.call(wall_proto::rpc::WALL_CAPTURE_THUMBNAILS, json!({}));
-            }
+            run_or_stop(
+                app,
+                WE_THUMBNAILS_TASK,
+                wall_proto::rpc::WALL_CAPTURE_THUMBNAILS,
+                json!({}),
+            );
+        }
+        ActionId::GenerateLivePreviews => {
+            let request =
+                wall_proto::scene_clip::PrepareRequest { we_ids: Vec::new(), library: true };
+            run_or_stop(
+                app,
+                wall_proto::scene_clip::TASK,
+                wall_proto::rpc::SCENE_CLIP_PREPARE,
+                json!(request),
+            );
         }
         ActionId::RefreshWeather => {
             app.call_tracked(wall_proto::rpc::WALL_WEATHER_REFRESH, json!({}), Pending::Weather);
@@ -2542,28 +2652,33 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
         ActionId::OutdoorCredits(path) => {
             return super::picker::reveal_path(std::path::PathBuf::from(path));
         }
-        ActionId::ClearCache => {
-            app.daemon.client.call("wall.clear_data", json!({}));
+        ActionId::ForgetMonitor(id) => {
+            app.call_tracked(
+                wall_proto::rpc::WALL_FORGET_MONITOR,
+                json!({ MONITOR_ID: id }),
+                Pending::ForgetMonitor,
+            );
         }
-        ActionId::ChooseDrawingPack => {
-            if app.panels.settings.folder_picking {
-                return Task::none();
-            }
-            let title = crate::i18n::tr("settings-drawing-pack-picker-title").to_string();
-            let filter = crate::i18n::tr("settings-drawing-pack-picker-filter").to_string();
-            app.panels.settings.folder_picking = true;
-            let choose = iced_runtime::task::blocking(move |mut sender| {
-                let result = crate::infrastructure::file_picker::choose(
-                    &crate::infrastructure::file_picker::FilePicker {
-                        title: &title,
-                        directory: false,
-                        filters: &[filter],
-                        start: None,
-                    },
-                );
-                let _ = sender.try_send(Message::DrawingPackChosen(result));
+        ActionId::ClearCache => {
+            app.send("wall.clear_data", json!({}));
+        }
+        ActionId::UseProcessor => ask_processor(app),
+        ActionId::ConfirmProcessor => confirm_processor(app),
+        ActionId::ChooseLighterPack if installed_light(app).is_some() => {
+            return drawing_pack_chosen(app, Ok(installed_light(app).map(Into::into)));
+        }
+        ActionId::ChooseDrawingPack | ActionId::ChooseLighterPack => {
+            let title = crate::i18n::tr("settings-drawing-pack-picker-title");
+            let name = crate::i18n::tr("settings-drawing-pack-picker-filter");
+            return pick_file(app, move || {
+                let result = file_picker::choose(&file_picker::FilePicker {
+                    title,
+                    directory: false,
+                    filters: &[file_picker::Filter { name, patterns: &[DRAWING_PACK_PATTERN] }],
+                    start: None,
+                });
+                Message::DrawingPackChosen(result)
             });
-            return crate::app::warm::stash(app).chain(choose);
         }
         ActionId::DetachDrawingPack => {
             app.call_tracked(wall_proto::rpc::DRAWING_DETACH, json!({}), Pending::DrawingAction);
@@ -2616,11 +2731,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             );
         }
         ActionId::PrepareAllDrawings => {
-            let running = app
-                .daemon
-                .tasks
-                .values()
-                .any(|task| task.id == wall_proto::drawing::TASK && task.state.is_active());
+            let running = app.drawing_task().is_some_and(|task| task.state.is_active());
             if running {
                 super::dispatcher::control_task(
                     app,
@@ -2628,16 +2739,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
                     crate::contracts::daemon::TaskControl::Stop,
                 );
             } else {
-                app.panels.settings.drawing_library = false;
-                app.panels.settings.library_job = true;
-                app.call_tracked(
-                    wall_proto::rpc::DRAWING_PREPARE,
-                    json!(wall_proto::drawing::PrepareRequest {
-                        library: true,
-                        ..Default::default()
-                    }),
-                    Pending::DrawingAction,
-                );
+                app.prepare_library();
             }
         }
         ActionId::CancelDrawing => {
@@ -2653,7 +2755,6 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
                 .as_ref()
                 .filter(|status| status.phase == wall_proto::drawing::Phase::Paused)
                 .map(|status| status.active_key.clone())
-                .filter(|key| !key.is_empty())
             else {
                 return Task::none();
             };
@@ -2667,6 +2768,13 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             app.call_tracked(
                 wall_proto::rpc::DRAWING_CLEAR_CACHE,
                 json!({}),
+                Pending::DrawingAction,
+            );
+        }
+        ActionId::ClearCacheSide(side) => {
+            app.call_tracked(
+                wall_proto::rpc::DRAWING_REMOVE_CACHE,
+                json!(wall_proto::drawing::RemoveRequest { side }),
                 Pending::DrawingAction,
             );
         }
@@ -2688,13 +2796,13 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             return crate::app::warm::stash(app);
         }
         ActionId::RecomputeColors => {
-            app.daemon.client.call("wall.recompute_colors", json!({}));
+            app.send("wall.recompute_colors", json!({}));
         }
         ActionId::OptimizeImages => {
-            app.daemon.client.call("optimize.start", json!({}));
+            app.send("optimize.start", json!({}));
         }
         ActionId::RefreshBackdrop => {
-            app.daemon.client.call("wall.refresh_overview_backdrop", json!({}));
+            app.send("wall.refresh_overview_backdrop", json!({}));
         }
         ActionId::CopyLayerRule => {
             return iced::clipboard::write(String::from(crate::frontend::settings::NIRI_SNIPPET));
@@ -2702,8 +2810,19 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
         ActionId::CopyProfileCommand(index, helm) => {
             return super::settings_profiles::copy_command(app, usize::from(index), helm);
         }
-        ActionId::ExportConfiguration => return transfer_configuration(true),
-        ActionId::ImportConfiguration => return transfer_configuration(false),
+        ActionId::ExportConfiguration => {
+            let title = crate::i18n::tr(EXPORT_DIALOG);
+            let target = app.config.layout_target().cloned();
+            return pick_file(app, move || {
+                Message::ConfigurationExportChosen(config_pack::save(title), target)
+            });
+        }
+        ActionId::ImportConfiguration => {
+            let title = crate::i18n::tr(IMPORT_DIALOG);
+            return pick_file(app, move || {
+                Message::ConfigurationChosen(config_pack::choose(title))
+            });
+        }
         ActionId::ImportSemanticModel => return import_semantic_model(app),
         ActionId::DeleteSemanticModel(index) => return delete_semantic_model(app, Some(index)),
         ActionId::DeleteActiveSemanticModel => return delete_semantic_model(app, None),
@@ -2728,6 +2847,13 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             }
             return super::settings_folders::remove_folder(app, kind, index);
         }
+        ActionId::ToggleSmbFolder(index) => {
+            app.panels.settings.edit = None;
+            let _ = stage_settings_input_edit(app);
+            super::settings_folders::stage_smb_toggle(app, index);
+            super::settings_policy::flush_staged(app);
+            app.retick();
+        }
         ActionId::UndoFolderRemove => {
             if commit_closes_settings(app) {
                 return Task::none();
@@ -2735,6 +2861,7 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             return super::settings_folders::restore_folder(app);
         }
         ActionId::NewProfile => return super::settings_profiles::add_profile(app),
+        ActionId::CopyProfile => return super::settings_profiles::copy_profile(app),
         ActionId::SelectProfile(position) => {
             return update(app, SettingsMsg::SelectProfile(position));
         }
@@ -2777,44 +2904,108 @@ pub(super) fn settings_run(app: &mut App, id: ActionId) -> Task<Message> {
             undo_key_move(app);
             clamp_keyboard_control(app);
         }
-        ActionId::OpenSearch => return open_settings_search(app),
         ActionId::OpenPlace { place, setting } => {
             return super::settings_home::open_place(app, place, setting);
         }
         ActionId::ResetSetting(change) => return super::settings_home::reset(app, &change),
         ActionId::ResetEverything => return super::settings_home::reset_everything(app),
+        ActionId::UndoLast => return super::settings_home::undo_last(app),
+        ActionId::SaveLayout
+        | ActionId::SaveLayoutAs
+        | ActionId::RevertLayout
+        | ActionId::DeleteLayout
+        | ActionId::SaveThenLayout(_)
+        | ActionId::DropThenLayout(_) => {}
     }
     Task::none()
 }
 
-fn transfer_configuration(export: bool) -> Task<Message> {
-    let labels = crate::infrastructure::config_pack::Labels {
-        export_title: crate::i18n::tr("settings-configuration-export-dialog"),
-        import_title: crate::i18n::tr("settings-configuration-import-dialog"),
-    };
-    iced_runtime::task::blocking(move |mut sender| {
-        let message = if export {
-            Message::ConfigurationExported(crate::infrastructure::config_pack::export(&labels))
-        } else {
-            Message::ConfigurationImported(crate::infrastructure::config_pack::import(&labels))
-        };
-        let _ = sender.try_send(message);
+pub(super) fn pick_file(
+    app: &mut App,
+    choose: impl FnOnce() -> Message + Send + 'static,
+) -> Task<Message> {
+    if app.panels.settings.file_picking {
+        return Task::none();
+    }
+    app.panels.settings.file_picking = true;
+    let choose = Task::future(async move {
+        super::blocking(move |mut sender| {
+            let _ = sender.try_send(choose());
+        })
     })
+    .then(std::convert::identity);
+    crate::app::warm::stash(app).chain(choose)
+}
+
+pub(super) fn library_after_choice(
+    result: &Result<Option<std::path::PathBuf>, String>,
+) -> RestoreLibrary {
+    if matches!(result, Ok(Some(_))) { RestoreLibrary::Conceal } else { RestoreLibrary::Preserve }
+}
+
+pub(super) fn finish_file_pick(app: &mut App, library: RestoreLibrary) -> Task<Message> {
+    if std::mem::take(&mut app.panels.settings.file_picking) {
+        crate::app::warm::unstash(app, library)
+    } else {
+        Task::none()
+    }
+}
+
+pub(super) fn configuration_export_chosen(
+    app: &mut App,
+    result: Result<Option<std::path::PathBuf>, String>,
+    target: Option<skwd_config::picker_layout::Target>,
+) -> Task<Message> {
+    let restored = finish_file_pick(app, RestoreLibrary::Preserve);
+    let destination = match result {
+        Ok(Some(path)) => path,
+        Ok(None) => return restored,
+        Err(error) => return restored.chain(configuration_exported(app, Err(error))),
+    };
+    restored.chain(super::blocking(move |mut sender| {
+        let exported = config_pack::export(destination, target.as_ref());
+        let _ = sender.try_send(Message::ConfigurationExported(exported));
+    }))
+}
+
+pub(super) fn configuration_chosen(
+    app: &mut App,
+    result: Result<Option<std::path::PathBuf>, String>,
+) -> Task<Message> {
+    let restored = finish_file_pick(app, RestoreLibrary::Preserve);
+    match result {
+        Ok(Some(source)) => {
+            app.config.persist();
+            let hold = app.config.hold_writes();
+            restored.chain(super::blocking(move |mut sender| {
+                let imported = config_pack::import(&source);
+                let _ = sender.try_send(Message::ConfigurationImported(imported, hold));
+            }))
+        }
+        Ok(None) => restored,
+        Err(error) => {
+            import_failed(app, error);
+            restored
+        }
+    }
+}
+
+fn import_failed(app: &mut App, error: String) {
+    app.show_toast(crate::i18n::tr_args!("settings-configuration-import-error", error => error));
 }
 
 pub(super) fn configuration_exported(
     app: &mut App,
-    result: Result<Option<std::path::PathBuf>, String>,
+    result: Result<std::path::PathBuf, String>,
 ) -> Task<Message> {
     match result {
-        Ok(Some(path)) => {
+        Ok(path) => {
             let path = path.display().to_string();
             app.show_toast(crate::i18n::tr_args!(
                 "settings-configuration-export-complete",
                 path => path
             ));
         }
-        Ok(None) => {}
         Err(error) => app.show_toast(crate::i18n::tr_args!(
             "settings-configuration-export-error",
             error => error
@@ -2826,10 +3017,11 @@ pub(super) fn configuration_exported(
 
 pub(super) fn configuration_imported(
     app: &mut App,
-    result: Result<Option<std::path::PathBuf>, String>,
+    result: Result<std::path::PathBuf, String>,
+    hold: crate::infrastructure::config::WriteHold,
 ) -> Task<Message> {
     match result {
-        Ok(Some(path)) => {
+        Ok(path) => {
             app.adopt_external_config();
             let path = path.display().to_string();
             app.show_toast(crate::i18n::tr_args!(
@@ -2837,12 +3029,10 @@ pub(super) fn configuration_imported(
                 path => path
             ));
         }
-        Ok(None) => {}
-        Err(error) => app.show_toast(crate::i18n::tr_args!(
-            "settings-configuration-import-error",
-            error => error
-        )),
+        Err(error) => import_failed(app, error),
     }
+    drop(hold);
+    app.config.flush_writes();
     app.retick();
     Task::none()
 }
@@ -2864,7 +3054,7 @@ fn lockscreen_set(
 }
 
 fn sddm_helper(enabled: bool, theme: Option<String>) -> Task<Message> {
-    iced_runtime::task::blocking(move |mut sender| {
+    super::blocking(move |mut sender| {
         let result = crate::infrastructure::lockscreen::prepare_sddm(enabled, theme.as_deref());
         let _ = sender.try_send(Message::SddmSetup { enabled, result });
     })
@@ -2874,7 +3064,7 @@ pub(super) fn sddm_rollback(app: &mut App) -> Task<Message> {
     let Some(rollback) = app.panels.settings.sddm_rollback.take() else {
         return Task::none();
     };
-    iced_runtime::task::blocking(move |mut sender| {
+    super::blocking(move |mut sender| {
         let result = crate::infrastructure::lockscreen::set_sddm(
             rollback.enabled,
             rollback.theme.as_deref(),
@@ -2965,12 +3155,11 @@ fn reset_keybinds(app: &mut App) {
     super::settings_policy::flush_staged(app);
     app.reload_bindings();
     app.show_toast(crate::i18n::tr("status-keybinds-reset"));
-    app.invalidate_settings();
     app.retick();
 }
 
 fn import_semantic_model(app: &mut App) -> Task<Message> {
-    if app.panels.settings.semantic_importing {
+    if app.panels.settings.model_task.is_running() {
         return Task::none();
     }
     let selected = app.config.str_path(skwd_config::keys::semantic::MANIFEST);
@@ -2980,11 +3169,7 @@ fn import_semantic_model(app: &mut App) -> Task<Message> {
     ) {
         Ok(tooling) => tooling,
         Err(error) => {
-            app.panels.settings.semantic_import_status = crate::i18n::tr_args!(
-                "settings-tagging-model-import-error",
-                error => error
-            );
-            app.invalidate_settings();
+            app.panels.settings.model_task = ModelTask::Failed(ModelWork::Import, error);
             app.retick();
             return Task::none();
         }
@@ -2994,12 +3179,9 @@ fn import_semantic_model(app: &mut App) -> Task<Message> {
         packs: crate::i18n::tr("settings-tagging-model-import-filter").to_string(),
         all_files: crate::i18n::tr("settings-tagging-model-import-all-files").to_string(),
     };
-    app.panels.settings.semantic_importing = true;
-    app.panels.settings.semantic_import_status =
-        crate::i18n::tr("settings-tagging-model-import-progress").to_string();
-    app.invalidate_settings();
+    app.panels.settings.model_task = ModelTask::Running(ModelWork::Import);
     app.retick();
-    iced_runtime::task::blocking(move |mut sender| {
+    super::blocking(move |mut sender| {
         let result = crate::infrastructure::semantic_pack::choose_and_import(
             &tooling.bin,
             &tooling.runtime,
@@ -3013,7 +3195,6 @@ pub(super) fn semantic_model_imported(
     app: &mut App,
     result: Result<Option<crate::infrastructure::semantic_pack::ImportedSemanticPack>, String>,
 ) -> Task<Message> {
-    app.panels.settings.semantic_importing = false;
     match result {
         Ok(Some(pack)) => {
             let manifest = pack.manifest.display().to_string();
@@ -3035,26 +3216,21 @@ pub(super) fn semantic_model_imported(
                     }),
                 );
             }
-            app.panels.settings.semantic_import_status = crate::i18n::tr_args!(
+            app.panels.settings.model_task = ModelTask::Done(crate::i18n::tr_args!(
                 "settings-tagging-model-import-complete",
                 id => &pack.id,
                 version => &pack.version,
                 size => format_pack_size(pack.bytes)
-            );
+            ));
             settings_pick(app, skwd_config::keys::semantic::MANIFEST, &manifest)
         }
         Ok(None) => {
-            app.panels.settings.semantic_import_status.clear();
-            app.invalidate_settings();
+            app.panels.settings.model_task = ModelTask::Idle;
             app.retick();
             Task::none()
         }
         Err(error) => {
-            app.panels.settings.semantic_import_status = crate::i18n::tr_args!(
-                "settings-tagging-model-import-error",
-                error => error
-            );
-            app.invalidate_settings();
+            app.panels.settings.model_task = ModelTask::Failed(ModelWork::Import, error);
             app.retick();
             Task::none()
         }
@@ -3096,7 +3272,6 @@ fn add_resolution_preset_band(app: &mut App, band: &str) {
     }
     app.panels.settings.expanded_details.insert(base);
     app.init_settings_inputs();
-    app.invalidate_settings();
     refresh_resolution_presets(app);
 }
 
@@ -3123,7 +3298,6 @@ fn reconcile_semantic_model(app: &mut App) {
     }
     app.clear_semantic_search();
     app.init_settings_inputs();
-    app.invalidate_settings();
     app.retick();
 }
 
@@ -3133,7 +3307,6 @@ pub(super) fn set_view_mode(app: &mut App, mode: &str) -> Task<Message> {
     app.config.save_key(skwd_config::keys::selector::DISPLAY_MODE, json!(mode.as_key()));
     app.apply_layout();
     app.init_settings_inputs();
-    app.invalidate_settings();
     Task::none()
 }
 
@@ -3154,7 +3327,7 @@ pub(super) fn cycle_view_mode(app: &mut App, backwards: bool) -> Task<Message> {
 mod tests;
 
 fn delete_semantic_model(app: &mut App, index: Option<u16>) -> Task<Message> {
-    if app.panels.settings.semantic_importing {
+    if app.panels.settings.model_task.is_running() {
         return Task::none();
     }
     let models = app.config.array_values(skwd_config::keys::semantic::MODELS);
@@ -3205,12 +3378,9 @@ fn delete_semantic_model(app: &mut App, index: Option<u16>) -> Task<Message> {
             &json!(false),
         );
     }
-    app.panels.settings.semantic_importing = true;
-    app.panels.settings.semantic_import_status =
-        crate::i18n::tr("settings-semantic-delete-progress").to_string();
-    app.invalidate_settings();
+    app.panels.settings.model_task = ModelTask::Running(ModelWork::Delete);
     app.retick();
-    iced_runtime::task::blocking(move |mut sender| {
+    super::blocking(move |mut sender| {
         let result = resolved.and_then(|path| {
             crate::infrastructure::semantic_pack::delete_model(&path, id.as_deref())
         });
@@ -3224,7 +3394,6 @@ pub(super) fn semantic_model_deleted(
     selected: Option<&str>,
     result: Result<(), String>,
 ) -> Task<Message> {
-    app.panels.settings.semantic_importing = false;
     match result {
         Ok(()) => {
             let mut models = app.config.array_values(skwd_config::keys::semantic::MODELS);
@@ -3245,16 +3414,14 @@ pub(super) fn semantic_model_deleted(
                     &json!(""),
                 );
             }
-            app.panels.settings.semantic_import_status =
-                crate::i18n::tr("settings-semantic-delete-complete").to_string();
+            app.panels.settings.model_task =
+                ModelTask::Done(crate::i18n::tr("settings-semantic-delete-complete").to_string());
         }
         Err(error) => {
-            app.panels.settings.semantic_import_status =
-                crate::i18n::tr_args!("settings-semantic-delete-error", error => error);
+            app.panels.settings.model_task = ModelTask::Failed(ModelWork::Delete, error);
         }
     }
     app.init_settings_inputs();
-    app.invalidate_settings();
     app.retick();
     Task::none()
 }

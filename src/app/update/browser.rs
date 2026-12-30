@@ -1,7 +1,6 @@
 use iced::Task;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, Pending, browser_select, browser_wall_params};
 
 use crate::app::helpers::browser_wraps;
 use crate::contracts::browser::{ApplyKind, ApplyTarget};
@@ -442,11 +441,7 @@ pub(super) fn browser_apply(app: &mut App, id: String) -> Task<Message> {
             if !app.scope_picker_apply(&mut params) {
                 return Task::none();
             }
-            app.daemon.client.call("wall.apply", params);
-            if app.config.close_on_selection() {
-                app.clear_browser_previews();
-                crate::app::warm::request_hide(app);
-            }
+            app.apply_from_browser(params);
         }
         Some((None, url, request)) if !url.is_empty() => {
             let call = crate::infrastructure::browser::encode_download(&request);
@@ -478,11 +473,7 @@ pub(super) fn browser_apply_steam(app: &mut App, id: String) -> Task<Message> {
     if !app.scope_picker_apply(&mut params) {
         return Task::none();
     }
-    app.daemon.client.call("wall.apply", params);
-    if app.config.close_on_selection() {
-        app.clear_browser_previews();
-        crate::app::warm::request_hide(app);
-    }
+    app.apply_from_browser(params);
     Task::none()
 }
 
@@ -565,9 +556,10 @@ fn open_workshop_link(app: &App, kind: WorkshopLinkKind) -> Task<Message> {
         }
     };
     link.map_or_else(Task::none, |link| {
-        Task::perform(
-            async move { crate::infrastructure::browser::open_workshop_link(&link) },
-            Message::BrowserLinkOpened,
-        )
+        super::blocking(move |mut sender| {
+            let _ = sender.try_send(Message::BrowserLinkOpened(
+                crate::infrastructure::browser::open_workshop_link(&link),
+            ));
+        })
     })
 }

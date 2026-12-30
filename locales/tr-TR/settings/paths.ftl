@@ -23,3 +23,6 @@ settings-paths-removed-excluded = Hariç tutulan klasör kaldırıldı: { $path 
 settings-paths-watch-polling = Yoklama
 settings-paths-watch-error = Okunamıyor
 settings-paths-watch-error-note = Bağlı ve okunabilir olduğunu kontrol edin. Yoklama yeniden denemeyi sürdürür.
+
+settings-paths-smb-share = SMB paylaşımı
+settings-paths-smb-share-desc = Özyinelemeli tarama için zaten bağlı bir SMB paylaşımını işaretleyin. Hariç tutulan klasörler kitaplığa eklenmez.

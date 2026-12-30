@@ -145,7 +145,8 @@ pub const STEAM_NSFW_FILTER: &str = "nsfw";
 pub const STEAM_SFW_VALUE: &str = "0";
 pub const STEAM_NSFW_VALUE: &str = "1";
 
-pub const STEAM_TYPES: [&str; 3] = ["", "Scene", "Video"];
+const STEAM_SCENE_TAG: &str = "Scene";
+pub const STEAM_TYPES: [&str; 3] = ["", STEAM_SCENE_TAG, "Video"];
 
 pub const STEAM_RESOLUTIONS: [&str; 7] =
     ["", "1920 x 1080", "2560 x 1440", "3840 x 2160", "2560 x 1080", "3440 x 1440", "3840 x 1080"];
@@ -237,7 +238,7 @@ pub const PEXELS_COLORS: [(&str, &str); 14] = [
     ("pink", "Pink"),
     ("brown", "Brown"),
     ("black", "Black"),
-    ("gray", "Gray"),
+    ("gray", "Grey"),
     ("white", "White"),
     ("#808080", "Neutral"),
 ];
@@ -326,6 +327,7 @@ pub fn toggle_selected(list: &mut String, key: &str) {
     *list = parts.join(",");
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct Browser {
     pub source: Source,
     pub request: BrowserRequestState,
@@ -333,6 +335,7 @@ pub struct Browser {
     pub view: BrowserViewState,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct BrowserRequestState {
     pub query: String,
     pub sorting: String,
@@ -342,6 +345,7 @@ pub struct BrowserRequestState {
     pub catalog: CatalogRequestState,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct WallhavenRequestState {
     pub general: bool,
     pub anime: bool,
@@ -359,6 +363,7 @@ pub struct WallhavenRequestState {
     pub collection: String,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct CatalogRequestState {
     pub clip_start: String,
     pub clip_len: String,
@@ -367,6 +372,7 @@ pub struct CatalogRequestState {
     pub pexels: PexelsRequestState,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct UnsplashRequestState {
     pub order_by: String,
     pub orientation: String,
@@ -374,12 +380,14 @@ pub struct UnsplashRequestState {
     pub content_filter: String,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct PexelsRequestState {
     pub orientation: String,
     pub size: String,
     pub color: String,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct SteamRequestState {
     pub kind: String,
     pub resolution: String,
@@ -439,6 +447,7 @@ impl SteamRequestState {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct BrowserSessionState {
     pub submitted_search: Option<SearchRequest>,
     pub search_generation: u64,
@@ -454,6 +463,7 @@ pub struct BrowserSessionState {
     pub pending_apply: Option<String>,
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct BrowserViewState {
     pub media: BrowserMediaView,
     pub animations: std::collections::HashMap<String, PreviewAnimation>,
@@ -716,6 +726,13 @@ impl Browser {
             full_url: item.full_url.clone(),
             refresh: false,
         }
+    }
+
+    pub fn is_workshop_scene(&self, id: &str) -> bool {
+        self.is_steam()
+            && self.session.items.iter().any(|item| {
+                item.id == id && item.category.split(',').any(|tag| tag.trim() == STEAM_SCENE_TAG)
+            })
     }
 
     pub fn item_mut(&mut self, id: &str) -> Option<&mut BrowserItem> {

@@ -1,7 +1,10 @@
+use crate::frontend::ui::probe::Press;
+use crate::frontend::ui::reason;
 use iced::widget::{button, column, container, scrollable, text};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::Message;
+use crate::contracts::media::TRANSFORM_CATEGORY;
 use crate::domain::effects::EffectParamKind;
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::{
@@ -9,8 +12,11 @@ use crate::frontend::ui::{
 };
 use crate::i18n::tr;
 
+use super::super::CropAction;
 use super::super::state::{Effects, EffectsMsg, NAV_CATEGORY, NAV_CONFIG_BASE, NAV_EFFECT};
 use super::controls::{param_color, param_dropdown_reel, param_slider};
+
+const ENTRY_MARK_SIZE: f32 = 8.0;
 
 impl Effects {
     pub(super) fn effect_index<'a>(
@@ -26,7 +32,7 @@ impl Effects {
                 let active = category == current_category;
                 let focused = active && self.editor.nav_focus == NAV_CATEGORY;
                 let first = self.first_effect_of(&category);
-                tree = tree.push(
+                tree = tree.push(crate::frontend::ui::probe::pressing(
                     button(
                         row![
                             text(if focused {
@@ -48,63 +54,53 @@ impl Effects {
                     )
                     .width(Length::Fill)
                     .padding([8.0 * scale, 8.0 * scale])
-                    .on_press(Message::Effects(EffectsMsg::Select(first)))
                     .style(move |_theme, status| {
                         crate::frontend::ui::folio_line_button_style(
                             active, false, palette, 1.0, status,
                         )
                     }),
-                );
+                    Some(Message::Effects(EffectsMsg::Select(first))),
+                ));
                 if active {
                     let mut branch = column![].spacing(1.0 * scale);
+                    let crop_focused = self.crop_focused();
                     for effect in
                         self.editor.definitions.iter().filter(|effect| effect.category == category)
                     {
                         let selected = effect.id == self.editor.selected_id;
-                        let saved = self.is_saved(&effect.id);
-                        let focused = selected && self.editor.nav_focus == NAV_EFFECT;
-                        let id = effect.id.clone();
-                        branch = branch.push(
-                            button(
-                                row![
-                                    label(
-                                        if focused {
-                                            "◆"
-                                        } else if selected {
-                                            "●"
-                                        } else {
-                                            "◇"
-                                        },
-                                        8.0,
-                                        scale,
-                                        with_alpha(
-                                            palette.primary,
-                                            if selected { 1.0 } else { 0.44 },
-                                        ),
-                                    ),
-                                    text(&effect.label)
-                                        .font(UI_FONT)
-                                        .size(11.5 * legible_type_scale(scale)),
-                                    container(text("")).width(Length::Fill),
-                                    label(
-                                        if saved { "✓" } else { "" },
-                                        10.0,
-                                        scale,
-                                        palette.primary,
-                                    ),
-                                ]
-                                .spacing(9.0 * scale)
-                                .align_y(Alignment::Center),
-                            )
-                            .width(Length::Fill)
-                            .padding([7.0 * scale, 7.0 * scale])
-                            .on_press(Message::Effects(EffectsMsg::Select(id)))
-                            .style(move |_theme, status| {
-                                crate::frontend::ui::folio_line_button_style(
-                                    selected, false, palette, 1.0, status,
-                                )
-                            }),
-                        );
+                        branch = branch.push(branch_entry(
+                            BranchEntry {
+                                label: &effect.label,
+                                focused: selected
+                                    && !crop_focused
+                                    && self.editor.nav_focus == NAV_EFFECT,
+                                selected,
+                                saved: self.is_saved(&effect.id),
+                                on_press: Some(Message::Effects(EffectsMsg::Select(
+                                    effect.id.clone(),
+                                )))
+                                .into(),
+                            },
+                            scale,
+                            palette,
+                        ));
+                    }
+                    if category == TRANSFORM_CATEGORY {
+                        branch = branch.push(branch_entry(
+                            BranchEntry {
+                                label: tr("effects-crop"),
+                                focused: crop_focused,
+                                selected: false,
+                                saved: false,
+                                on_press: Press::when(
+                                    self.crop_ready(),
+                                    CropAction::Open.into(),
+                                    reason::UNAVAILABLE,
+                                ),
+                            },
+                            scale,
+                            palette,
+                        ));
                     }
                     let guide = container(text(""))
                         .width(Length::Fixed(1.0))
@@ -244,4 +240,49 @@ impl Effects {
         })
         .into()
     }
+}
+
+struct BranchEntry<'a> {
+    label: &'a str,
+    focused: bool,
+    selected: bool,
+    saved: bool,
+    on_press: Press<Message>,
+}
+
+fn branch_entry<'a>(
+    entry: BranchEntry<'a>,
+    scale: f32,
+    palette: &'a Palette,
+) -> Element<'a, Message> {
+    let selected = entry.selected;
+    let press = entry.on_press;
+    let control = button(
+        row![
+            container(label(
+                if entry.focused {
+                    "◆"
+                } else if selected {
+                    "●"
+                } else {
+                    "◇"
+                },
+                ENTRY_MARK_SIZE,
+                scale,
+                with_alpha(palette.primary, if selected { 1.0 } else { 0.44 }),
+            ))
+            .center_x(Length::Fixed(ENTRY_MARK_SIZE * scale)),
+            text(entry.label).font(UI_FONT).size(11.5 * legible_type_scale(scale)),
+            container(text("")).width(Length::Fill),
+            label(if entry.saved { "✓" } else { "" }, 10.0, scale, palette.primary),
+        ]
+        .spacing(9.0 * scale)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([7.0 * scale, 7.0 * scale])
+    .style(move |_theme, status| {
+        crate::frontend::ui::folio_line_button_style(selected, false, palette, 1.0, status)
+    });
+    crate::frontend::ui::probe::pressing(control, press)
 }

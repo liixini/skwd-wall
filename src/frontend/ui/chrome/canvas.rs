@@ -1,13 +1,37 @@
 use std::sync::Arc;
 
 use iced::widget::canvas::{self, Frame};
-use iced::{Rectangle, mouse};
+use iced::{Rectangle, Size, mouse};
 
 use crate::frontend::scene::{Chrome, RenderSnapshot};
 use crate::frontend::theme::Palette;
 
 use super::back::draw_back;
 use super::badges::draw_chrome_item;
+
+const BLEED: f32 = 2.0;
+
+pub fn chrome_bounds(render: &RenderSnapshot, size: Size) -> Rectangle {
+    let whole = Rectangle::with_size(size);
+    if render.back.is_some() {
+        return whole;
+    }
+    render
+        .chrome
+        .iter()
+        .map(|item| {
+            let rise = item.edge_tilt.abs() / 2.0 + BLEED;
+            Rectangle {
+                x: item.cx - item.hw - BLEED,
+                y: item.cy - item.hh - rise,
+                width: 2.0 * (item.hw + BLEED),
+                height: 2.0 * (item.hh + rise),
+            }
+        })
+        .reduce(|drawn, item| drawn.union(&item))
+        .and_then(|drawn| drawn.intersection(&whole))
+        .unwrap_or_default()
+}
 
 pub struct ChromeCanvas<'a> {
     pub render: Arc<RenderSnapshot>,

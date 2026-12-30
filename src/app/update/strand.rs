@@ -7,13 +7,14 @@ use iced::keyboard::{Key, Modifiers};
 use paper_control::{MAX_WIDGETS, Widget};
 use paper_widgets::Lettering;
 use serde_json::{Value, json};
-use skwd_config::keys::{display, widgets};
+use skwd_config::keys::widgets;
 use wall_proto::apply_fields::ALL_OUTPUTS;
 use wall_proto::widgets::{Desk, Editing};
 
 use crate::app::state::StrandEntries;
 use crate::app::{App, Message, Pending};
 use crate::domain::strand::{Chord, Command, Key as Stroke, Saved, command, merge};
+use crate::frontend::settings::background::BackgroundControl;
 use crate::frontend::strand::{Effect, Scenery, Stage, Strand, StrandMsg};
 use crate::infrastructure::desktop::{self, Desktop, Request};
 use crate::infrastructure::runtime::Wake;
@@ -34,14 +35,14 @@ pub(in crate::app) fn open(app: &mut App) -> Task<Message> {
         return Task::none();
     }
     let name = app.runtime_state.picker_output.clone();
-    let logical = name
-        .as_deref()
-        .and_then(|name| status(app, name))
-        .map(|status| (status.width, status.logical_size()))
-        .filter(|(_, (wide, high))| *wide > 0 && *high > 0);
+    let logical = name.as_deref().and_then(|name| status(app, name)).and_then(|status| {
+        let (wide, high) = status.logical_size();
+        let physical = desktop::physical_size([wide, high], [status.width, status.height])?;
+        Some((physical, (wide, high)))
+    });
     let output = logical.map_or([width, height], |(_, (wide, high))| [wide as f32, high as f32]);
     let scale = logical
-        .map(|(physical, (wide, _))| physical as f32 / wide as f32)
+        .map(|([physical, _], (wide, _))| physical as f32 / wide as f32)
         .filter(|scale| scale.is_finite() && *scale > 0.0)
         .unwrap_or_else(crate::frontend::components::surface_scale);
     let raw = skwd_config::arr_ref(app.config.root(), widgets::ITEMS).to_vec();
@@ -87,8 +88,13 @@ pub(in crate::app) fn scene(app: &mut App, desk: Desk) {
     let size = strand.output.map(|side| (side * strand.scale).round() as u32);
     let named = |wanted: &str| desk.outputs.iter().find(|output| output.name == wanted);
     let output = strand.name.as_deref().and_then(named).or_else(|| named(ALL_OUTPUTS));
-    let fill = output
-        .map_or_else(|| app.config.str_path(display::FILL_MODE), |output| output.fill.clone());
+    let fill = output.map_or_else(
+        || {
+            let path = BackgroundControl::fill_path(strand.name.as_deref().unwrap_or_default());
+            BackgroundControl::placement(&app.config, &path)
+        },
+        |output| output.fill.clone(),
+    );
     let request = Request {
         wallpaper: output.map(|output| std::path::PathBuf::from(&output.path)),
         fill: desktop::fill_mode(&fill),
@@ -222,6 +228,9 @@ pub(in crate::app) fn key(app: &mut App, key: &Key, modifiers: Modifiers) -> Tas
     let Some(found) = chord(key, modifiers).and_then(|chord| command(chord, selected)) else {
         return Task::none();
     };
+    if app.input.held && !found.repeats() {
+        return Task::none();
+    }
     if found == Command::Cancel && strand.entering() {
         close(app);
         return Task::none();

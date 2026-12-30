@@ -1,0 +1,436 @@
+name: forgejo-sweeps
+
+on:
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: "47 2 * * *"
+      timezone: Europe/Stockholm
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo profile to build and test; release runs the shipping-profile suites
+        required: false
+        default: ci
+        type: choice
+        options: [ci, release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forgejo-wall-sweeps-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SKWD_RUST: "1.94.1"
+  SKWD_CARGO_PROFILE: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.profile == 'release')) && 'release' || 'ci' }}
+  SKWD_COMPILED_PATHS: |
+    /usr/local/cargo/registry
+    /usr/local/cargo/git
+    suite/skwd-wall/target
+
+jobs:
+  settings:
+    name: Forgejo / Wall full settings sweeps
+    runs-on: skwd-wall-next-ci
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      SKWD_RUNNER_IMAGE: sha256:50e4792c5fd4c6bfe72eef89278f37e85e3750b767f2dc7697dcba10e28adefc
+      SKWD_VERIFY_ROOT: ../skwd-verify
+      TMPDIR: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      RUNNER_TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        working-directory: suite/skwd-wall
+    steps:
+      - name: Prepare temporary storage
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          test "$TMP" = "$TMPDIR"
+          test "$TEMP" = "$TMPDIR"
+          test "$RUNNER_TEMP" = "$TMPDIR"
+          scratch_fstype=$(findmnt -n -o FSTYPE -T "$TMPDIR")
+          case "$scratch_fstype" in
+            ""|tmpfs|ramfs) exit 1 ;;
+          esac
+          findmnt -T "$TMPDIR"
+          df -h "$TMPDIR"
+
+      - name: Check out Wall
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: suite/skwd-wall
+          persist-credentials: false
+
+      - name: Check out Deck contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-deck
+          ref: fcf68981381f4f87b488466f3a5e9f78b7592ab2
+          path: suite/skwd-deck
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Paper contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-paper
+          ref: d4776b43a11489d0228a1a22262c6a7f3da4b2f7
+          path: suite/skwd-paper
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Lens contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-lens
+          ref: bc51ee00a0385dbaea6e72d1672f3ad6c6da9287
+          path: suite/skwd-lens
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out system verifier
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-verify
+          ref: 70505e8c0218ee4124912f6aede96c07f90e5d05
+          path: suite/skwd-verify
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Verify toolchain and isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(rustc --version | awk '{print $2}')" = "$SKWD_RUST"
+          test ! -S /var/run/docker.sock
+          test ! -S /run/docker.sock
+          cargo --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: Restore compiled cache
+        id: compiled-cache
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
+          restore-keys: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-
+
+      - name: Create result directory
+        run: mkdir -p ci-artifacts/results "$TMPDIR"
+
+      - name: Settings and pull-request sweeps
+        continue-on-error: true
+        timeout-minutes: 75
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.full-settings-sweeps --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-full-settings-sweeps.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall --test warm_shaders -- --ignored $(cat scripts/sweeps-nightly-settings.txt scripts/sweeps-pull-request.txt)
+
+      - name: Record blocked suites
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          present=$(jq -r .suite ci-artifacts/results/*.json)
+          grep -v '^#' scripts/ci-nightly-settings-manifest.txt | sed '/^[[:space:]]*$/d' | while read -r suite; do
+            if ! grep -qxF -- "$suite" <<<"$present"; then
+              python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" emit --suite "$suite" --target linux-x86_64 --ok false --detail 'BLOCKED: an earlier required gate failed' --out "ci-artifacts/results/$(printf '%s' "$suite" | tr . -).json"
+            fi
+          done
+
+      - name: Record exact execution provenance
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-provenance.py" --out ci-artifacts/provenance.json --runner-image "$SKWD_RUNNER_IMAGE" --toolchains
+
+      - name: Aggregate required results
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" aggregate --dir ci-artifacts/results --manifest scripts/ci-nightly-settings-manifest.txt --strict-extra
+
+      - name: Retain reports and provenance
+        if: always()
+        uses: https://code.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+        with:
+          name: wall-sweeps-settings-${{ github.sha }}
+          path: suite/skwd-wall/ci-artifacts
+          if-no-files-found: error
+          retention-days: 14
+
+  locales:
+    name: Forgejo / Wall full locale sweeps
+    runs-on: skwd-wall-next-ci
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      SKWD_RUNNER_IMAGE: sha256:50e4792c5fd4c6bfe72eef89278f37e85e3750b767f2dc7697dcba10e28adefc
+      SKWD_VERIFY_ROOT: ../skwd-verify
+      TMPDIR: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      RUNNER_TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        working-directory: suite/skwd-wall
+    steps:
+      - name: Prepare temporary storage
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          test "$TMP" = "$TMPDIR"
+          test "$TEMP" = "$TMPDIR"
+          test "$RUNNER_TEMP" = "$TMPDIR"
+          scratch_fstype=$(findmnt -n -o FSTYPE -T "$TMPDIR")
+          case "$scratch_fstype" in
+            ""|tmpfs|ramfs) exit 1 ;;
+          esac
+          findmnt -T "$TMPDIR"
+          df -h "$TMPDIR"
+
+      - name: Check out Wall
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: suite/skwd-wall
+          persist-credentials: false
+
+      - name: Check out Deck contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-deck
+          ref: fcf68981381f4f87b488466f3a5e9f78b7592ab2
+          path: suite/skwd-deck
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Paper contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-paper
+          ref: d4776b43a11489d0228a1a22262c6a7f3da4b2f7
+          path: suite/skwd-paper
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Lens contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-lens
+          ref: bc51ee00a0385dbaea6e72d1672f3ad6c6da9287
+          path: suite/skwd-lens
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out system verifier
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-verify
+          ref: 70505e8c0218ee4124912f6aede96c07f90e5d05
+          path: suite/skwd-verify
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Verify toolchain and isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(rustc --version | awk '{print $2}')" = "$SKWD_RUST"
+          test ! -S /var/run/docker.sock
+          test ! -S /run/docker.sock
+          cargo --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: Restore compiled cache
+        id: compiled-cache
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
+          restore-keys: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-
+
+      - name: Create result directory
+        run: mkdir -p ci-artifacts/results "$TMPDIR"
+
+      - name: Locale and layout sweeps
+        continue-on-error: true
+        timeout-minutes: 75
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.full-locale-sweeps --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-full-locale-sweeps.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall -- --ignored $(cat scripts/sweeps-nightly-locales.txt)
+
+      - name: Record blocked suites
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          present=$(jq -r .suite ci-artifacts/results/*.json)
+          grep -v '^#' scripts/ci-nightly-locales-manifest.txt | sed '/^[[:space:]]*$/d' | while read -r suite; do
+            if ! grep -qxF -- "$suite" <<<"$present"; then
+              python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" emit --suite "$suite" --target linux-x86_64 --ok false --detail 'BLOCKED: an earlier required gate failed' --out "ci-artifacts/results/$(printf '%s' "$suite" | tr . -).json"
+            fi
+          done
+
+      - name: Record exact execution provenance
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-provenance.py" --out ci-artifacts/provenance.json --runner-image "$SKWD_RUNNER_IMAGE" --toolchains
+
+      - name: Aggregate required results
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" aggregate --dir ci-artifacts/results --manifest scripts/ci-nightly-locales-manifest.txt --strict-extra
+
+      - name: Retain reports and provenance
+        if: always()
+        uses: https://code.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+        with:
+          name: wall-sweeps-locales-${{ github.sha }}
+          path: suite/skwd-wall/ci-artifacts
+          if-no-files-found: error
+          retention-days: 14
+
+  renders:
+    name: Forgejo / Wall full renders
+    runs-on: skwd-wall-next-ci
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      SKWD_RUNNER_IMAGE: sha256:50e4792c5fd4c6bfe72eef89278f37e85e3750b767f2dc7697dcba10e28adefc
+      SKWD_VERIFY_ROOT: ../skwd-verify
+      TMPDIR: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+      RUNNER_TEMP: /var/tmp/skwd-sweeps-tmp-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        working-directory: suite/skwd-wall
+    steps:
+      - name: Prepare temporary storage
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          test "$TMP" = "$TMPDIR"
+          test "$TEMP" = "$TMPDIR"
+          test "$RUNNER_TEMP" = "$TMPDIR"
+          scratch_fstype=$(findmnt -n -o FSTYPE -T "$TMPDIR")
+          case "$scratch_fstype" in
+            ""|tmpfs|ramfs) exit 1 ;;
+          esac
+          findmnt -T "$TMPDIR"
+          df -h "$TMPDIR"
+
+      - name: Check out Wall
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: suite/skwd-wall
+          persist-credentials: false
+
+      - name: Check out Deck contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-deck
+          ref: fcf68981381f4f87b488466f3a5e9f78b7592ab2
+          path: suite/skwd-deck
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Paper contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-paper
+          ref: d4776b43a11489d0228a1a22262c6a7f3da4b2f7
+          path: suite/skwd-paper
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out Lens contracts
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-lens
+          ref: bc51ee00a0385dbaea6e72d1672f3ad6c6da9287
+          path: suite/skwd-lens
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Check out system verifier
+        uses: https://code.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liixini/skwd-verify
+          ref: 70505e8c0218ee4124912f6aede96c07f90e5d05
+          path: suite/skwd-verify
+          token: ${{ secrets.SKWD_SUITE_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Verify toolchain and isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(rustc --version | awk '{print $2}')" = "$SKWD_RUST"
+          test ! -S /var/run/docker.sock
+          test ! -S /run/docker.sock
+          cargo --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: Restore compiled cache
+        id: compiled-cache
+        uses: https://code.forgejo.org/actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ env.SKWD_COMPILED_PATHS }}
+          key: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-${{ hashFiles('suite/skwd-wall/Cargo.lock') }}
+          restore-keys: wall-${{ env.SKWD_CARGO_PROFILE }}-${{ env.SKWD_RUNNER_IMAGE }}-rust-${{ env.SKWD_RUST }}-
+
+      - name: Create result directory
+        run: mkdir -p ci-artifacts/results "$TMPDIR"
+
+      - name: Renders
+        continue-on-error: true
+        timeout-minutes: 60
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.full-renders --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-full-renders.json -- python3 scripts/with-render-inputs.py cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall -- --ignored $(cat scripts/render-tests.txt)
+
+      - name: Allocation guards
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" wrap --suite wall.full-allocations --target linux-x86_64 --expect-skips 0 --out ci-artifacts/results/wall-full-allocations.json -- cargo test --locked --profile "$SKWD_CARGO_PROFILE" --features obs-heap --bin skwd-wall -- --include-ignored --test-threads=1 $(cat scripts/allocation-tests.txt)
+
+      - name: Record blocked suites
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          present=$(jq -r .suite ci-artifacts/results/*.json)
+          grep -v '^#' scripts/ci-nightly-renders-manifest.txt | sed '/^[[:space:]]*$/d' | while read -r suite; do
+            if ! grep -qxF -- "$suite" <<<"$present"; then
+              python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" emit --suite "$suite" --target linux-x86_64 --ok false --detail 'BLOCKED: an earlier required gate failed' --out "ci-artifacts/results/$(printf '%s' "$suite" | tr . -).json"
+            fi
+          done
+
+      - name: Record exact execution provenance
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-provenance.py" --out ci-artifacts/provenance.json --runner-image "$SKWD_RUNNER_IMAGE" --toolchains
+
+      - name: Aggregate required results
+        if: always()
+        run: python3 "$SKWD_VERIFY_ROOT/scripts/ci-report.py" aggregate --dir ci-artifacts/results --manifest scripts/ci-nightly-renders-manifest.txt --strict-extra
+
+      - name: Retain reports and provenance
+        if: always()
+        uses: https://code.forgejo.org/actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de
+        with:
+          name: wall-sweeps-renders-${{ github.sha }}
+          path: suite/skwd-wall/ci-artifacts
+          if-no-files-found: error
+          retention-days: 14

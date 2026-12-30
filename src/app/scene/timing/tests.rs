@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    TICK_STALL, animation_tick_due, frame_due, record_animation_tick, rephase_animation_deadline,
-    retick_due,
+    FIRST_STEP, MAX_STEP, TICK_STALL, animation_tick_due, frame_due, record_animation_tick,
+    rephase_animation_deadline, retick_due, tick_origin, tick_step,
 };
 
 #[test]
@@ -92,4 +92,25 @@ fn retick_stall_rescue() {
     let big = Duration::from_secs(3600);
     assert!(!retick_due(true, Some(t0), t0 + Duration::from_millis(100), big));
     assert!(retick_due(true, Some(t0), t0 + TICK_STALL, big));
+}
+
+#[test]
+fn idle_wake_origin() {
+    let now = Instant::now();
+    let last = now.checked_sub(Duration::from_secs(10)).unwrap();
+    let armed = now.checked_sub(Duration::from_millis(4)).unwrap();
+    assert_eq!(tick_origin(false, Some(last), None, now), Some(now));
+    assert_eq!(tick_origin(false, Some(last), Some(armed), now), Some(armed));
+    assert_eq!(tick_origin(false, None, Some(now + TICK_STALL), now), Some(now));
+    assert_eq!(tick_origin(true, Some(last), Some(armed), now), Some(last));
+}
+
+#[test]
+fn step_capped() {
+    let now = Instant::now();
+    let frame = Duration::from_millis(16);
+    assert_eq!(tick_step(Some(now), now), 0.0);
+    assert_eq!(tick_step(now.checked_sub(frame), now), frame.as_secs_f32());
+    assert_eq!(tick_step(now.checked_sub(TICK_STALL), now), MAX_STEP);
+    assert_eq!(tick_step(None, now), FIRST_STEP);
 }

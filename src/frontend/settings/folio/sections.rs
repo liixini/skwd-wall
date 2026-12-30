@@ -6,34 +6,45 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::advanced::widget::{Operation, operation};
 use iced::widget::text::LineHeight;
-use iced::widget::{Space, button, column, container, scrollable, text, text_input};
+use iced::widget::{Space, button, scrollable, text, text_input};
 use iced::{Alignment, Color, Element, Length, Padding, Rectangle, Vector};
 
 use crate::app::Message;
-use crate::contracts::daemon::{APP_THEME_BUSY, APP_THEME_INTERRUPTED};
+use crate::contracts::daemon::{APP_THEME_BUSY, APP_THEME_CONFIRM, APP_THEME_INTERRUPTED};
 use crate::contracts::settings::keys;
 use crate::domain::library::filter::resolution_parts;
 use crate::frontend::animation::{CALM, CSS_EASE, MotionProfile};
+use crate::frontend::audio_panel::AudioMsg;
+use crate::frontend::display_control::{DisplayControl, colour_captions};
+use crate::frontend::effects::EffectsMsg;
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::calm::{
     self, OptionsSpec, Piece, PlaneSpec, Popover, ROW_TINT, RevealSpec, SAY_LEADING, SAY_SIZE,
     Scrub, SentenceSpec, Side, StaggerSpec, ToggleSpec, Token,
 };
 use crate::frontend::ui::{
-    UI_FONT, bg_style, folio_horizontal_rule, label, legible_type_scale, logical_padding, row,
-    start,
+    UI_FONT, bg_style, column, container, end, folio_horizontal_rule, label, legible_type_scale,
+    logical_padding, row, rtl, shapes_across, start,
 };
-use crate::i18n::tr;
+use crate::i18n::{capitals, tr};
 
 use super::super::background::BackgroundControl;
 use super::super::bar::BAND_TO;
+use super::super::control_id::{
+    self, CHECKS_INSTANCE, EDITOR_INSTANCE, MENU_INSTANCE, WHEEL_INSTANCE,
+};
+use super::super::home::PATHS_PREFIX;
 use super::super::places::{self, LIST_KEY};
 use super::super::{
-    ActionId, Cell, Control, DIMENSIONS, Form, Group, GroupKind, Row, Section, SectionId,
-    SettingsFocus, SettingsMsg, Slot, Trim, workbench_input_id,
+    ActionId, Cell, Control, DIMENSIONS, Form, Group, GroupKind, Notice, Opens, Row, Section,
+    SectionId, SettingsFocus, SettingsMsg, Slot, Span, Trim, workbench_input_id,
 };
 use super::control::{ButtonHeight, ButtonSpec};
-use super::folio::{FocusCtx, field};
+use super::workbench::{FieldCtx, FocusCtx, field};
+use crate::frontend::ui::probe::{ControlTag, tagged};
+
+const DISABLED_REASON: &str = "disabled";
+const NARROW_BODY: f32 = 630.0;
 
 pub struct SurfaceMetrics {
     pub padding: [f32; 4],
@@ -95,6 +106,8 @@ pub(super) const SURFACE: SurfaceMetrics = SurfaceMetrics {
     foot: 15.0,
 };
 
+const WALLPAPER_HEADER_PADDING: [f32; 2] = [6.0, 3.0];
+
 pub(super) struct BodyMetrics {
     padding: [f32; 4],
     gap: f32,
@@ -112,7 +125,7 @@ pub(super) struct BodyMetrics {
     hint: f32,
     pub hint_alpha: f32,
     hint_gap: &'static str,
-    dim_alpha: f32,
+    pub dim_alpha: f32,
     line_gap: f32,
     pub line_padding: [f32; 2],
     line_hint: f32,
@@ -137,13 +150,7 @@ pub(super) struct BodyMetrics {
     pub reading_margin: f32,
     room_floor: f32,
     pub bar_gap: f32,
-    wide_inset: f32,
-    corner_side: f32,
-    corner_box: [f32; 2],
-    corner_max: f32,
-    corner_gap: f32,
-    nudge: f32,
-    nudge_inset: f32,
+    full_padding: [f32; 4],
     foot_gap: f32,
     pub snug_trim: f32,
     lean_trim: f32,
@@ -191,16 +198,28 @@ pub(super) const BODY: BodyMetrics = BodyMetrics {
     reading_margin: 18.0,
     room_floor: 96.0,
     bar_gap: 4.0,
-    wide_inset: 20.0,
-    corner_side: 64.0,
-    corner_box: [120.0, 64.0],
-    corner_max: 30.0,
-    corner_gap: 6.0,
-    nudge: 28.0,
-    nudge_inset: 16.0,
+    full_padding: [4.0, 30.0, 16.0, 0.0],
     foot_gap: 10.0,
     snug_trim: 8.0,
     lean_trim: 1.0,
+};
+
+struct NoticeMetrics {
+    padding: [f32; 2],
+    gap: f32,
+    row_gap: f32,
+    text: f32,
+    text_alpha: f32,
+    fill: f32,
+}
+
+const NOTICE: NoticeMetrics = NoticeMetrics {
+    padding: [10.0, 12.0],
+    gap: 12.0,
+    row_gap: 12.0,
+    text: 11.5,
+    text_alpha: 0.92,
+    fill: 0.03,
 };
 
 struct MenuMetrics {
@@ -215,12 +234,13 @@ struct MenuMetrics {
     size: f32,
     disabled_alpha: f32,
     editor: f32,
-    editor_min: f32,
     unit_gap: f32,
     hint_width: f32,
     wide: f32,
+    widest: f32,
     rows: usize,
     columns: usize,
+    striped_columns: usize,
     panel_gap: f32,
     panel_padding: f32,
     panel_scale: f32,
@@ -230,6 +250,8 @@ struct MenuMetrics {
     strip_colours: usize,
     strip: [f32; 2],
 }
+
+const CARET_ROOM: f32 = 5.0;
 
 const MENU: MenuMetrics = MenuMetrics {
     heading: 10.0,
@@ -243,12 +265,13 @@ const MENU: MenuMetrics = MenuMetrics {
     size: 12.0,
     disabled_alpha: 0.4,
     editor: 12.5,
-    editor_min: 36.0,
     unit_gap: 4.0,
     hint_width: 320.0,
     wide: 300.0,
+    widest: 450.0,
     rows: 15,
-    columns: 2,
+    columns: 3,
+    striped_columns: 2,
     panel_gap: 8.0,
     panel_padding: 10.0,
     panel_scale: 0.94,
@@ -269,6 +292,7 @@ const APP_PANEL_WIDTH: f32 = 380.0;
 const EVERY_SLOT: usize = 1;
 const MORE_MENU: &str = "settings-menu-more";
 const DETAILS_KEY: &str = "settings-app-themes-details";
+pub(super) const REVIEW_KEY: &str = "settings-app-themes-review-action";
 const APP_TOKEN: &str = "app-theme:";
 const APP_UNDO: &str = "settings-app-themes-undo";
 
@@ -283,14 +307,19 @@ const SIZE_SCRUB: SizeScrub = SizeScrub { min: 1.0, max: [15360.0, 8640.0], step
 const DESC_FADE: std::time::Duration = std::time::Duration::from_millis(200);
 const SELECTED_MARK: &str = "◆";
 pub(super) const CUSTOM_KEY: &str = "settings-menu-custom";
-const CHECKS_KEY: &str = "settings-checks-count";
+const CHECKS_ALL: &str = "settings-checks-all";
+const CHECKS_NONE: &str = "settings-control-none";
 const CHOOSE_KEY: &str = "settings-menu-choose";
 const MORE_KEY: &str = "settings-wallpapers-display-more";
 const LIVE_TOKEN: &str = "display-live:";
-const NO_MAXIMUM: &str = "settings-bar-no-limit";
+pub(super) const NO_MAXIMUM: &str = "settings-bar-no-limit";
 const LIMITS: [&str; 2] =
     ["settings-filter-resolution-clear-limit", "settings-filter-resolution-set-limit"];
 const OPEN_MARK: &str = "◇";
+const SOUND_TOKEN: &str = "display-sound:";
+const FOLD_TOKEN: &str = "fold:";
+const PAUSE_KEY: &str = "settings-displays-pause";
+const RESUME_KEY: &str = "settings-displays-resume";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenSide {
@@ -418,6 +447,14 @@ pub fn reveal_row<T>(id: SectionId, control: usize) -> iced::Task<T> {
     reveal((0..=control).map(|flat| row_widget_id(owner, flat)).collect(), body_scroll_id(id))
 }
 
+pub fn reveal_page_row<T>(id: SectionId, control: usize) -> iced::Task<T> {
+    let owner = section_identity(id);
+    reveal(
+        vec![section_widget_id(id), row_widget_id(owner, control)],
+        super::super::settings_reading_id(),
+    )
+}
+
 pub(super) fn section_identity(id: SectionId) -> u64 {
     let mut hasher = DefaultHasher::new();
     id.hash(&mut hasher);
@@ -449,6 +486,9 @@ pub(super) struct Paint<'a> {
     pub owner: u64,
     pub undivided: bool,
     pub trim: Trim,
+    pub compact_headers: bool,
+    pub paged: bool,
+    pub portrait: bool,
 }
 
 impl<'a> Paint<'a> {
@@ -471,6 +511,7 @@ impl<'a> Paint<'a> {
             fade: 1.0,
             height: ButtonHeight::Compact,
             motion: self.motion,
+            accent: false,
         }
     }
 
@@ -507,6 +548,14 @@ impl<'a> Paint<'a> {
     pub(super) fn size(&self, px: f32) -> f32 {
         px * self.scale
     }
+
+    pub(super) fn narrow(&self) -> bool {
+        self.body < self.size(NARROW_BODY)
+    }
+
+    pub(super) fn single(&self) -> bool {
+        self.portrait || self.narrow()
+    }
 }
 
 pub(super) struct Block<'a> {
@@ -520,13 +569,19 @@ pub(super) fn stage_width(scale: f32) -> f32 {
     BODY.stage * scale
 }
 
-pub(super) fn reading_height(sheet: f32, scale: f32) -> f32 {
-    let [top, ..] = SURFACE.padding;
-    sheet - (top + SURFACE.heading + SURFACE.head_gap + BODY.divider + SURFACE.gap) * scale
+pub(super) fn reading_height(sheet: f32, scale: f32, portrait: bool) -> f32 {
+    let [top, ..] = super::upright::padding(portrait);
+    let head = super::upright::heading(portrait) + super::upright::bar_height(portrait);
+    sheet - (top + head + SURFACE.head_gap + BODY.divider + SURFACE.gap) * scale
 }
 
-fn wide_gain(scale: f32) -> f32 {
-    body_inset(scale) - BODY.wide_inset * 2.0 * scale
+pub(super) fn edges(span: Span, trim: Trim) -> [f32; 4] {
+    let [top, right, bottom, left] = match span {
+        Span::Column => BODY.padding,
+        Span::Full => BODY.full_padding,
+    };
+    let cut = if trim == Trim::None { 0.0 } else { BODY.snug_trim };
+    [top, right, bottom - cut, left]
 }
 
 pub(super) fn body_inset(scale: f32) -> f32 {
@@ -534,64 +589,104 @@ pub(super) fn body_inset(scale: f32) -> f32 {
     (right + left) * scale
 }
 
+fn title_leading(title: &str) -> f32 {
+    if shapes_across(title) { TALL_LEADING } else { 1.0 }
+}
+
+pub(super) fn flowed<'a>(
+    copy: impl Into<std::borrow::Cow<'a, str>>,
+    size: f32,
+    scale: f32,
+    ink: Color,
+    leading: f32,
+) -> Element<'a, Message> {
+    let copy = copy.into();
+    if rtl() {
+        return calm::worded(copy, size, scale, ink, leading);
+    }
+    label(copy, size, scale, ink).line_height(LineHeight::Relative(leading)).into()
+}
+
+pub(super) fn head_gap(title: &str, gaps: f32, paint: Paint<'_>) -> f32 {
+    let line = super::upright::heading(paint.portrait) * title_leading(title);
+    let growth = (line - super::appearance::METRICS.emblem).max(0.0);
+    paint.size((SURFACE.head_gap - growth / gaps).max(0.0))
+}
+
 pub(super) fn title_text<'a>(
-    title: impl iced::advanced::text::IntoFragment<'a>,
+    title: impl Into<std::borrow::Cow<'a, str>>,
     fade: f32,
     paint: Paint<'a>,
 ) -> iced::widget::Text<'a> {
+    let title = title.into();
+    let leading = title_leading(&title);
     text(title)
         .font(UI_FONT)
-        .size(paint.size(SURFACE.heading) * legible_type_scale(1.0))
-        .line_height(LineHeight::Relative(1.0))
+        .size(paint.size(super::upright::heading(paint.portrait)) * legible_type_scale(1.0))
+        .line_height(LineHeight::Relative(leading))
         .color(paint.muted(paint.surface(), fade))
+}
+
+fn crowds(title: &str, note: &str, paint: Paint<'_>) -> bool {
+    let size = |px: f32| paint.size(px) * legible_type_scale(1.0);
+    let heading = super::upright::heading(paint.portrait);
+    let shown = crate::frontend::ui::cached_line_width(title, size(heading), UI_FONT);
+    let fixed = super::appearance::METRICS.emblem
+        + SURFACE.close * HEAD_BUTTONS
+        + SURFACE.head_spacing * HEAD_GAPS;
+    let room = paint.body - paint.size(fixed) - shown;
+    crate::frontend::ui::wrapped_lines(note, room, size(SURFACE.note)) > HEAD_NOTE_LINES
 }
 
 pub(super) fn heading<'a>(
     title: &'a str,
-    note: &'a str,
+    copy: &'a str,
     fade: f32,
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
-    row![
-        title_text(title, fade, paint),
-        container(calm::worded(
-            note,
-            SURFACE.note,
-            paint.scale,
-            paint.muted(paint.surface(), SURFACE.note_alpha * fade),
-            calm::PLAIN_LEADING,
-        ))
-        .padding(Padding { bottom: paint.size(SURFACE.note_drop), ..Padding::ZERO })
-        .width(Length::Fill),
-    ]
-    .spacing(paint.size(SURFACE.head_spacing))
-    .align_y(Alignment::End)
-    .width(Length::Fill)
-    .into()
-}
-
-pub(super) fn strip_heading<'a>(
-    title: &'a str,
-    strip: Element<'a, Message>,
-    fade: f32,
-    paint: Paint<'a>,
-) -> Element<'a, Message> {
-    row![title_text(title, fade, paint), strip]
+    let note = container(calm::worded(
+        copy,
+        SURFACE.note,
+        paint.scale,
+        paint.muted(paint.surface(), SURFACE.note_alpha * fade),
+        calm::PLAIN_LEADING,
+    ))
+    .padding(Padding { bottom: paint.size(SURFACE.note_drop), ..Padding::ZERO })
+    .width(Length::Fill);
+    if paint.narrow() || (paint.paged && crowds(title, copy, paint)) {
+        return column![title_text(title, fade, paint), note].width(Length::Fill).into();
+    }
+    row![title_text(title, fade, paint), note]
         .spacing(paint.size(SURFACE.head_spacing))
-        .align_y(Alignment::Center)
+        .align_y(Alignment::End)
         .width(Length::Fill)
         .into()
 }
 
-pub(super) fn close_button(paint: Paint<'_>) -> Element<'_, Message> {
+const TALL_LEADING: f32 = 1.3;
+const HEAD_BUTTONS: f32 = 2.0;
+const HEAD_GAPS: f32 = 4.0;
+const HEAD_NOTE_LINES: usize = 3;
+const CLOSE_GLYPH: &str = "×";
+const HIDE_GLYPH: &str = "◌";
+
+fn head_button<'a>(glyph: &'a str, message: Message, paint: Paint<'a>) -> Element<'a, Message> {
     crate::frontend::ui::folio_action(
-        "×",
+        glyph,
         false,
-        Some(Message::ToggleSettings),
+        Some(message),
         Length::Fixed(paint.size(SURFACE.close)),
         paint.scale,
         paint.palette,
     )
+}
+
+pub(super) fn close_button(paint: Paint<'_>) -> Element<'_, Message> {
+    head_button(CLOSE_GLYPH, Message::ToggleSettings, paint)
+}
+
+pub(super) fn hide_button(paint: Paint<'_>) -> Element<'_, Message> {
+    head_button(HIDE_GLYPH, Message::Stash, paint)
 }
 
 pub(super) fn rule(paint: Paint<'_>, alpha: f32) -> Element<'_, Message> {
@@ -674,7 +769,12 @@ pub(super) fn say_tokens<'a>(
             Slot::Checks { .. } => slot_identity(slot, rows).map_or_else(Vec::new, |identity| {
                 let key = token_key(&identity, 0, TokenSide::Sentence);
                 let open = Message::Settings(SettingsMsg::OpenPop(key));
-                vec![Piece::token(key, checked(slot, rows), Token::Menu, open)]
+                let token = Piece::token(key, checked(slot, rows), Token::Menu, open);
+                let lead = picked(slot, rows).find_map(|row| control_id::tag(&row.control));
+                vec![match lead {
+                    Some(tag) => token.control(tag.instance(CHECKS_INSTANCE)),
+                    None => token,
+                }]
             }),
             Slot::Value { row, blank, form } => rows.get(*row).map_or_else(Vec::new, |row| {
                 if let Some(link) = link_piece(row, *form) {
@@ -747,15 +847,21 @@ fn link_piece<'a>(row: &Row, form: Form) -> Option<Piece<'a, Message>> {
     let Control::ActionBtn { id, label } = &row.control else {
         return None;
     };
-    matches!(form, Form::Link | Form::Mention).then(|| {
+    (form == Form::Link).then(|| {
         let key = token_key(label, 0, TokenSide::Sentence);
         let press = Message::Settings(SettingsMsg::Run(id.clone()));
-        let kind = Token::Mention { underlined: form == Form::Link };
-        Piece::token(key, label.clone(), kind, press)
+        let kind = Token::Mention { underlined: true };
+        Piece::token(key, label.clone(), kind, press).control(control_id::action_tag(id))
     })
 }
 
-fn say<'a>(section: &Section, index: usize, quiet: f32, paint: Paint<'a>) -> Element<'a, Message> {
+pub(super) fn say<'a>(
+    section: &Section,
+    index: usize,
+    quiet: f32,
+    paint: Paint<'a>,
+    shown: fn(Vec<Piece<'a, Message>>) -> Vec<Piece<'a, Message>>,
+) -> Element<'a, Message> {
     let open = paint.calm.open == Some(section.id);
     let plane = if open { paint.open_plane() } else { paint.surface() };
     let rows: Vec<&Row> = section.rows().collect();
@@ -781,7 +887,7 @@ fn say<'a>(section: &Section, index: usize, quiet: f32, paint: Paint<'a>) -> Ele
             rows.get(*row).and_then(|row| popover(row, TokenSide::Sentence, plane, paint))
         }
     });
-    let mut pieces = calm::split(&section.say.text, tokens);
+    let mut pieces = shown(calm::split(&section.say.text, tokens));
     if let Some(aside) = section.say.aside.as_ref().filter(|_| quiet == 0.0) {
         pieces.extend([Piece::plain(calm::ASIDE_GAP), Piece::aside(aside.clone())]);
     }
@@ -798,7 +904,7 @@ fn say<'a>(section: &Section, index: usize, quiet: f32, paint: Paint<'a>) -> Ele
             line = line.push(action_button(id.clone(), label.clone(), lit(lead + at), paint));
         }
     }
-    let mut copy = column![line].width(Length::Fill);
+    let mut copy = column![line].width(Length::Fill).align_x(start());
     let landed = rows
         .iter()
         .enumerate()
@@ -826,6 +932,26 @@ pub(super) fn action_button(
     focused: bool,
     paint: Paint<'_>,
 ) -> Element<'_, Message> {
+    let (spec, tag) = action_spec(id, label, focused, paint);
+    tagged(super::control::fixed_button(spec), &tag)
+}
+
+pub(super) fn accent_button(
+    id: ActionId,
+    label: String,
+    focused: bool,
+    paint: Paint<'_>,
+) -> Element<'_, Message> {
+    let (spec, tag) = action_spec(id, label, focused, paint);
+    tagged(super::control::fixed_button(ButtonSpec { accent: true, ..spec }), &tag)
+}
+
+fn action_spec(
+    id: ActionId,
+    label: String,
+    focused: bool,
+    paint: Paint<'_>,
+) -> (ButtonSpec<'_>, ControlTag) {
     let confirming = paint.focus.armed == Some(&id);
     let label = if confirming {
         crate::i18n::tr_args!(super::control::CONFIRM_KEY, label => &label)
@@ -834,13 +960,15 @@ pub(super) fn action_button(
     };
     let (width, height) =
         super::control::fitted_button(&label, paint.size(BODY.button_max), paint.scale);
+    let tag = control_id::action_tag(&id);
     let message = Some(Message::Settings(SettingsMsg::Run(id)));
-    super::control::fixed_button(ButtonSpec {
+    let spec = ButtonSpec {
         active: confirming,
         destructive: confirming,
         height,
         ..paint.compact(label, width, message, focused)
-    })
+    };
+    (spec, tag)
 }
 
 pub(super) fn header<'a>(
@@ -850,7 +978,12 @@ pub(super) fn header<'a>(
 ) -> Element<'a, Message> {
     let open = paint.calm.open == Some(section.id);
     let quiet = if open { 0.0 } else { paint.calm.busy };
-    let pad = paint.size(SURFACE.pad + (SURFACE.busy_pad - SURFACE.pad) * CALM.at(quiet));
+    let [rest, busy] = if paint.compact_headers && !open {
+        WALLPAPER_HEADER_PADDING
+    } else {
+        [SURFACE.pad, SURFACE.busy_pad]
+    };
+    let pad = paint.size(rest + (busy - rest) * CALM.at(quiet));
     let lit =
         |focus: SettingsFocus| paint.focus.keyboard_focus == focus && paint.calm.section == index;
     let master = section.master.as_ref().map_or_else(
@@ -865,10 +998,14 @@ pub(super) fn header<'a>(
     } else {
         Space::new().into()
     };
-    let head =
-        row![name(section, index, quiet, paint), say(section, index, quiet, paint), master, more]
-            .spacing(paint.size(SURFACE.columns))
-            .align_y(Alignment::Center);
+    let head = row![
+        name(section, index, quiet, paint),
+        say(section, index, quiet, paint, std::convert::identity),
+        master,
+        more
+    ]
+    .spacing(paint.size(SURFACE.columns))
+    .align_y(Alignment::Center);
     container(head)
         .padding(Padding { top: pad, right: paint.size(SURFACE.pad_end), bottom: pad, left: 0.0 })
         .width(Length::Fill)
@@ -883,7 +1020,8 @@ pub(super) fn block<'a>(block: Block<'a>, paint: Paint<'a>) -> Element<'a, Messa
     let open = paint.calm.open == Some(id);
     let identity = section_identity(section.id);
     let head = header(&section, index, paint);
-    let floor = paint.size(BODY.room_floor + BODY.padding[0] + bottom_padding(section.trim));
+    let [top, _, bottom, _] = edges(section.span, section.trim);
+    let floor = paint.size(BODY.room_floor + top + bottom);
     let body = if open || paint.calm.closing == Some(id) {
         body(section, BodyParts { lead, gutter }, open, paint)
     } else {
@@ -953,7 +1091,7 @@ fn band<'a>(columns: Vec<Element<'a, Message>>, paint: Paint<'a>) -> Element<'a,
     band.height(Length::Shrink).into()
 }
 
-fn stacked<'a>(
+pub(super) fn stacked<'a>(
     heading: Option<&str>,
     note: Option<&str>,
     cells: Vec<Element<'a, Message>>,
@@ -969,7 +1107,7 @@ fn stacked<'a>(
     column.into()
 }
 
-fn pack_cells<'a>(
+pub(super) fn pack_cells<'a>(
     rows: Vec<Row>,
     blank: Option<&str>,
     width: f32,
@@ -980,6 +1118,12 @@ fn pack_cells<'a>(
     let mut cells: Vec<Element<'a, Message>> = Vec::new();
     let mut rows = rows.into_iter().peekable();
     while let Some(row) = rows.next() {
+        if row.look.notice.is_some() {
+            let mut inside = vec![row];
+            inside.extend(std::iter::from_fn(|| rows.next_if(|next| next.look.notice.is_some())));
+            cells.push(stagger.wrap(notice(inside, flat, paint), paint));
+            continue;
+        }
         let many = row.look.cell == Cell::Checks;
         let mut partners: Vec<Row> = Vec::new();
         while let Some(next) = rows.next_if(|next| match next.look.cell {
@@ -995,6 +1139,62 @@ fn pack_cells<'a>(
         *flat += 1 + joined;
     }
     cells
+}
+
+fn notice<'a>(rows: Vec<Row>, flat: &mut usize, paint: Paint<'a>) -> Element<'a, Message> {
+    let plane = calm::tint(paint.open_plane(), paint.palette.primary, NOTICE.fill);
+    let ink = paint.ink().surface_text;
+    let words = |copy: String, size: f32, ink: Color| {
+        calm::worded(copy, size, paint.scale, ink, calm::PLAIN_LEADING)
+    };
+    let mut content = column![].spacing(paint.size(NOTICE.gap));
+    let mut buttons = Vec::new();
+    for row in rows {
+        let lit = paint.focus.lit(SettingsFocus::Controls, *flat);
+        *flat += 1;
+        let Control::ActionBtn { id, label: caption } = row.control else {
+            content = content.push(if row.title.is_empty() {
+                words(row.desc, NOTICE.text, calm::tint(plane, ink, NOTICE.text_alpha))
+            } else {
+                words(row.title, BODY.value, ink)
+            });
+            continue;
+        };
+        let (spec, tag) = action_spec(id, caption, lit, paint);
+        let active = spec.active || row.look.notice == Some(Notice::Primary);
+        let button = tagged(super::control::fixed_button(ButtonSpec { active, ..spec }), &tag);
+        if row.title.is_empty() {
+            buttons.push(button);
+            continue;
+        }
+        let title = paint.size(NOTICE.text) * legible_type_scale(1.0);
+        let hint = paint.size(BODY.hint) * legible_type_scale(1.0);
+        let pieces = vec![
+            Piece::inked(row.title, title, ink),
+            Piece::inked(
+                format!("{}{}", BODY.hint_gap, row.desc),
+                hint,
+                paint.muted(plane, BODY.hint_alpha),
+            ),
+        ];
+        let copy = calm::sentence(calm::prose(pieces, calm::PLAIN_LEADING));
+        content = content.push(
+            row![container(copy).width(Length::Fill), button]
+                .spacing(paint.size(NOTICE.row_gap))
+                .align_y(Alignment::Center),
+        );
+    }
+    if !buttons.is_empty() {
+        let line = crate::frontend::ui::Flow::new(buttons).spacing(paint.size(NOTICE.gap));
+        content = content.push(container(line).width(Length::Fill).align_x(end()));
+    }
+    let [vertical, horizontal] = NOTICE.padding.map(|px| paint.size(px));
+    let edge = paint.palette.primary;
+    container(content)
+        .padding([vertical, horizontal])
+        .width(Length::Fill)
+        .style(move |_| crate::frontend::ui::box_style(plane, edge))
+        .into()
 }
 
 struct BodyParts<'a> {
@@ -1014,13 +1214,6 @@ fn desc_height(section: &Section, paint: Paint<'_>) -> f32 {
     line * desc_lines(section, paint)
 }
 
-fn bottom_padding(trim: Trim) -> f32 {
-    match trim {
-        Trim::None => BODY.padding[2],
-        Trim::Bottom | Trim::Rows => BODY.padding[2] - BODY.snug_trim,
-    }
-}
-
 fn body<'a>(
     section: Section,
     parts: BodyParts<'a>,
@@ -1028,7 +1221,7 @@ fn body<'a>(
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
     let BodyParts { lead, gutter } = parts;
-    let wide = section.wide;
+    let span = section.span;
     let scroll = body_scroll_id(section.id);
     let paint = Paint { owner: section_identity(section.id), ..paint };
     let order = super::library_page::first_stagger(section.id);
@@ -1043,9 +1236,10 @@ fn body<'a>(
         .count()
         .max(section.min_columns)
         .min(BODY.columns);
-    let gaps =
-        (paint.size(BODY.column_gap) * 2.0 + BODY.divider) * columns.saturating_sub(1) as f32;
-    let gain = if section.wide { wide_gain(paint.scale) } else { 0.0 };
+    let gap = paint.size(BODY.column_gap) * 2.0 + BODY.divider;
+    let gaps = gap * columns.saturating_sub(1) as f32;
+    let [_, right, _, left] = edges(span, section.trim);
+    let gain = body_inset(paint.scale) - paint.size(right + left);
     let paint = Paint {
         body: paint.body + gain,
         undivided: section.undivided,
@@ -1062,8 +1256,9 @@ fn body<'a>(
         if group.is_empty() {
             continue;
         }
-        let paint = Paint { dim: group.follows_master && dim, ..paint };
-        let Group { heading, note, rows, kind, blank, echoes, .. } = group;
+        let paint = Paint { dim: (group.follows_master && dim) || group.greyed, ..paint };
+        let Group { heading, note, rows, kind, blank, echoes, split, .. } = group;
+        let kind = unsplit(kind, rows.len());
         let mut cells = |rows: Vec<Row>, stagger: &mut Staggered| {
             pack_cells(rows, blank.as_deref(), width_px, &mut flat, stagger, paint)
         };
@@ -1085,7 +1280,12 @@ fn body<'a>(
                     content = content.push(band(std::mem::take(&mut pending), paint));
                 }
                 let mut left = rows;
-                let right = left.split_off(left.len().div_ceil(2));
+                let half = split.unwrap_or_else(|| left.len().div_ceil(2));
+                let right = left.split_off(half.min(left.len()));
+                let spread = (paint.body - gap) / 2.0;
+                let mut cells = |rows: Vec<Row>, stagger: &mut Staggered| {
+                    pack_cells(rows, blank.as_deref(), spread, &mut flat, stagger, paint)
+                };
                 let left = stacked(None, None, cells(left, &mut stagger), paint);
                 let right = stacked(None, None, cells(right, &mut stagger), paint);
                 content = content.push(stacked(
@@ -1115,6 +1315,13 @@ fn body<'a>(
                 let lines = line_cells(rows, &mut flat, blank.as_deref(), &mut stagger, paint);
                 content = content.push(listed(heading.as_deref(), note.as_deref(), lines, paint));
             }
+            GroupKind::Displays => {
+                if !pending.is_empty() {
+                    content = content.push(band(std::mem::take(&mut pending), paint));
+                }
+                content =
+                    content.push(super::displays::picture(rows, &mut flat, &mut stagger, paint));
+            }
         }
     }
     if !pending.is_empty() {
@@ -1126,10 +1333,10 @@ fn body<'a>(
     if let Some(foot) = section.foot {
         content = content.push(hint(foot, paint));
     }
-    framed(content, gutter, Frame { scroll, flush, wide, trim: section.trim }, paint)
+    framed(content, gutter, Frame { scroll, flush, span, trim: section.trim }, paint)
 }
 
-fn line_cells<'a>(
+pub(super) fn line_cells<'a>(
     rows: Vec<Row>,
     flat: &mut usize,
     blank: Option<&str>,
@@ -1149,7 +1356,7 @@ fn line_cells<'a>(
         .collect()
 }
 
-fn hint(copy: String, paint: Paint<'_>) -> Element<'_, Message> {
+pub(super) fn hint(copy: String, paint: Paint<'_>) -> Element<'_, Message> {
     calm::worded(
         copy,
         SURFACE.hint,
@@ -1159,7 +1366,11 @@ fn hint(copy: String, paint: Paint<'_>) -> Element<'_, Message> {
     )
 }
 
-fn foot_line<'a>(rows: &[Row], flat: &mut usize, paint: Paint<'a>) -> Element<'a, Message> {
+pub(super) fn foot_line<'a>(
+    rows: &[Row],
+    flat: &mut usize,
+    paint: Paint<'a>,
+) -> Element<'a, Message> {
     let mut line = row![].spacing(paint.size(BODY.foot_gap)).align_y(Alignment::Center);
     for row in rows {
         if let Control::ActionBtn { id, label } = &row.control {
@@ -1177,7 +1388,7 @@ fn foot_line<'a>(rows: &[Row], flat: &mut usize, paint: Paint<'a>) -> Element<'a
 struct Frame {
     scroll: iced::widget::Id,
     flush: bool,
-    wide: bool,
+    span: Span,
     trim: Trim,
 }
 
@@ -1187,15 +1398,9 @@ fn framed<'a>(
     frame: Frame,
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
-    let Frame { scroll, flush, wide, trim } = frame;
-    let [top, mut right, _, mut left] = BODY.padding.map(|px| paint.size(px));
-    let bottom = paint.size(bottom_padding(trim));
-    if flush {
-        left = paint.size(SURFACE.name_inset);
-    }
-    if wide {
-        (right, left) = (paint.size(BODY.wide_inset), paint.size(BODY.wide_inset));
-    }
+    let Frame { scroll, flush, span, trim } = frame;
+    let [top, right, bottom, left] = edges(span, trim).map(|px| paint.size(px));
+    let left = if flush { paint.size(SURFACE.name_inset) } else { left };
     let content = scrollable(content)
         .id(scroll)
         .width(Length::Fill)
@@ -1212,7 +1417,7 @@ fn framed<'a>(
         .into()
 }
 
-fn listed<'a>(
+pub(super) fn listed<'a>(
     heading: Option<&str>,
     note: Option<&str>,
     lines: Vec<Element<'a, Message>>,
@@ -1231,11 +1436,15 @@ fn listed<'a>(
     stacked(heading, note, vec![scroll.into()], paint)
 }
 
-fn group_heading<'a>(heading: &str, note: Option<&str>, paint: Paint<'a>) -> Element<'a, Message> {
+pub(super) fn group_heading<'a>(
+    heading: &str,
+    note: Option<&str>,
+    paint: Paint<'a>,
+) -> Element<'a, Message> {
     let [top, right, bottom, left] = BODY.heading_padding.map(|px| paint.size(px));
     let plane = paint.open_plane();
     let mut line = row![label(
-        heading.to_uppercase(),
+        capitals(heading),
         BODY.heading,
         paint.scale,
         paint.muted(plane, BODY.heading_alpha),
@@ -1256,6 +1465,9 @@ fn group_heading<'a>(heading: &str, note: Option<&str>, paint: Paint<'a>) -> Ele
 }
 
 fn copy<'a>(row: &Row, paint: Paint<'a>) -> Element<'a, Message> {
+    if paint.paged {
+        return super::page::copy(row, paint);
+    }
     let title = paint.size(BODY.value) * legible_type_scale(1.0);
     let mut pieces = vec![Piece::inked(row.title.clone(), title, paint.ink().surface_text)];
     if !row.hint().is_empty() {
@@ -1277,10 +1489,6 @@ struct Value {
 
 fn value_row<'a>(cell: Value, flat: usize, width: f32, paint: Paint<'a>) -> Element<'a, Message> {
     let Value { row, partners, blank } = cell;
-    if let Cell::Corners { cut } = row.look.cell {
-        let values: Vec<&Row> = std::iter::once(&row).chain(&partners).collect();
-        return corners_row(&values, cut, flat, paint);
-    }
     let value = value_cell(&row, &partners, blank.as_deref(), flat, width, paint);
     let rule = rule(paint, BODY.row_rule);
     let [vertical, horizontal] = BODY.row_padding.map(|px| paint.size(px));
@@ -1310,16 +1518,23 @@ fn value_row<'a>(cell: Value, flat: usize, width: f32, paint: Paint<'a>) -> Elem
         None => field(
             row,
             flat,
-            paint.values,
             paint.focus,
-            width,
-            paint.scale,
-            paint.palette,
-            1.0,
-            paint.motion,
+            FieldCtx {
+                values: paint.values,
+                width,
+                scale: paint.scale,
+                palette: paint.palette,
+                fade: 1.0,
+                motion: paint.motion,
+            },
         ),
     };
     let cell = container(cell).padding([vertical, horizontal]).width(Length::Fill);
+    let cell = if paint.paged && flat != ECHOED && paint.focus.lit(SettingsFocus::Controls, flat) {
+        super::page::lit(cell, paint)
+    } else {
+        cell
+    };
     let cell = if flat == ECHOED { cell } else { cell.id(row_widget_id(paint.owner, flat)) };
     column![cell, rule].into()
 }
@@ -1348,105 +1563,6 @@ fn action_cell<'a>(
     lay(buttons, across, paint)
 }
 
-fn nudge_pad<'a>(
-    items: &[(ActionId, String)],
-    axes: &[&Row],
-    flat: usize,
-    choice: Option<usize>,
-    paint: Paint<'a>,
-) -> Element<'a, Message> {
-    let lit = |at: usize| paint.focus.lit(SettingsFocus::Controls, at);
-    let mut line = row![].spacing(paint.size(BODY.bar_gap)).align_y(Alignment::Center);
-    for (at, (id, caption)) in items.iter().enumerate() {
-        let measured = super::control::label_width(caption, paint.scale);
-        let width = paint.size(BODY.nudge).max(measured + paint.size(BODY.nudge_inset));
-        let message = Some(Message::Settings(SettingsMsg::Run(id.clone())));
-        let focused = lit(flat) && choice == Some(at);
-        line = line.push(super::control::fixed_button(paint.compact(
-            caption.clone(),
-            width,
-            message,
-            focused,
-        )));
-    }
-    let shown = (0..axes.len()).find(|at| lit(flat + 1 + at)).map(|at| (at, 0));
-    if !axes.is_empty() {
-        line = line.push(Space::new().width(Length::Fixed(paint.size(BODY.bar_gap))));
-        line = line.push(tokens(axes, shown, None, paint));
-    }
-    line.into()
-}
-
-fn corners_row<'a>(
-    values: &[&Row],
-    cut: bool,
-    flat: usize,
-    paint: Paint<'a>,
-) -> Element<'a, Message> {
-    let lit = |at: usize| paint.focus.lit(SettingsFocus::Controls, flat + at).then_some((0, 0));
-    let side = paint.size(BODY.corner_side);
-    let cell = |at: usize| -> Element<'a, Message> {
-        values.get(at).map_or_else(
-            || Space::new().into(),
-            |row| {
-                let token = tokens(&[row], lit(at), None, paint);
-                container(token).id(row_widget_id(paint.owner, flat + at)).into()
-            },
-        )
-    };
-    let radius = |at: usize| -> f32 {
-        let row = values.get(at).or_else(|| values.first());
-        let key = row.and_then(|row| match &row.control {
-            Control::Number { key, .. } => Some(key.as_str()),
-            _ => None,
-        });
-        let raw = key.and_then(|key| paint.values.get(key)).map_or("", String::as_str);
-        raw.trim().parse::<f32>().unwrap_or_default().clamp(0.0, BODY.corner_max) * paint.scale
-    };
-    let edge = calm::tint(paint.surface(), paint.palette.outline, SURFACE.head_rule);
-    let [top_left, top_right, bottom_left, bottom_right] = std::array::from_fn(|at| at);
-    let sizes = [top_left, top_right, bottom_right, bottom_left].map(radius);
-    let [box_width, box_height] = BODY.corner_box.map(|px| paint.size(px));
-    let outline = iced::widget::canvas(super::corner_outline::Outline { sizes, cut, edge })
-        .width(Length::Fixed(box_width))
-        .height(Length::Fixed(box_height));
-    let gap = paint.size(BODY.corner_gap);
-    let mirrored = crate::frontend::ui::rtl();
-    let (upper, lower) = if mirrored {
-        ([top_right, top_left], [bottom_right, bottom_left])
-    } else {
-        ([top_left, top_right], [bottom_left, bottom_right])
-    };
-    let content: Element<'a, Message> = if values.len() == 1 {
-        let token = tokens(&[values[0]], lit(0), None, paint);
-        iced::widget::stack![
-            outline,
-            container(token)
-                .width(Length::Fixed(box_width))
-                .height(Length::Fixed(box_height))
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        ]
-        .into()
-    } else {
-        let flank = |top: usize, bottom: usize, end: bool| {
-            let floor = Space::new().width(side).height(0.0);
-            column![floor, cell(top), Space::new().height(Length::Fill), cell(bottom)]
-                .align_x(if end { Alignment::End } else { Alignment::Start })
-                .height(Length::Fixed(box_height))
-        };
-        row![flank(upper[0], lower[0], !mirrored), outline, flank(upper[1], lower[1], mirrored)]
-            .spacing(gap)
-            .into()
-    };
-    let [vertical, horizontal] = BODY.row_padding.map(|px| paint.size(px));
-    column![
-        container(content).padding([vertical, horizontal]).center_x(Length::Fill),
-        rule(paint, BODY.row_rule),
-    ]
-    .into()
-}
-
 fn value_cell<'a>(
     row: &Row,
     partners: &[Row],
@@ -1463,9 +1579,6 @@ fn value_cell<'a>(
         (Control::ActionBtn { id: id @ ActionId::ResetSetting(change), label }, _) => {
             Some(super::home_page::shift(change, id, label, focused, paint))
         }
-        (Control::ActionChips { items }, Cell::Nudge) => {
-            Some(nudge_pad(items, &values[1..], flat, choice, paint))
-        }
         (
             Control::Dropdown { path, current, .. } | Control::Chips { path, current, .. },
             Cell::Buttons(labels),
@@ -1481,19 +1594,42 @@ fn value_cell<'a>(
         (Control::AppTheme { .. }, _) => {
             Some(app_value(&values, lit_slot(0).map(|(at, _)| at), paint))
         }
-        (Control::Dropdown { .. }, Cell::Menu) => Some(tokens(&values, lit_slot(0), blank, paint)),
+        (Control::Dropdown { palettes, .. }, cell)
+            if cell == Cell::Menu || !palettes.is_empty() =>
+        {
+            Some(tokens(&values, lit_slot(0), blank, paint))
+        }
         (Control::ActionChips { items }, Cell::Menu) => Some(choose(row, items, focused, paint)),
         (Control::Chips { background: Some(background), .. }, _) => {
             let lit = lit_slot(0).map(|(at, _)| at);
-            Some(placement(&values, background, lit, paint))
+            Some(placement(&values, background, lit, BODY.beside, paint))
         }
         (Control::Colour { .. }, _) => Some(colours(&values, lit_slot(0).map(|(at, _)| at), paint)),
+        (Control::Fold { at, target, shown, opens }, _) => {
+            Some(fold_value(FoldValue { at: *at, target, shown, opens: *opens }, focused, paint))
+        }
+        (Control::Display(DisplayControl::Colours { target, active }), _) => {
+            Some(colour_source(&row.control, target, *active, focused, paint))
+        }
+        (Control::Display(display @ DisplayControl::Audio { .. }), _) if paint.dim => {
+            Some(label(display.summary(), BODY.value, paint.scale, paint.ink().surface_text).into())
+        }
+        (Control::Display(DisplayControl::Audio { target, .. }), _) => {
+            Some(sound(target, &row.control, focused, paint))
+        }
+        (Control::Display(DisplayControl::Playback { target, manual, .. }), _) => {
+            let caption = tr(if *manual { RESUME_KEY } else { PAUSE_KEY }).to_string();
+            let pause = AudioMsg::MonPause(target.clone(), !manual);
+            let width = super::control::button_width(&caption, paint.scale);
+            let message = (!paint.dim).then_some(Message::Audio(pause));
+            Some(super::control::fixed_button(paint.compact(caption, width, message, focused)))
+        }
         (Control::ActionBtn { id: ActionId::ChooseRunningProcess, label }, _) => {
             Some(processes(row, label, focused, paint))
         }
         _ if mixed(&values) => Some(mixed_cell(&values, flat, blank, paint)),
         (Control::TextField { key, placeholder, .. }, Cell::Field) => {
-            let blank = blank.unwrap_or(placeholder);
+            let blank = row.look.blank.as_deref().or(blank).unwrap_or(placeholder);
             let field = line_field(key, blank, focused, paint);
             Some(container(field).width(Length::Fixed(paint.size(BODY.text_max))).into())
         }
@@ -1512,9 +1648,94 @@ fn value_cell<'a>(
             }
             Some(buttons.into())
         }
-        (Control::Static, _) => Some(Space::new().into()),
-        _ => None,
+        (Control::Static, _) => Some(row.look.blank.as_ref().map_or_else(
+            || Space::new().into(),
+            |shown| label(shown.clone(), BODY.value, paint.scale, paint.ink().surface_text).into(),
+        )),
+        (
+            Control::Dropdown { .. }
+            | Control::Chips { .. }
+            | Control::Number { .. }
+            | Control::TextField { .. }
+            | Control::Resolution { .. }
+            | Control::KeyBinding { .. }
+            | Control::Details { .. }
+            | Control::StackBar { .. }
+            | Control::Segment
+            | Control::Code { .. }
+            | Control::Preview
+            | Control::Screen(_),
+            _,
+        ) => None,
     }
+}
+
+fn colour_source<'a>(
+    control: &Control,
+    target: &str,
+    active: bool,
+    focused: bool,
+    paint: Paint<'a>,
+) -> Element<'a, Message> {
+    let captions = colour_captions();
+    let width = captions
+        .iter()
+        .map(|caption| super::control::button_width(caption, paint.scale))
+        .fold(0.0, f32::max);
+    let pin = Message::Effects(EffectsMsg::MonitorTheme(target.to_string()));
+    let caption = captions[usize::from(active)].to_string();
+    let spec = paint.compact(caption, width, (!paint.dim).then_some(pin), focused);
+    let button = super::control::fixed_button(ButtonSpec { active, ..spec });
+    match control_id::tag(control) {
+        Some(tag) => tagged(button, &tag),
+        None => button,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FoldValue<'f> {
+    at: usize,
+    target: &'f str,
+    shown: &'f str,
+    opens: Opens,
+}
+
+fn fold_value<'a>(fold: FoldValue<'_>, focused: bool, paint: Paint<'a>) -> Element<'a, Message> {
+    let FoldValue { at, target, shown, opens } = fold;
+    let open = Message::Settings(SettingsMsg::ToggleSection(at));
+    let kind = match opens {
+        Opens::Button => return pressed(shown.to_string(), open, false, focused, paint),
+        Opens::Menu => Token::Menu,
+        Opens::Text => Token::Text,
+        Opens::Count => Token::Count,
+    };
+    let key = token_key(&format!("{FOLD_TOKEN}{target}"), 0, TokenSide::Body);
+    let token = Piece::token(key, shown.to_string(), kind, open);
+    phrase(vec![token], focused.then_some(key), None, paint)
+}
+
+fn sound<'a>(
+    target: &str,
+    control: &Control,
+    focused: bool,
+    paint: Paint<'a>,
+) -> Element<'a, Message> {
+    let Control::Display(display) = control else {
+        return Space::new().into();
+    };
+    let key = token_key(&format!("{SOUND_TOKEN}{target}"), 0, TokenSide::Body);
+    let popover = (paint.calm.pop == Some(key)).then(|| {
+        let ground = paint.palette.surface;
+        let palette = *paint.palette;
+        let panel = container(display.clone().view(paint.scale * MENU.panel_scale, paint.palette))
+            .padding(paint.size(MENU.panel_padding))
+            .width(Length::Fixed(paint.size(APP_PANEL_WIDTH)))
+            .style(move |_| calm::style::popover(ground, &palette));
+        Popover { key, side: Side::BelowEnd, content: panel.into() }
+    });
+    let open = Message::Settings(SettingsMsg::OpenPop(key));
+    let token = Piece::token(key, display.summary(), Token::Text, open);
+    phrase(vec![token], focused.then_some(key), popover, paint)
 }
 
 fn mixed(values: &[&Row]) -> bool {
@@ -1559,10 +1780,11 @@ fn mixed_cell<'a>(
     line.into()
 }
 
-fn placement<'a>(
+pub(super) fn placement<'a>(
     values: &[&Row],
     background: &BackgroundControl,
     lit: Option<usize>,
+    joiner: &'static str,
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
     let lead = values[0];
@@ -1577,7 +1799,7 @@ fn placement<'a>(
     let mut pieces = token_pieces(&lead.control, TokenSide::Body, None, paint);
     if background.placement_visible || !live.is_empty() {
         let open = Message::Settings(SettingsMsg::OpenPop(key));
-        pieces.push(Piece::plain(BODY.beside));
+        pieces.push(Piece::plain(joiner));
         pieces.push(Piece::token(key, tr(MORE_KEY), Token::Menu, open));
     }
     let popover = (paint.calm.pop == Some(key))
@@ -1649,12 +1871,13 @@ pub(super) fn colours<'a>(
         }
         let key = token_key(path, 0, TokenSide::Body);
         let open = Message::Settings(SettingsMsg::OpenPop(key));
+        let tag = ControlTag::new(control_id::SURFACE, path.as_str());
         let popover = (paint.calm.pop == Some(key)).then(|| Popover {
             key,
             side: Side::BelowEnd,
-            content: wheel_panel(path, hex, paint),
+            content: tagged(wheel_panel(path, hex, paint), &tag.clone().instance(WHEEL_INSTANCE)),
         });
-        let token = Piece::token(key, hex.clone(), Token::Menu, open);
+        let token = Piece::token(key, hex.clone(), Token::Menu, open).control(tag);
         let swatch = super::super::colour::swatch(hex, paint.size(BODY.swatch), paint.palette);
         line = line.push(swatch).push(phrase(
             vec![token],
@@ -1666,7 +1889,11 @@ pub(super) fn colours<'a>(
     line.into()
 }
 
-fn wheel_panel<'a>(path: &str, hex: &str, paint: Paint<'a>) -> Element<'a, Message> {
+fn unsplit(kind: GroupKind, rows: usize) -> GroupKind {
+    if kind == GroupKind::Spread && rows < 2 { GroupKind::Wide } else { kind }
+}
+
+pub(super) fn wheel_panel<'a>(path: &str, hex: &str, paint: Paint<'a>) -> Element<'a, Message> {
     let changed = path.to_string();
     let wheel = super::super::colour::wheel(
         hex,
@@ -1693,11 +1920,22 @@ fn processes<'a>(row: &Row, action: &str, focused: bool, paint: Paint<'a>) -> El
         raw.clone()
     };
     let edit = Message::Settings(SettingsMsg::EditToken(key, path.to_string()));
+    let tag = control_id::tag(&row.control);
     let token = Piece::token(key, shown, Token::Text, edit);
-    let popover = (paint.calm.edit == Some(key)).then(|| Popover {
+    let token = match &tag {
+        Some(tag) => token.control(tag.clone()),
+        None => token,
+    };
+    let popover = tag.filter(|_| paint.calm.edit == Some(key)).map(|tag| Popover {
         key,
         side: Side::Over,
-        content: editor(Field { input: path, raw, unit: "", width: None }, None, plane, paint),
+        content: editor(
+            Field { input: path, raw, unit: "", width: None },
+            None,
+            &tag.instance(EDITOR_INSTANCE),
+            plane,
+            paint,
+        ),
     });
     let phrase = container(phrase(vec![token], None, popover, paint))
         .max_width(paint.size(BODY.process_max));
@@ -1867,6 +2105,7 @@ fn line_field<'a>(
         .font(UI_FONT)
         .size(paint.size(BODY.value) * legible_type_scale(1.0))
         .padding([vertical, horizontal])
+        .align_x(start())
         .width(Length::Fill)
         .style(move |_, _| {
             let mut style =
@@ -1897,12 +2136,13 @@ pub(super) fn toggle(
     let Some(identity) = switch_identity(&control) else {
         return Space::new().into();
     };
+    let tag = control_id::tag(&control);
     let (on, message) = match control {
         Control::Toggle { path, value } => (value, SettingsMsg::Toggle(path, !value)),
         Control::ToggleAction { id, value } => (value, SettingsMsg::Run(id)),
         _ => return Space::new().into(),
     };
-    calm::wipe_toggle(ToggleSpec {
+    let switch = calm::wipe_toggle(ToggleSpec {
         identity: token_key(&identity, 0, TokenSide::Body),
         on,
         focused,
@@ -1912,7 +2152,11 @@ pub(super) fn toggle(
         scale: paint.scale,
         palette: paint.ink(),
         plane: if open { paint.open_plane() } else { paint.surface() },
-    })
+    });
+    match tag {
+        Some(tag) => tagged(switch, &tag),
+        None => switch,
+    }
 }
 
 struct Choices<'p> {
@@ -1932,8 +2176,9 @@ fn picks<'a>(choices: Choices<'_>, paint: Paint<'a>) -> Element<'a, Message> {
         .into_iter()
         .enumerate()
         .map(|(at, (value, label))| {
+            let tag = ControlTag::new(control_id::SURFACE, path).instance(&value);
             let message = Message::Settings(SettingsMsg::Pick(path.to_string(), value));
-            pressed(label, message, on == Some(at), lit == Some(at), paint)
+            tagged(pressed(label, message, on == Some(at), lit == Some(at), paint), &tag)
         })
         .collect();
     lay(buttons, across, paint)
@@ -1986,7 +2231,7 @@ fn breaks_anywhere(ch: char) -> bool {
     matches!(ch, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}')
 }
 
-fn unbreakable(text: &str) -> Vec<String> {
+pub(crate) fn unbreakable(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for word in text.split_whitespace() {
         let mut run = String::new();
@@ -2046,6 +2291,9 @@ fn tokens<'a>(
     blank: Option<&str>,
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
+    if rtl() && stacks(rows) {
+        return stacked_paths(rows, focused, blank, paint);
+    }
     let plane = paint.open_plane();
     let mut pieces = Vec::new();
     for (at, row) in rows.iter().enumerate() {
@@ -2071,6 +2319,27 @@ fn tokens<'a>(
         return sentence;
     }
     container(sentence).max_width(paint.size(BODY.token_max)).into()
+}
+
+fn stacks(rows: &[&Row]) -> bool {
+    let path = |row: &&Row| matches!(&row.control, Control::TextField { path, .. } if path.starts_with(PATHS_PREFIX));
+    rows.len() > 1 && rows.iter().all(path)
+}
+
+fn stacked_paths<'a>(
+    rows: &[&Row],
+    focused: Option<(usize, usize)>,
+    blank: Option<&str>,
+    paint: Paint<'a>,
+) -> Element<'a, Message> {
+    let lines = rows.iter().enumerate().map(|(at, row)| {
+        let focused = focused.filter(|(lit, _)| *lit == at).map(|(_, slot)| (0, slot));
+        tokens(&[*row], focused, blank, paint)
+    });
+    iced::widget::Column::with_children(lines)
+        .spacing(paint.size(BODY.button_gap))
+        .align_x(start())
+        .into()
 }
 
 pub(super) fn phrase<'a>(
@@ -2103,20 +2372,28 @@ fn tally<'a>(
         return Space::new().into();
     };
     let key = token_key(identity, 0, TokenSide::Body);
-    let shown = members.iter().filter(|row| row.control.ticked() == Some(true)).count();
-    let label = if lead.desc.is_empty() {
-        crate::i18n::tr_args!(CHECKS_KEY, shown => shown, all => members.len())
-    } else {
+    let on: Vec<&str> = members
+        .iter()
+        .filter(|row| row.control.ticked() == Some(true))
+        .map(|row| row.title.as_str())
+        .collect();
+    let label = if !lead.desc.is_empty() {
         lead.desc.clone()
+    } else if on.len() == members.len() {
+        tr(CHECKS_ALL).to_string()
+    } else if on.is_empty() {
+        tr(CHECKS_NONE).to_string()
+    } else {
+        places::listed(LIST_KEY, &on)
     };
     let open = Message::Settings(SettingsMsg::OpenPop(key));
     let popover = checks(key, &lead.title, members, Side::BelowEnd, paint);
-    phrase(
-        vec![Piece::token(key, label, Token::Menu, open)],
-        focused.then_some(key),
-        popover,
-        paint,
-    )
+    let token = Piece::token(key, label, Token::Menu, open);
+    let token = match members.first().and_then(|row| control_id::tag(&row.control)) {
+        Some(tag) => token.control(tag.instance(CHECKS_INSTANCE)),
+        None => token,
+    };
+    phrase(vec![token], focused.then_some(key), popover, paint)
 }
 
 pub(super) fn choose<'a>(
@@ -2128,7 +2405,11 @@ pub(super) fn choose<'a>(
     let Some(identity) = row.control.token() else {
         return Space::new().into();
     };
-    let key = token_key(&identity, 0, TokenSide::Body);
+    let key = if super::super::second_keys_row(&row.control) {
+        super::super::second_keys_token()
+    } else {
+        token_key(&identity, 0, TokenSide::Body)
+    };
     let choice = paint.focus.focused_choice.filter(|_| focused);
     let ink = paint.palette.surface_text;
     let popover = (paint.calm.pop == Some(key) || choice.is_some()).then(|| {
@@ -2141,20 +2422,26 @@ pub(super) fn choose<'a>(
                 lit: choice == Some(at),
                 ink,
                 message: Some(Message::Settings(SettingsMsg::Run(id.clone()))),
+                tag: Some(control_id::action_tag(id)),
                 ..Item::default()
             })
             .collect();
         Popover { key, side: Side::BelowEnd, content: menu_frame(&row.title, items, paint) }
     });
     let open = Message::Settings(SettingsMsg::OpenPop(key));
-    let token = Piece::token(key, tr(CHOOSE_KEY), Token::Menu, open);
+    let shown = row.look.blank.clone().unwrap_or_else(|| tr(CHOOSE_KEY).to_string());
+    let token = Piece::token(key, shown, Token::Menu, open);
+    let token = match items.first() {
+        Some((id, _)) => token.control(control_id::action_tag(id).instance(MENU_INSTANCE)),
+        None => token,
+    };
     phrase(vec![token], focused.then_some(key), popover, paint)
 }
 
 pub(super) fn slot_identity(slot: &Slot, rows: &[&Row]) -> Option<String> {
     let control = &rows.get(slot.lead())?.control;
     match slot {
-        Slot::Value { form: Form::Link | Form::Mention, .. } => match control {
+        Slot::Value { form: Form::Link, .. } => match control {
             Control::ActionBtn { label, .. } => Some(label.clone()),
             _ => None,
         },
@@ -2207,6 +2494,7 @@ fn checks<'a>(
                 lit,
                 ink,
                 message: Some(message),
+                tag: control_id::tag(&row.control),
                 ..Item::default()
             })
         })
@@ -2236,17 +2524,21 @@ pub(super) fn token_pieces<'a>(
         return Vec::new();
     };
     let key = token_key(&identity, 0, side);
+    let Some(tag) = control_id::tag(control) else {
+        return Vec::new();
+    };
+    let named = |piece: Piece<'a, Message>| piece.control(tag.clone());
     let message = |message| Message::Settings(message);
     match control {
         Control::Number { key: input, path, unit } => {
-            vec![dial_piece(key, &Dial { input, path, unit }, caption, paint)]
+            vec![named(dial_piece(key, &Dial { input, path, unit }, caption, paint))]
         }
         Control::TextField { key: input, path, .. } if super::number_editor::scrubs_text(path) => {
             let raw = paint.values.get(input).map_or("", String::as_str);
             let (_, _, step) = super::number_editor::scrub_bounds(path);
             let value = raw.trim().parse::<f64>().unwrap_or_default();
             let shown = super::number_editor::number_step_text(value, step, None);
-            vec![dial_piece(key, &Dial { input, path, unit: "" }, shown.as_deref(), paint)]
+            vec![named(dial_piece(key, &Dial { input, path, unit: "" }, shown.as_deref(), paint))]
         }
         Control::TextField { key: input, placeholder, secret, .. } => {
             let raw = paint.values.get(input).map_or("", String::as_str);
@@ -2259,23 +2551,27 @@ pub(super) fn token_pieces<'a>(
             } else {
                 shown.to_string()
             };
-            vec![Piece::token(
+            vec![named(Piece::token(
                 key,
                 shown,
                 Token::Text,
                 message(SettingsMsg::EditToken(key, input.clone())),
-            )]
+            ))]
         }
         Control::Dropdown { current, .. } | Control::Chips { current, .. } => {
             let shown = caption.or(control.current_label()).map_or_else(
                 || crate::i18n::tr_args!(CUSTOM_KEY, value => current.as_str()),
                 str::to_string,
             );
-            vec![Piece::token(key, shown, Token::Menu, message(SettingsMsg::OpenPop(key)))]
+            vec![named(Piece::token(key, shown, Token::Menu, message(SettingsMsg::OpenPop(key))))]
         }
         Control::Resolution { key: input, width_placeholder, height_placeholder, .. } => {
             let blanks = [*width_placeholder, *height_placeholder];
             resolution_pieces(input, blanks, &identity, side, paint)
+                .into_iter()
+                .enumerate()
+                .map(|(at, piece)| piece.control(tag.clone().instance(at)))
+                .collect()
         }
         _ => Vec::new(),
     }
@@ -2385,10 +2681,11 @@ pub(super) fn popover<'a>(
         }
         _ => return None,
     };
+    let tag = control_id::tag(control)?.instance(EDITOR_INSTANCE);
     (paint.calm.edit == Some(key)).then(|| Popover {
         key,
         side: Side::Over,
-        content: editor(field, hint, plane, paint),
+        content: editor(field, hint, &tag, plane, paint),
     })
 }
 
@@ -2413,6 +2710,7 @@ pub(super) struct Item {
     pub message: Option<Message>,
     pub strip: Vec<Color>,
     pub group: Option<String>,
+    pub tag: Option<ControlTag>,
 }
 
 fn strip_colours(palettes: &[(String, Vec<String>)], value: &str) -> Vec<Color> {
@@ -2471,6 +2769,7 @@ fn menu<'a>(row: &Row, every: Option<u64>, paint: Paint<'a>) -> Option<Element<'
             },
             message: enabled.then_some(pick),
             strip: strip_colours(palettes, value),
+            tag: control_id::tag(&row.control).map(|tag| tag.instance(value)),
             ..Item::default()
         });
     }
@@ -2497,7 +2796,8 @@ pub(super) fn menu_item<'a>(
     let palette = *paint.palette;
     let ground = palette.surface;
     let [vertical, horizontal] = MENU.item.map(|px| paint.size(px));
-    let Item { caption, on, lit, ink, message, strip, group } = item;
+    let Item { caption, on, lit, ink, message, strip, group, tag } = item;
+    let tag = tag.map(|tag| tag.blocked(message.is_none().then_some(DISABLED_REASON)));
     let mark = glyph.unwrap_or(match (group.is_some(), on) {
         (true, _) => "",
         (false, true) => SELECTED_MARK,
@@ -2506,44 +2806,35 @@ pub(super) fn menu_item<'a>(
     let caption_width = if striped { Length::Fill } else { Length::Shrink };
     let mark_size = MENU.glyph * legible_type_scale(paint.scale);
     let mark_room = crate::frontend::ui::cached_line_width(SELECTED_MARK, mark_size, UI_FONT);
-    button(
-        row![
-            container(label(mark, MENU.glyph, paint.scale, palette.primary))
-                .width(Length::Fixed(mark_room)),
-            container(label(caption, MENU.size, paint.scale, ink)).width(caption_width),
-        ]
-        .push_maybe((!strip.is_empty()).then(|| swatches(strip.iter().copied(), MENU.strip, paint)))
-        .spacing(paint.size(MENU.gap))
-        .align_y(Alignment::Center),
-    )
-    .padding([vertical, horizontal])
-    .width(Length::Fill)
-    .on_press_maybe(message)
-    .style(move |_, status| calm::style::item(ground, &palette, lit, status))
-    .into()
-}
-
-pub(super) fn menu_heading<'a>(heading: &str, paint: Paint<'a>) -> Element<'a, Message> {
-    let palette = *paint.palette;
-    let [top, right, bottom, left] = MENU.heading_padding.map(|px| paint.size(px));
-    container(label(
-        heading.to_string(),
-        MENU.heading,
-        paint.scale,
-        calm::tint(palette.surface, palette.surface_text, MENU.heading_alpha),
-    ))
-    .padding(Padding { top, right, bottom, left })
-    .into()
+    let line = row![
+        container(label(mark, MENU.glyph, paint.scale, palette.primary))
+            .width(Length::Fixed(mark_room)),
+        container(label(caption, MENU.size, paint.scale, ink)).width(caption_width),
+    ]
+    .push_maybe((!strip.is_empty()).then(|| swatches(strip.iter().copied(), MENU.strip, paint)))
+    .spacing(paint.size(MENU.gap))
+    .align_y(Alignment::Center);
+    let item = button(container(line).width(Length::Fill))
+        .padding([vertical, horizontal])
+        .width(Length::Fill)
+        .on_press_maybe(message)
+        .style(move |_, status| calm::style::item(ground, &palette, lit, status));
+    match tag {
+        Some(tag) => tagged(item, &tag),
+        None => item.into(),
+    }
 }
 
 fn menu_frame<'a>(heading: &str, items: Vec<Item>, paint: Paint<'a>) -> Element<'a, Message> {
-    let columns = items.len().div_ceil(MENU.rows).clamp(1, MENU.columns);
     let striped = items.iter().any(|item| !item.strip.is_empty());
-    let width = match (columns > 1, striped) {
-        (true, true) => MENU.striped_wide,
-        (true, false) => MENU.wide,
-        (false, true) => MENU.striped,
-        (false, false) => MENU.width,
+    let most = if striped { MENU.striped_columns } else { MENU.columns };
+    let columns = items.len().div_ceil(MENU.rows).clamp(1, most);
+    let width = match (columns, striped) {
+        (1, true) => MENU.striped,
+        (1, false) => MENU.width,
+        (_, true) => MENU.striped_wide,
+        (2, false) => MENU.wide,
+        (_, false) => MENU.widest,
     };
     menu_panel(&[heading], items, columns, width, paint)
 }
@@ -2581,7 +2872,7 @@ fn menu_panel<'a>(
     let [top, right, bottom, left] = MENU.heading_padding.map(|px| paint.size(px));
     let title = |caption: &str, top: f32| {
         container(label(
-            caption.to_uppercase(),
+            capitals(caption),
             MENU.heading,
             paint.scale,
             calm::tint(ground, palette.surface_text, MENU.heading_alpha),
@@ -2652,7 +2943,12 @@ fn app_value<'a>(values: &[&Row], lit: Option<usize>, paint: Paint<'a>) -> Eleme
             .map(|found| Popover { key, ..found })
     };
     let details = phrase(
-        vec![Piece::token(key, tr(DETAILS_KEY), Token::Menu, open)],
+        vec![Piece::token(
+            key,
+            if app.state == APP_THEME_CONFIRM { tr(REVIEW_KEY) } else { tr(DETAILS_KEY) },
+            Token::Menu,
+            open,
+        )],
         (lit == Some(1)).then_some(key),
         popover,
         paint,
@@ -2747,9 +3043,15 @@ pub(super) fn palette_strip(paint: Paint<'_>) -> Element<'_, Message> {
         .into()
 }
 
+fn editor_width(raw: &str, size: f32) -> f32 {
+    let measured = |text: &str| crate::frontend::ui::cached_line_width(text, size, UI_FONT);
+    measured(raw).max(measured(super::number_editor::ZERO_PLACEHOLDER)) + CARET_ROOM
+}
+
 fn editor<'a>(
     field: Field<'_>,
     hint: Option<&str>,
+    tag: &ControlTag,
     plane: Color,
     paint: Paint<'a>,
 ) -> Element<'a, Message> {
@@ -2762,19 +3064,18 @@ fn editor<'a>(
             None => SettingsMsg::Input(key.clone(), raw),
         })
     };
-    let field =
-        text_input("", &raw)
-            .id(workbench_input_id(input))
-            .on_input(typed)
-            .on_submit(Message::Settings(SettingsMsg::Commit))
-            .font(UI_FONT)
-            .size(paint.size(MENU.editor) * legible_type_scale(1.0))
-            .padding(Padding::ZERO)
-            .width(Length::Fixed(paint.size(MENU.editor_min).max(
-                crate::frontend::ui::cached_line_width(&raw, paint.size(MENU.editor), UI_FONT),
-            )))
-            .style(move |_, _| calm::style::editor(plane, &palette));
-    let mut line = row![field].spacing(paint.size(MENU.unit_gap)).align_y(Alignment::Center);
+    let size = paint.size(MENU.editor);
+    let field = text_input("", &raw)
+        .id(workbench_input_id(input))
+        .on_input(typed)
+        .on_submit(Message::Settings(SettingsMsg::Commit))
+        .font(UI_FONT)
+        .size(size * legible_type_scale(1.0))
+        .padding(Padding::ZERO)
+        .width(Length::Fixed(editor_width(&raw, size)))
+        .style(move |_, _| calm::style::editor(plane, &palette));
+    let mut line =
+        row![tagged(field, tag)].spacing(paint.size(MENU.unit_gap)).align_y(Alignment::Center);
     if !unit.is_empty() {
         line = line.push(label(unit, MENU.editor, paint.scale, palette.primary));
     }
@@ -2798,15 +3099,4 @@ pub(super) fn sections_column<'a>(
         list = list.push(row);
     }
     list.push(rule(paint, SURFACE.secs_rule)).width(Length::Fill).into()
-}
-
-pub(super) fn layout_entry(paint: Paint<'_>) -> Element<'_, Message> {
-    crate::frontend::ui::folio_action(
-        tr("settings-studio-preview"),
-        false,
-        Some(Message::Settings(SettingsMsg::EnterLayoutStudio)),
-        Length::Fixed(super::control::button_width(tr("settings-studio-preview"), paint.scale)),
-        paint.scale,
-        paint.palette,
-    )
 }

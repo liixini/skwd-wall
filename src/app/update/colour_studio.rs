@@ -182,12 +182,16 @@ fn focused(app: &App) -> usize {
     app.scene
         .flipped()
         .or(app.scene.hover.filter(|_| !app.scene.kb_nav))
-        .unwrap_or(app.scene.current)
+        .unwrap_or_else(|| app.acting())
 }
 
 fn item_at(app: &App, index: usize) -> Option<Item> {
     let catalog = *app.library_session.filtered.get(index)? as usize;
     app.library_session.library.catalog().items.get(catalog).cloned()
+}
+
+pub(crate) fn focused_item(app: &App) -> Option<Item> {
+    item_at(app, focused(app))
 }
 
 fn index_of(app: &App, key: &str) -> Option<usize> {
@@ -261,7 +265,7 @@ pub(super) fn open(app: &mut App) -> Task<Message> {
     if app.menu_capturing() {
         return Task::none();
     }
-    let Some(item) = item_at(app, focused(app)) else {
+    let Some(item) = focused_item(app) else {
         return Task::none();
     };
     let wallpaper = wallpaper_of(app, &item);
@@ -408,6 +412,9 @@ pub(super) fn key(app: &mut App, key: &Key, modifiers: Modifiers) -> Task<Messag
     } else {
         studio_key(studio, key, modifiers)
     };
+    if app.input.held && !msg.repeats() {
+        return Task::none();
+    }
     update(app, &msg)
 }
 
@@ -555,11 +562,7 @@ fn apply(app: &mut App) -> Task<Message> {
     let previous = app.theme.base_palette;
     let wallpaper =
         (!current).then(|| app.daemon.current_wallpaper_art.clone().unwrap_or_default());
-    for (path, value) in writes {
-        app.config.set_key(path, value);
-    }
-    crate::app::update::theme::update_pinned_settings_for(app, &key);
-    app.config.persist();
+    crate::app::update::theme::save_theme_settings(app, Some(&key), writes);
     let palette = Palette::from_studio(&palette);
     app.theme.base_palette = palette;
     app.start_fade(&palette);
@@ -583,8 +586,8 @@ fn apply(app: &mut App) -> Task<Message> {
     task
 }
 
-fn retheme(app: &App) {
-    app.daemon.client.call(wall_proto::rpc::WALL_RETHEME, Value::Object(serde_json::Map::new()));
+fn retheme(app: &mut App) {
+    app.send(wall_proto::rpc::WALL_RETHEME, Value::Object(serde_json::Map::new()));
 }
 
 fn undo(app: &mut App) -> Task<Message> {

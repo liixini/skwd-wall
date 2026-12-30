@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
-use crate::contracts::capabilities::{GraphicsCard, GraphicsProbe, GraphicsTier};
+use crate::contracts::capabilities::{GraphicsCard, GraphicsDevice, GraphicsProbe, GraphicsTier};
 
-use super::gpu_cache::{decode, encode, load_or_probe};
+use super::gpu_cache::{decode, encode, load_or_probe, remembered};
 
 struct CountingProbe<'a> {
     calls: &'a Cell<usize>,
@@ -69,4 +69,21 @@ fn probes_once_then_caches() {
     assert_eq!(calls.get(), 2);
 
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn devices_listed_once() {
+    let calls = Cell::new(0);
+    let mut known = None;
+    let mut list = |cards: &[&'static str]| {
+        remembered(&mut known, cards.to_vec(), |_| {
+            calls.set(calls.get() + 1);
+            Vec::<GraphicsDevice>::new()
+        })
+    };
+    list(&["card0"]);
+    list(&["card0"]);
+    assert_eq!(calls.get(), 1);
+    list(&["card0", "card1"]);
+    assert_eq!(calls.get(), 2);
 }

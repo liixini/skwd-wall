@@ -78,12 +78,41 @@ pub enum Control {
         preview: Option<String>,
         rows: Vec<Row>,
     },
+    Fold {
+        at: usize,
+        target: &'static str,
+        shown: String,
+        opens: Opens,
+    },
     Segment,
     Static,
     Code {
         snippet: &'static str,
     },
     Preview,
+    Screen(Box<Screen>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    Menu,
+    Text,
+    Count,
+    Button,
+}
+
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub picture: Option<iced::advanced::image::Handle>,
+    pub size: [i32; 2],
+    pub title: String,
+    pub source: String,
+    pub connected: bool,
+    pub name: String,
+    pub at: Option<(i32, i32)>,
+    pub heading: String,
+    pub shows: String,
+    pub selected: bool,
 }
 
 impl Control {
@@ -107,7 +136,7 @@ impl Control {
     }
 
     pub fn is_focusable(&self) -> bool {
-        !matches!(self, Self::Segment | Self::Preview)
+        !matches!(self, Self::Segment | Self::Preview | Self::Screen(_))
     }
 
     pub fn path(&self) -> Option<&str> {
@@ -211,10 +240,12 @@ pub enum Cell {
     Checks,
     Menu,
     Beside,
-    Nudge,
-    Corners {
-        cut: bool,
-    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    Row,
+    Primary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +262,7 @@ pub struct Look {
     pub heading: Option<String>,
     pub more: Option<More>,
     pub own_title: Option<String>,
+    pub notice: Option<Notice>,
 }
 
 pub fn masked(secret: &str) -> String {
@@ -271,7 +303,6 @@ pub enum Form {
     Plain,
     Duration,
     Link,
-    Mention,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +341,7 @@ pub struct Say {
     pub aside: Option<String>,
     pub notes: Vec<String>,
     pub parked: Vec<Parked>,
+    pub warns: bool,
 }
 
 impl Say {
@@ -341,6 +373,7 @@ pub enum GroupKind {
     Lines,
     Wide,
     Foot,
+    Displays,
 }
 
 #[derive(Debug, Clone)]
@@ -349,9 +382,11 @@ pub struct Group {
     pub note: Option<String>,
     pub rows: Vec<Row>,
     pub follows_master: bool,
+    pub greyed: bool,
     pub kind: GroupKind,
     pub blank: Option<String>,
     pub echoes: Vec<(usize, Row)>,
+    pub split: Option<usize>,
 }
 
 impl Group {
@@ -361,15 +396,24 @@ impl Group {
             note: None,
             rows,
             follows_master: false,
+            greyed: false,
             kind,
             blank: None,
             echoes: Vec::new(),
+            split: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.echoes.is_empty()
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Span {
+    #[default]
+    Column,
+    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,11 +433,12 @@ pub struct Section {
     pub head: Vec<Row>,
     pub groups: Vec<Group>,
     pub foot: Option<String>,
-    pub wide: bool,
+    pub span: Span,
     pub undivided: bool,
     pub trim: Trim,
     pub min_columns: usize,
     pub opens: Option<&'static str>,
+    pub fold: bool,
 }
 
 impl Section {
@@ -407,11 +452,12 @@ impl Section {
             head: Vec::new(),
             groups: Vec::new(),
             foot: None,
-            wide: false,
+            span: Span::Column,
             undivided: false,
             trim: Trim::None,
             min_columns: 0,
             opens: None,
+            fold: false,
         }
     }
 
@@ -480,7 +526,23 @@ pub struct Place {
     pub note: &'static str,
     pub index_note: &'static str,
     pub strip: bool,
+    pub crumb: Option<&'static str>,
+    pub lead: Option<Section>,
     pub sections: Vec<Section>,
+}
+
+impl Place {
+    pub fn paged(&self) -> bool {
+        self.crumb.is_some()
+    }
+
+    pub fn shown(&self, index: usize, open: Option<SectionId>) -> bool {
+        let Some(section) = self.sections.get(index) else {
+            return false;
+        };
+        let folded = self.sections.iter().any(|section| section.fold && open == Some(section.id));
+        if folded { open == Some(section.id) } else { !section.fold }
+    }
 }
 
 pub struct PageSnapshot {
@@ -500,6 +562,7 @@ pub struct FolderRow {
     pub index: usize,
     pub key: String,
     pub path: String,
+    pub smb: bool,
     pub tag: Option<(String, TagTone)>,
     pub note: Option<String>,
 }

@@ -29,6 +29,7 @@ settings-sources-method-steam = کلاینت Steam
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = به skwd-deck-steamworks و Steam در حال اجرا نیاز دارد
 settings-sources-method-steamcmd-hint = به steamcmd و یک بار ورود نیاز دارد
+settings-sources-we-assets-missing = پیدا نشد، صحنه‌ها بدون جلوه پخش می‌شوند
 settings-sources-unsplash-hint = رایگان از unsplash.com/developers
 settings-sources-pexels-hint = رایگان از pexels.com/api
 settings-sources-bing-hint = 8 تصویر آخر صفحهٔ اصلی

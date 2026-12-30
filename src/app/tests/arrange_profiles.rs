@@ -28,8 +28,7 @@ fn persistence_keeps_global_layout() {
     app.config.select_layout_output(Some(String::from("DP-1")), VIEWPORT);
     app.config.set_key(selector::FRAME_X, json!(25));
     app.config.persist();
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(skwd_config::get(&saved, selector::FRAME_X), Some(&json!(10)));
     let mut reopened = Config::from_data(saved);
     reopened.select_layout_output(Some(String::from("DP-1")), VIEWPORT);
@@ -81,14 +80,11 @@ fn motion_stays_global() {
     let mut app = test_app();
     app.config.select_layout_output(Some(String::from("DP-1")), VIEWPORT);
     app.config.set_key(motion::REDUCED, json!(true));
-    app.config.set_key(filter_bar::LAST_KIND, json!("video"));
     app.config.set_key(selector::FRAME_X, json!(25));
     app.config.select_layout_output(Some(String::from("DP-2")), VIEWPORT);
     assert!(app.config.reduced_motion());
-    assert_eq!(app.config.str_path(filter_bar::LAST_KIND), "video");
     let profile = app.config.layout_profile("DP-1", VIEWPORT).unwrap();
     assert!(!profile.values.contains_key(motion::REDUCED));
-    assert!(!profile.values.contains_key(filter_bar::LAST_KIND));
 }
 
 #[test]
@@ -114,9 +110,8 @@ fn external_profile_merges_safely() {
     let mut external = Config::from_data(original.clone());
     external.select_layout_output(Some(String::from("DP-2")), VIEWPORT);
     external.set_key(selector::FRAME_X, json!(75));
-    std::fs::write(&app.config.config_path, serde_json::to_vec(external.document()).unwrap())
-        .unwrap();
-    app.config.finish_layout(&original, true).unwrap();
+    std::fs::write(&app.config.path, serde_json::to_vec(external.document()).unwrap()).unwrap();
+    finish_layout(&mut app, &original).unwrap();
     assert_eq!(app.config.num_path(selector::FRAME_X), 25.0);
     app.config.select_layout_output(Some(String::from("DP-2")), VIEWPORT);
     assert_eq!(app.config.num_path(selector::FRAME_X), 75.0);
@@ -203,4 +198,18 @@ fn new_monitor_borrows_closest_layout() {
     assert_eq!(pick(&mut app, Size { width: 1200.0, height: 1920.0 }), 60.0);
     assert_eq!(app.config.document(), &before);
     assert_eq!(app.config.layout_outputs(), ["Exact", "Square", "Tall"]);
+}
+
+#[test]
+fn outside_edit_relayouts() {
+    let mut app = test_app();
+    app.config.select_layout_output(Some(String::from("DP-1")), VIEWPORT);
+    app.config.save_key(selector::DISPLAY_MODE, json!("wall"));
+    let mut saved: Value =
+        serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
+    skwd_config::set(&mut saved, selector::GRID_LAYOUT, json!("masonry"));
+    std::fs::write(&app.config.path, saved.to_string()).unwrap();
+    assert!(app.adopt_external_config());
+    assert_eq!(app.scene.gp.layout.as_key(), "masonry");
+    assert_eq!(app.config.str_path(selector::DISPLAY_MODE), "wall");
 }

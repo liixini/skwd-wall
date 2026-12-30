@@ -98,5 +98,5 @@ pub(super) fn view<'a>(
     let scrim = container(mouse_area(panel).on_press(Message::Noop))
         .center(Length::Fill)
         .style(|_| crate::frontend::ui::folio_scrim_style(1.0));
-    mouse_area(scrim).on_press(Message::ClosePlaylists).into()
+    crate::frontend::ui::inert_backdrop(scrim, Message::ClosePlaylists)
 }

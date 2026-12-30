@@ -2,12 +2,12 @@
 #[path = "places_tests.rs"]
 mod tests;
 
-use crate::contracts::settings::SettingsSource;
+use crate::contracts::settings::{ModelTask, SettingsSource};
 use crate::frontend::ui::calm::{VALUE_CLOSE, VALUE_OPEN};
 use crate::i18n::tr;
 
 use super::place;
-use super::tables::{LEGACY_ROUTES, canonical_category, category};
+use super::tables::LEGACY_ROUTES;
 use super::{
     Card, Cell, Control, Form, Group, GroupKind, Look, Note, Parked, Place, Row, RuntimeStatus,
     Say, Section, SectionId, Slot, build_tab_with_runtime_status,
@@ -15,23 +15,20 @@ use super::{
 
 const MAX_GROUPS: usize = 2;
 pub(super) const SUMMARY_JOINER: &str = " · ";
+pub(super) const LINE_BREAK: &str = "\n";
+pub const CRUMB: &str = " › ";
 const LEAD_KEY: &str = "settings-section-lead";
 const LEAD_SETTING: &str = "setting";
 const LEAD_VALUE: &str = "value";
 const VALUE_ARG: &str = "val";
 const VALUE_END_ARG: &str = "end";
 pub(super) const LIST_KEY: &str = "settings-list";
+const STUDIO_TITLE: &str = "arrange-title";
+const STUDIO_OPEN: &str = "settings-studio-open";
 const LIST_COUNT: &str = "count";
 const LIST_COUNTS: [&str; LIST_NAMES.len() + 1] = ["none", "one", "two", "three", "four"];
 const LIST_MANY: &str = "many";
 const LIST_NAMES: [&str; 4] = ["first", "second", "third", "fourth"];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Cut {
-    Whole,
-    Bar,
-    Layout,
-}
 
 type Compose = fn(&PlaceSource<'_>) -> Vec<Section>;
 
@@ -75,94 +72,88 @@ struct PlaceSpec {
     title: &'static str,
     note: &'static str,
     index_note: &'static str,
-    sources: &'static [(&'static str, Cut)],
 }
 
 const PLACES: [PlaceSpec; 10] = [
     PlaceSpec {
         key: place::HOME,
-        title: "settings-place-home",
-        note: "settings-place-note-home",
-        index_note: "settings-place-index-home",
-        sources: &[],
+        title: "settings-overview-title",
+        note: "settings-overview-desc",
+        index_note: "settings-overview-desc",
     },
     PlaceSpec {
         key: place::LAYOUT,
         title: "settings-place-layout",
         note: "settings-place-index-layout",
         index_note: "settings-place-index-layout",
-        sources: &[(category::PICKER, Cut::Layout)],
     },
     PlaceSpec {
         key: place::BAR,
         title: "settings-place-bar",
         note: "settings-place-note-bar",
         index_note: "settings-place-index-bar",
-        sources: &[(category::PICKER, Cut::Bar)],
     },
     PlaceSpec {
         key: place::WALLPAPERS,
         title: "settings-place-wallpapers",
         note: "settings-place-note-wallpapers",
         index_note: "settings-tab-note-displays",
-        sources: &[
-            (category::DISPLAYS, Cut::Whole),
-            (category::PLAYBACK, Cut::Whole),
-            (category::TRANSITIONS, Cut::Whole),
-        ],
     },
     PlaceSpec {
         key: place::COLOURS,
         title: "settings-tab-theme",
         note: "settings-place-note-colours",
         index_note: "settings-tab-note-theme",
-        sources: &[(category::THEME, Cut::Whole), (category::INTEGRATIONS, Cut::Whole)],
     },
     PlaceSpec {
         key: place::LIBRARY,
         title: "settings-tab-library",
         note: "settings-place-note-library",
         index_note: "settings-place-index-library",
-        sources: &[(category::LIBRARY, Cut::Whole)],
     },
     PlaceSpec {
         key: place::SOURCES,
         title: "settings-tab-sources",
         note: "settings-tab-note-sources",
         index_note: "settings-place-index-sources",
-        sources: &[(category::SOURCES, Cut::Whole)],
     },
     PlaceSpec {
         key: place::AUTOMATION,
         title: "settings-tab-automation",
         note: "settings-place-note-automation",
         index_note: "settings-tab-note-automation",
-        sources: &[(category::AUTOMATION, Cut::Whole)],
     },
     PlaceSpec {
         key: place::KEYBINDS,
         title: "settings-place-keybinds",
         note: "settings-place-note-keybinds",
         index_note: "settings-place-index-keybinds",
-        sources: &[],
     },
     PlaceSpec {
         key: place::SYSTEM,
         title: "settings-place-system",
         note: "settings-place-note-system",
         index_note: "settings-place-index-system",
-        sources: &[(category::APP, Cut::Whole)],
     },
 ];
 
-pub const PLACE_COUNT: usize = PLACES.len();
-
-pub fn place_keys() -> [&'static str; PLACE_COUNT] {
+#[cfg(test)]
+pub fn place_keys() -> [&'static str; PLACES.len()] {
     PLACES.map(|spec| spec.key)
 }
 
 pub fn place_title(key: &str) -> &'static str {
-    tr(spec(key).title)
+    match super::pages::find(key) {
+        Some((_, page)) => tr(page.title),
+        None => tr(spec(key).title),
+    }
+}
+
+pub fn place_crumb(key: &str) -> String {
+    match super::pages::find(key) {
+        Some((category, page)) => format!("{}{CRUMB}{}", tr(category.title), tr(page.title)),
+        None => place_title(key).to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -178,33 +169,17 @@ fn spec(key: &str) -> &'static PlaceSpec {
     PLACES.iter().find(|spec| spec.key == key).unwrap_or(&PLACES[0])
 }
 
-fn takes(cut: Cut, key: &str) -> bool {
-    let bar = super::bar::CARDS.contains(&key) || super::bar::SECTIONS.contains(&key);
-    match cut {
-        Cut::Whole => true,
-        Cut::Bar => bar,
-        Cut::Layout => !bar,
-    }
-}
-
 pub fn canonical_place(tab: &str) -> Option<&'static str> {
-    if let Some(spec) = PLACES.iter().find(|spec| spec.key == tab) {
-        return Some(spec.key);
-    }
-    let route = legacy_section(tab);
-    let category = canonical_category(tab.to_string());
-    PLACES
-        .iter()
-        .find(|spec| {
-            spec.sources.iter().any(|(source, cut)| {
-                *source == category && route.is_none_or(|key| takes(*cut, key))
-            })
-        })
-        .map(|spec| spec.key)
+    super::pages::landing(tab)
 }
 
 pub fn legacy_section(tab: &str) -> Option<&'static str> {
     LEGACY_ROUTES.iter().find(|(old, _, _)| *old == tab).map(|(_, _, key)| *key)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OLD_PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -212,25 +187,46 @@ pub struct PlaceSource<'a> {
     pub cfg: &'a dyn SettingsSource,
     pub themes: &'a [String],
     pub folders: &'a [String],
-    pub analysis: &'a str,
+    pub model_task: &'a ModelTask,
     pub backends: &'a [String],
     pub runtime: RuntimeStatus<'a>,
 }
 
 impl PlaceSource<'_> {
     pub fn cards(&self, category: &str) -> Vec<(Card, Vec<Row>)> {
+        self.all_cards(category)
+            .into_iter()
+            .map(|(card, rows)| {
+                let kept = rows.into_iter().filter_map(|row| super::studio::outside(row, self.cfg));
+                (card, kept.collect())
+            })
+            .collect()
+    }
+
+    pub(super) fn all_cards(&self, category: &str) -> Vec<(Card, Vec<Row>)> {
         build_tab_with_runtime_status(
             category,
             self.cfg,
             self.themes,
             self.folders,
-            self.analysis,
+            self.model_task,
             self.backends,
             self.runtime,
         )
     }
 
     pub fn place(&self, key: &str) -> Place {
+        match super::pages::find(key) {
+            Some((category, page)) => {
+                super::pages::compose(self, &super::pages::olds(self, page.from), category, page)
+            }
+            None => self.old_place(key),
+        }
+    }
+
+    pub(super) fn old_place(&self, key: &str) -> Place {
+        #[cfg(test)]
+        OLD_PLACES.with(|made| made.set(made.get() + 1));
         let spec = spec(key);
         Place {
             key: spec.key,
@@ -238,6 +234,8 @@ impl PlaceSource<'_> {
             note: tr(spec.note),
             index_note: tr(spec.index_note),
             strip: STRIPPED.contains(&spec.key),
+            crumb: None,
+            lead: None,
             sections: composer(spec.key).map_or_else(Vec::new, |composed| {
                 (composed.compose)(self).into_iter().map(kept).collect()
             }),
@@ -245,16 +243,18 @@ impl PlaceSource<'_> {
     }
 
     pub fn places(&self) -> Vec<Place> {
-        PLACES
-            .iter()
-            .filter(|spec| spec.key != place::HOME)
-            .map(|spec| self.place(spec.key))
-            .collect()
+        super::pages::all(self)
     }
 
     pub(super) fn asleep(&self, key: &str, sections: &[Section]) -> Vec<Asleep> {
         let sleepers = composer(key).and_then(|composed| composed.asleep);
-        sleepers.map_or_else(Vec::new, |sleepers| sleepers(sections, self))
+        let asleep = sleepers.map_or_else(Vec::new, |sleepers| sleepers(sections, self));
+        asleep
+            .into_iter()
+            .filter_map(|Asleep { row, wakes }| {
+                Some(Asleep { row: super::studio::outside(row, self.cfg)?, wakes })
+            })
+            .collect()
     }
 }
 
@@ -334,6 +334,18 @@ pub(super) fn spoken(mut section: Section, say: impl FnOnce(&Section) -> Option<
         return fallback(section);
     };
     section.say = say;
+    section
+}
+
+pub(super) fn warned(mut section: Section, text: String, notes: Vec<String>) -> Section {
+    let (buttons, fields): (Vec<_>, Vec<_>) = std::mem::take(&mut section.head)
+        .into_iter()
+        .partition(|row| matches!(row.control, Control::ActionBtn { .. }));
+    section.head = buttons;
+    if !fields.is_empty() {
+        section.groups.insert(0, Group::new(GroupKind::Column, None, fields));
+    }
+    section.say = Say { text, notes, warns: true, ..Say::default() };
     section
 }
 
@@ -481,6 +493,17 @@ pub(super) fn lead(setting: &str, value: &str) -> String {
 
 pub(super) fn indexed(base: &str, at: usize, leaf: &str) -> String {
     format!("{base}.{at}.{leaf}")
+}
+
+pub(super) fn pointed(path: &str) -> Row {
+    let control = Control::ActionBtn {
+        id: super::ActionId::OpenStudio(path.to_owned()),
+        label: tr(STUDIO_OPEN).to_string(),
+    };
+    Row {
+        look: Look { note: Note::Quiet, ..Look::default() },
+        ..Row::of(tr(STUDIO_TITLE).to_string(), String::new(), control)
+    }
 }
 
 pub(super) fn column(heading: Option<&'static str>, rows: Vec<Row>) -> Group {

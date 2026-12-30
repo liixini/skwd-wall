@@ -206,14 +206,37 @@ fn folder_lines_order() {
                 Control::TextField { .. } => "text",
                 Control::ActionBtn { id: ActionId::AddFolder(_), .. } => "add",
                 Control::ActionBtn { .. } => "action",
+                Control::ToggleAction { .. } => "toggle",
                 _ => "other",
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(kinds(page_rows(id, &view)), ["text", "action", "action", "text", "action"]);
+    assert_eq!(
+        kinds(page_rows(id, &view)),
+        ["text", "action", "action", "toggle", "text", "action"]
+    );
     drafts.insert(FolderKind::Source.key(), "/more".to_string());
     let view = ctx(&cfg, &[], 0, &drafts, &folds);
-    assert_eq!(kinds(page_rows(id, &view)), ["text", "action", "action", "text", "action", "add"]);
+    assert_eq!(
+        kinds(page_rows(id, &view)),
+        ["text", "action", "action", "toggle", "text", "action", "add"]
+    );
+}
+
+#[test]
+fn smb_row_tracks_folder() {
+    let cfg = rooted(FakeSettingsSource::default())
+        .with_array_len(library::SMB_FOLDERS, 1)
+        .with_text(&format!("{}.0", library::SMB_FOLDERS), ROOT);
+    let (drafts, folds) = (std::collections::HashMap::new(), HashSet::new());
+    let view = ctx(&cfg, &[], 0, &drafts, &folds);
+    let rows = page_rows(SectionId::new(LIBRARY, FOLDERS), &view);
+    assert!(rows.iter().any(|row| matches!(
+        row.control,
+        Control::ToggleAction { id: ActionId::ToggleSmbFolder(0), value: true }
+    )));
+    let excluded = page_rows(SectionId::new(LIBRARY, EXCLUDED), &view);
+    assert!(!excluded.iter().any(|row| matches!(row.control, Control::ToggleAction { .. })));
 }
 
 #[test]
@@ -286,4 +309,134 @@ fn everything_stays_locked() {
         row.control,
         Control::ActionBtn { id: ActionId::DeleteProfile(_), .. }
     )));
+}
+
+#[test]
+fn bulk_cache_in_library() {
+    let cfg = FakeSettingsSource::default();
+    let status = Status { pack: PackState::Available, ..Status::default() };
+    let runtime = RuntimeStatus { drawing: Some(&status), ..RuntimeStatus::default() };
+    let source = PlaceSource { runtime, ..place_source(&cfg) };
+    let has_bulk = |row: &Row| {
+        matches!(row.control, Control::ActionBtn { id: ActionId::PrepareAllDrawings, .. })
+    };
+    let library = source.place(LIBRARY);
+    let thumbs = library.sections.iter().find(|section| section.id.key == THUMBNAILS).unwrap();
+    assert_eq!(thumbs.rows().filter(|row| has_bulk(row)).count(), 1);
+    let wallpapers = source.place(super::super::place::WALLPAPERS);
+    assert!(!wallpapers.sections.iter().flat_map(Section::rows).any(has_bulk));
+    let hits = crate::i18n::with_language("en-US", || {
+        crate::frontend::settings::search_settings(tr(PREPARE_CACHE), &source)
+    });
+    let first = hits.first().expect("cache search result");
+    assert_eq!(first.tab, "library-thumbnails-and-repair");
+    let _ = &library;
+    assert!(first.live().is_none());
+    let old = crate::i18n::with_language("en-US", || {
+        crate::frontend::settings::search_settings("Prepare all wallpapers", &source)
+    });
+    assert!(old.iter().any(|result| result.setting.as_ref().is_some_and(has_bulk)));
+}
+
+#[test]
+fn bulk_needs_models() {
+    let status = Status::default();
+    let row = transition_cache(Some(&status));
+    assert!(matches!(row.control, Control::Static));
+    assert_eq!(row.desc, tr(super::super::DRAWING_PACK_INSTALL));
+}
+
+#[test]
+fn bulk_says_no_gpu() {
+    let status = Status {
+        pack: PackState::Invalid,
+        policy: crate::contracts::settings::drawing::PackPolicy {
+            issue: Some(crate::contracts::settings::drawing::PackIssue::GpuRequired),
+            ..Default::default()
+        },
+        ..Status::default()
+    };
+    let row = transition_cache(Some(&status));
+    assert!(matches!(row.control, Control::Static));
+    assert_eq!(row.desc, tr(super::super::wallpapers::NO_GPU_SAY));
+    let broken = Status { pack: PackState::Invalid, ..Status::default() };
+    assert_eq!(transition_cache(Some(&broken)).desc, tr(PACK_INVALID));
+}
+
+const EXCLUDE_ROW: &str = "settings-drawing-library-exclude-label";
+const REMOVE_DRAWING_ROW: &str = "settings-drawing-remove-drawing-label";
+const REMOVE_SUBJECT_ROW: &str = "settings-drawing-remove-subject-label";
+
+fn cached() -> Status {
+    Status { pack: PackState::Available, cache_bytes: 1 << 20, ..Status::default() }
+}
+
+fn thumbs_with(cfg: &FakeSettingsSource, status: &Status) -> Vec<Row> {
+    let runtime = RuntimeStatus { drawing: Some(status), ..RuntimeStatus::default() };
+    let source = PlaceSource { runtime, ..place_source(cfg) };
+    crate::i18n::with_language("en-US", || {
+        let library = source.place(LIBRARY);
+        let thumbs = library.sections.into_iter().find(|section| section.id.key == THUMBNAILS);
+        thumbs.expect("thumbnails").into_rows().collect()
+    })
+}
+
+fn titled<'a>(rows: &'a [Row], key: &'static str) -> Option<&'a Row> {
+    let title = crate::i18n::with_language("en-US", || tr(key));
+    rows.iter().find(|row| row.title == title)
+}
+
+#[test]
+fn exclude_menu_offered() {
+    let cfg = FakeSettingsSource::default().with_text(keys::drawing::LIBRARY_EXCLUDE, "drawing");
+    let rows = thumbs_with(&cfg, &cached());
+    let row = titled(&rows, EXCLUDE_ROW).expect("exclude row");
+    let Control::Dropdown { path, options, current, .. } = &row.control else { panic!("{row:?}") };
+    assert_eq!(path, keys::drawing::LIBRARY_EXCLUDE);
+    assert_eq!(current, "drawing");
+    let values: Vec<_> = options.iter().map(|(value, _)| value.as_str()).collect();
+    assert_eq!(values, ["", "drawing", "subject_first"]);
+}
+
+#[test]
+fn removals_offered() {
+    let rows = thumbs_with(&FakeSettingsSource::default(), &cached());
+    for (key, name) in [
+        (REMOVE_DRAWING_ROW, "clear-cache-side.drawing"),
+        (REMOVE_SUBJECT_ROW, "clear-cache-side.subject-first"),
+    ] {
+        let row = titled(&rows, key).expect("remove row");
+        let Control::ActionBtn { id, .. } = &row.control else { panic!("{row:?}") };
+        assert!(id.is_destructive(), "{key}");
+        assert_eq!(super::super::control_id::action_name(id), name);
+    }
+}
+
+#[test]
+fn removing_shows_progress() {
+    let status = Status {
+        phase: Phase::Preparing,
+        stage: crate::contracts::settings::drawing::stage::REMOVING.to_string(),
+        progress: 0.42,
+        completed: 7,
+        total: 9,
+        ..cached()
+    };
+    let rows = thumbs_with(&FakeSettingsSource::default(), &status);
+    let row = titled(&rows, "settings-drawing-library-label").expect("cache row");
+    assert!(row.desc.contains("Removing cached files"), "{}", row.desc);
+    assert!(row.desc.contains("42%"), "{}", row.desc);
+    assert!(!row.desc.contains("7/9"), "{}", row.desc);
+    assert!(matches!(row.control, Control::ActionBtn { id: ActionId::CancelDrawing, .. }));
+}
+
+#[test]
+fn cache_rows_translated() {
+    for language in crate::i18n::LANGUAGES {
+        crate::i18n::with_language(language.tag, || {
+            for key in [EXCLUDE_ROW, REMOVE_DRAWING_ROW, REMOVE_SUBJECT_ROW] {
+                assert!(!tr(key).is_empty(), "{} {key}", language.tag);
+            }
+        });
+    }
 }

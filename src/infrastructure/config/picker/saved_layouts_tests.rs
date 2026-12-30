@@ -3,8 +3,12 @@
 use serde_json::{Value, json};
 use skwd_config::keys::selector as sel;
 
+use super::saver::Writer;
 use super::*;
-use crate::contracts::picker::Mode;
+use crate::contracts::picker::{
+    LighthouseEdge, LighthouseLook, LighthousePreview, LighthouseScroll, LighthouseSlices,
+    LighthouseSwap, Mode,
+};
 use crate::contracts::settings::{ACTIVE_LAYOUT, PREMADES, Premade, SAVED_LAYOUTS, Stored};
 use skwd_config::keys::{filter_bar, general, system};
 use skwd_config::picker_layout;
@@ -37,8 +41,7 @@ const LEADING: [&str; 7] = [
 ];
 
 fn cfg(data: Value) -> Config {
-    let name = std::process::id();
-    let dir = std::env::temp_dir().join(format!("skwd_layouts_test_{name}"));
+    let dir = super::test_dir();
     Config {
         data,
         layout: None,
@@ -46,11 +49,15 @@ fn cfg(data: Value) -> Config {
         layout_cache: std::sync::OnceLock::new(),
         palette_previews: std::sync::OnceLock::new(),
         overview: crate::contracts::settings::OverviewMemo::default(),
-        config_path: dir.join("config.json"),
+        path: dir.join("config.json"),
+        state: super::state::PickerState::empty(dir.join("picker.json")),
         small: false,
         transient: true,
         writes: super::document::Writes::default(),
+        writer: Writer::Inline,
+        on_disk: super::document::OnDisk::default(),
         on_battery: false,
+        probes: super::document::HostProbes::default(),
     }
 }
 
@@ -371,11 +378,105 @@ fn failed_write_rejects() {
     conf.set_key(sel::VISIBLE_COUNT, json!(10));
     let blocker = std::env::temp_dir().join(format!("skwd_layouts_block_{}", std::process::id()));
     std::fs::write(&blocker, "").unwrap();
-    conf.config_path = blocker.join("config.json");
+    conf.path = blocker.join("config.json");
     conf.transient = false;
     let before = bytes(&conf);
     assert!(conf.switch_layout(0).is_err());
     assert!(conf.apply_premade(&PREMADES[1]).is_err());
     assert_eq!(bytes(&conf), before);
     std::fs::remove_file(&blocker).unwrap();
+}
+
+#[test]
+fn lighthouse_round_trip() {
+    let mut conf = seeded();
+    conf.set_key(sel::LIGHTHOUSE_EDGE, json!("left"));
+    conf.set_key(sel::LIGHTHOUSE_SLICES, json!("even"));
+    conf.set_key(sel::LIGHTHOUSE_SCROLL, json!("steps"));
+    conf.set_key(sel::LIGHTHOUSE_LOOK, json!("whip"));
+    conf.set_key(sel::LIGHTHOUSE_SWAP, json!("page"));
+    conf.set_key(sel::LIGHTHOUSE_PREVIEW, json!("everything"));
+    assert_eq!(conf.saved_layouts_view().changes, 6);
+    conf.add_layout("Laptop");
+    conf.switch_layout(0).unwrap();
+    assert!(conf.get(sel::LIGHTHOUSE_EDGE).is_none());
+    assert!(conf.get(sel::LIGHTHOUSE_SLICES).is_none());
+    assert!(conf.get(sel::LIGHTHOUSE_SCROLL).is_none());
+    assert_eq!(conf.lighthouse_scroll(), LighthouseScroll::Silk);
+    assert_eq!(conf.lighthouse_look(), LighthouseLook::Plain);
+    assert_eq!(conf.lighthouse_swap(), LighthouseSwap::Classic);
+    assert_eq!(conf.lighthouse_preview(), LighthousePreview::Selection);
+    conf.switch_layout(1).unwrap();
+    assert_eq!(conf.lighthouse_preview(), LighthousePreview::Everything);
+    assert_eq!(conf.lighthouse_look(), LighthouseLook::Whip);
+    assert_eq!(conf.lighthouse_swap(), LighthouseSwap::Page);
+    assert_eq!(conf.lighthouse_edge(), LighthouseEdge::Left);
+    assert_eq!(conf.lighthouse_slices(), LighthouseSlices::Even);
+    assert_eq!(conf.lighthouse_scroll(), LighthouseScroll::Steps);
+}
+
+#[test]
+fn lighthouse_premade_defaults() {
+    let premade = PREMADES.iter().find(|premade| premade.mode == Mode::Lighthouse).unwrap();
+    let mut conf = seeded();
+    conf.set_key(sel::LIGHTHOUSE_EDGE, json!("top"));
+    conf.set_key(sel::LIGHTHOUSE_SLICES, json!("few"));
+    conf.set_key(sel::LIGHTHOUSE_SCROLL, json!("cog"));
+    conf.set_key(sel::LIGHTHOUSE_LOOK, json!("cascade"));
+    conf.set_key(sel::LIGHTHOUSE_SWAP, json!("grow"));
+    conf.set_key(sel::LIGHTHOUSE_PREVIEW, json!("everything"));
+    conf.set_key(sel::LIGHTHOUSE_CARD_BORDER_WIDTH, json!(6));
+    conf.apply_premade(premade).unwrap();
+    assert_eq!(conf.str_path(sel::DISPLAY_MODE), "lighthouse");
+    assert_eq!(conf.lighthouse_edge(), LighthouseEdge::Bottom);
+    assert_eq!(conf.lighthouse_slices(), LighthouseSlices::Wide);
+    assert_eq!(conf.get(sel::LIGHTHOUSE_EDGE), Some(&json!("bottom")));
+    assert_eq!(conf.get(sel::LIGHTHOUSE_SLICES), Some(&json!("wide")));
+    assert_eq!(conf.lighthouse_scroll(), LighthouseScroll::Silk);
+    assert_eq!(conf.lighthouse_look(), LighthouseLook::Plain);
+    assert_eq!(conf.lighthouse_swap(), LighthouseSwap::Classic);
+    assert_eq!(conf.lighthouse_preview(), LighthousePreview::Selection);
+    let borders = skwd_config::borders::LIGHTHOUSE;
+    assert!(conf.get(borders.card.path()).is_none());
+    assert_eq!(conf.num_path(borders.card.path()), 2.5);
+    assert_eq!(conf.num_path(borders.selected.path()), 1.5);
+}
+
+#[test]
+fn late_failure_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, "").unwrap();
+    let writer = Writer::spawned();
+    let stall = || {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        writer.run(move || {
+            let _ = held.recv();
+        });
+        release
+    };
+    let mut conf = seeded();
+    conf.add_layout("Laptop");
+    conf.transient = false;
+    conf.path = blocker.join("config.json");
+    conf.save_through(writer);
+    let before = bytes(&conf);
+
+    let stalled = stall();
+    conf.switch_layout(0).unwrap();
+    assert_eq!(conf.failed_layout(), None, "still saving");
+    assert_ne!(bytes(&conf), before);
+    drop(stalled);
+    writer.drain();
+    assert_eq!(conf.failed_layout(), Some(FailedLayout::Rejected));
+    assert_eq!(bytes(&conf), before);
+
+    let stalled = stall();
+    conf.switch_layout(0).unwrap();
+    conf.set_key(sel::VISIBLE_COUNT, json!(10));
+    let edited = bytes(&conf);
+    drop(stalled);
+    writer.drain();
+    assert!(matches!(conf.failed_layout(), Some(FailedLayout::Unsaved(_))));
+    assert_eq!(bytes(&conf), edited);
 }

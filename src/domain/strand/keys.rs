@@ -46,6 +46,22 @@ pub enum Command {
     Remove,
 }
 
+impl Command {
+    pub const fn repeats(self) -> bool {
+        matches!(
+            self,
+            Self::Undo
+                | Self::Redo
+                | Self::Tab(_)
+                | Self::Nudge(_)
+                | Self::Detent(_)
+                | Self::Style(_)
+                | Self::Raise
+                | Self::Lower
+        )
+    }
+}
+
 pub fn command(chord: Chord, selected: bool) -> Option<Command> {
     let Chord { key, control, shift } = chord;
     if control {

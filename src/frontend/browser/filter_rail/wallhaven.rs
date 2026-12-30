@@ -139,7 +139,8 @@ pub(super) fn sections(browser: &Browser) -> Vec<Section> {
             .map(|(key, current)| HeadingAction {
                 key,
                 current,
-                message: (!current).then_some(BrowserMsg::ToggleResExact),
+                message: BrowserMsg::ToggleResExact,
+                enabled: !current,
             })
             .collect();
         sections.push(resolution);

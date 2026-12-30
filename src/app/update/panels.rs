@@ -1,28 +1,14 @@
 use iced::Task;
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, PaneScroll, Pending};
 
 pub(super) fn folder_menu_scroll(app: &mut App, dy: f32) -> Task<Message> {
-    let (model, _) = crate::app::view::filter_bar_geometry(
-        app,
-        app.scene.viewport.0,
-        app.scene.viewport.1,
-        crate::app::view::BarExtent::Expanded,
-    );
-    let count = match app.chrome.bar.menu {
-        Some(crate::frontend::ui::MenuKind::Folders) => app.library_session.folder_options.len(),
-        Some(crate::frontend::ui::MenuKind::Backends) => crate::frontend::ui::backend_menu_options(
-            app.theme.backends.as_deref(),
-            &crate::app::update::theme::wallpaper_theme_backend(app),
-        )
-        .len(),
-        None => 0,
-    };
-    let vis = count.min(model.menu_visible_rows);
-    let max =
-        count.saturating_sub(vis) as f32 * crate::frontend::ui::MENU_ROW_H * app.config.ui_scale();
+    let (width, height) = app.scene.viewport;
+    let extent = crate::app::view::BarExtent::Expanded;
+    let geometry = crate::app::view::filter_bar_geometry(app, width, height, extent);
+    let program = crate::app::view::filter_bar_program(app, width, height, geometry).0;
+    let max = program.menu_max_scroll();
     app.chrome.bar.menu_scroll.retarget((app.chrome.bar.menu_scroll.target + dy).clamp(0.0, max));
     app.chrome.bar.cache.clear();
     app.retick();
@@ -55,7 +41,7 @@ pub(super) fn toggle_settings(app: &mut App) -> Task<Message> {
     } else {
         app.panels.settings.open = true;
         super::settings_layouts::seed(app);
-        app.panels.settings.layouts = crate::frontend::settings::LayoutsUi::default();
+        app.panels.settings.premade = None;
         app.panels.settings.input_edit = None;
         app.panels.settings.keybind_capture = None;
         app.panels.settings.process_picker_open = false;
@@ -76,6 +62,8 @@ pub(super) fn toggle_settings(app: &mut App) -> Task<Message> {
         app.panels.settings.previous = None;
         app.panels.settings.pending = None;
         app.panels.settings.close_sections();
+        app.config.forget_probes();
+        app.check_we_assets();
         app.init_settings_inputs();
         app.call_tracked("wall.outputs", json!({}), Pending::Outputs);
         app.call_tracked("theme.backends", json!({}), Pending::ThemeBackends);
@@ -84,7 +72,6 @@ pub(super) fn toggle_settings(app: &mut App) -> Task<Message> {
         app.chrome.pane_scrolls.remove("settings");
     }
     app.retick();
-    app.invalidate_settings();
     Task::none()
 }
 

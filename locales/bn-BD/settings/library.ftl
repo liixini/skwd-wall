@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = পর্যবেক্ষকের অ�
 settings-library-watch-unknown-desc = এই ডেমন লাইব্রেরি পর্যবেক্ষণের অবস্থা জানায় না। skwd-walld হালনাগাদ বা পুনরায় চালু করুন।
 settings-library-watch-poll-failed-label = পোলিং একটি লাইব্রেরি ফোল্ডার পড়তে পারছে না
 settings-library-watch-poll-failed-desc = কনফিগার করা প্রতিটি লাইব্রেরি ফোল্ডার মাউন্ট করা ও পঠনযোগ্য কি না পরীক্ষা করুন। পোলিং { $interval } সেকেন্ড পর আবার চেষ্টা করবে।
-settings-library-watch-polling-label = পোলিং ফলব্যাক সক্রিয়
-settings-library-watch-polling-desc = { $count ->
-    [one] { $count }টি লাইব্রেরি ফোল্ডারে
-   *[other] মোট { $count }টি লাইব্রেরি ফোল্ডারে
-    } নেটিভ পর্যবেক্ষণ ব্যর্থ হয়েছে। প্রতি { $interval } সেকেন্ডে সর্বোচ্চ { $budget }টি এন্ট্রি পরীক্ষা করা হয়। সর্বশেষ সফল সমন্বয়: { $convergence }।
+settings-library-watch-polling-label = নিয়মিত পরীক্ষা চালু
+settings-library-watch-polling-desc = প্রতি { $interval } সেকেন্ডে সর্বোচ্চ { $budget }টি এন্ট্রি পরীক্ষা করা হয়। সর্বশেষ সফল সমন্বয়: { $convergence }।
 settings-library-watch-recovering-label = নেটিভ পর্যবেক্ষণ পুনরুদ্ধার হয়েছে
 settings-library-watch-recovering-desc = নেটিভ পর্যবেক্ষক আবার সক্রিয়। লাইব্রেরি হালনাগাদ ঘোষণার আগে একটি পূর্ণ হস্তান্তর স্ক্যান এখনও চলছে।
 settings-library-watch-unavailable-label = লাইব্রেরি পর্যবেক্ষণ অনুপলব্ধ
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] ভেতরে { $count }টি লুকানো
    *[other] ভেতরে { $count }টি লুকানো
     }
+settings-profiles-copy-name = { $name } কপি
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = কপি করুন
 settings-profiles-helm-desc = এটিকে সক্রিয় প্রোফাইল করে, তাই ঘূর্ণন আর সময়সূচি এটি মেনে চলে।
 settings-profiles-flag-desc = এই প্রোফাইলে একটি পিকার খোলে এবং সক্রিয় প্রোফাইল অপরিবর্তিত রাখে।

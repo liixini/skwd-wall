@@ -29,6 +29,7 @@ settings-sources-method-steam = Cliente Steam
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = Precisa do skwd-deck-steamworks e da Steam aberta
 settings-sources-method-steamcmd-hint = Precisa do steamcmd e de um login único
+settings-sources-we-assets-missing = Não encontrado, as cenas rodam sem efeitos
 settings-sources-unsplash-hint = Grátis em unsplash.com/developers
 settings-sources-pexels-hint = Grátis em pexels.com/api
 settings-sources-bing-hint = As últimas 8 imagens da página inicial

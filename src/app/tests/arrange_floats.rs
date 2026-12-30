@@ -4,9 +4,9 @@ use crate::app::{
     ENTRY_HEIGHT, ENTRY_PAD, SWATCH_CELL, SWATCH_STACK_GAP, rest_bottom, swatch_height,
 };
 use crate::domain::strand::{Rect, zone_top};
-use crate::frontend::arrange::{ArrangeMsg, Pointer, Target};
+use crate::frontend::arrange::{ArrangeMsg, Pointer, StudioMsg, Target};
 use crate::frontend::settings::{ActionId, SettingsMsg};
-use crate::frontend::strand::tokens::PLATE;
+use crate::frontend::ui::{Clause, MenuKind};
 use skwd_config::keys::filter_bar;
 use skwd_config::picker_layout::{
     Alignment, Component, LayoutProfile, Offset, Position, Reference, Size,
@@ -16,10 +16,8 @@ const LOWEST: (f32, f32) = (1366.0, 768.0);
 const TICK: f32 = 1.0 / 60.0;
 const SETTLE_TICKS: usize = 240;
 const FLOATS: [Target; 2] = [Target::Arrange, Target::Swatch];
-const HIT: f32 = PLATE.height / 2.0;
 const SCALES: [f32; 2] = [1.0, 1.5];
 const VIEWPORTS: [(f32, f32); 2] = [LOWEST, (1920.0, 1080.0)];
-const CORNERS: [(f32, f32); 4] = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (100.0, 100.0)];
 const NEW_KEYS: [&str; 8] = [
     filter_bar::SHOW_ARRANGE,
     filter_bar::SHOW_SWATCH,
@@ -43,19 +41,14 @@ fn edit(app: &mut App, message: ArrangeMsg) {
 }
 
 fn settle(app: &mut App) {
-    for _ in 0..SETTLE_TICKS {
-        crate::app::update::arrange::tick(app, TICK);
-        if app.panels.arrange.is_none() {
-            return;
-        }
-    }
+    run_frames(app, SETTLE_TICKS);
 }
 
 fn begin(viewport: (f32, f32)) -> App {
     open(app_at(viewport))
 }
 
-fn open(mut app: App) -> App {
+pub(super) fn open(mut app: App) -> App {
     let viewport = app.scene.viewport;
     let size = Size { width: viewport.0, height: viewport.1 };
     app.config.select_layout_output(Some(String::from("DP-1")), size);
@@ -75,7 +68,7 @@ fn open(mut app: App) -> App {
     app
 }
 
-fn point(app: &mut App, pointer: Pointer) {
+pub(super) fn point(app: &mut App, pointer: Pointer) {
     edit(app, ArrangeMsg::Pointer(pointer));
 }
 
@@ -106,11 +99,6 @@ fn grab(app: &App, target: Target) -> [f32; 2] {
     let rect = rect(app, target);
     let side = if target == Target::Arrange { rect.x + 2.0 } else { rect.right() - 2.0 };
     [side, rect.centre()[1]]
-}
-
-fn plate(app: &App, id: &str) -> [f32; 2] {
-    let plates = app.panels.arrange.as_ref().unwrap().editor.plates();
-    plates.iter().find(|(name, _)| name == id).map(|(_, rect)| rect.centre()).unwrap()
 }
 
 #[test]
@@ -146,7 +134,7 @@ fn strip_stacks_above() {
 }
 
 #[test]
-fn defaults_clear_thread() {
+fn defaults_stack_floats() {
     for viewport in VIEWPORTS {
         for scale in SCALES {
             for off in [false, true] {
@@ -154,16 +142,6 @@ fn defaults_clear_thread() {
                 app.config.set_key(skwd_config::keys::general::UI_SCALE, json!(scale));
                 app.config.set_key(filter_bar::SHOW_ARRANGE, json!(!off));
                 let app = open(app);
-                let session = app.panels.arrange.as_ref().unwrap();
-                let laid = session.editor.spool.laid.as_ref().unwrap();
-                let mut threads: Vec<Rect> =
-                    session.editor.plates().into_iter().map(|(_, rect)| rect).collect();
-                threads.extend(laid.plan.items.iter().filter(|placed| !placed.off).map(|placed| {
-                    let x = session.editor.spool.item_x(session.editor.now, placed.item)
-                        + placed.reach[0];
-                    let y = session.editor.spool.thread_at(x);
-                    Rect::new(x, y - HIT, placed.reach[1] - placed.reach[0], PLATE.height)
-                }));
                 let floats: Vec<Rect> = FLOATS
                     .into_iter()
                     .filter(|target| placement::present(&app.config, *target))
@@ -171,7 +149,6 @@ fn defaults_clear_thread() {
                     .collect();
                 for (at, float) in floats.iter().enumerate() {
                     assert!(float.bottom() <= zone_top(viewport.1), "{float:?}");
-                    assert!(threads.iter().all(|thread| !float.overlaps(*thread)), "{float:?}");
                     assert!(floats[at + 1..].iter().all(|other| !float.overlaps(*other)));
                 }
             }
@@ -216,20 +193,8 @@ fn strip_width_true() {
 }
 
 fn clicks(app: &App, at: [f32; 2]) -> bool {
-    use iced::advanced::clipboard::Null;
-    use iced::mouse::{Button, Cursor, Event as Mouse};
-    use iced_runtime::user_interface::{Cache, UserInterface};
     let view = crate::app::swatch_overlay(app).expect("strip");
-    let mut renderer = crate::frontend::headless::renderer(crate::frontend::ui::UI_FONT);
-    let screen = iced::Size::new(app.scene.viewport.0, app.scene.viewport.1);
-    let mut ui = UserInterface::build(view, screen, Cache::default(), &mut renderer);
-    let press = [
-        iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)),
-        iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
-    ];
-    let mut messages = Vec::new();
-    let cursor = Cursor::Available(iced::Point::new(at[0], at[1]));
-    let _ = ui.update(&press, cursor, &mut renderer, &mut Null, &mut messages);
+    let messages = super::view_clicks(view, app.scene.viewport, at);
     messages.iter().any(|message| matches!(message, Message::ToggleThemePanel))
 }
 
@@ -248,6 +213,18 @@ fn strip_click_edges() {
 }
 
 #[test]
+fn menu_hides_entry() {
+    let mut app = app_at(LOWEST);
+    let menus = [MenuKind::Folders, MenuKind::Backends, MenuKind::Clause(Clause::Sort)];
+    for menu in menus {
+        app.chrome.bar.menu = Some(menu);
+        assert!(!crate::app::view::entry_shown(&app, true, true), "{menu:?}");
+    }
+    app.chrome.bar.menu = None;
+    assert!(crate::app::view::entry_shown(&app, true, true));
+}
+
+#[test]
 fn entry_stays_under_editor() {
     let mut app = app_at(LOWEST);
     assert!(crate::app::view::entry_shown(&app, true, true));
@@ -260,51 +237,32 @@ fn entry_stays_under_editor() {
     assert!(!crate::app::view::entry_shown(&app, true, true));
 }
 
+#[test]
+fn floats_leave_for_peek() {
+    let mut app = app_at(LOWEST);
+    assert!(crate::app::swatch_overlay(&app).is_some());
+    assert!(crate::app::view::floats_shown(&app, true, true));
+    app.scene.peek(true);
+    assert!(!crate::app::view::floats_shown(&app, true, true));
+    assert!(!crate::app::view::entry_shown(&app, true, true));
+}
+
+#[test]
+fn fullscreen_drops_swatch() {
+    let mut app = app_at(LOWEST);
+    for (mode, shown) in
+        [("slices", true), ("lighthouse", false), ("crescents", false), ("bias", false)]
+    {
+        app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!(mode));
+        assert_eq!(crate::app::swatch_overlay(&app).is_some(), shown, "{mode}");
+    }
+}
+
 fn place_at(app: &mut App, target: Target, corner: (f32, f32)) {
     let (enabled, x, y) = placement::position_keys(target);
     app.config.set_key(enabled, json!(true));
     app.config.set_key(x, json!(corner.0));
     app.config.set_key(y, json!(corner.1));
-}
-
-#[test]
-fn toolbar_clears_plate() {
-    for target in FLOATS {
-        for corner in CORNERS {
-            let mut app = app_at(LOWEST);
-            place_at(&mut app, target, corner);
-            let mut app = open(app);
-            app.panels.arrange.as_mut().unwrap().editor.select(target);
-            settle(&mut app);
-            let plate = rect(&app, target);
-            let plates = app.panels.arrange.as_ref().unwrap().editor.plates();
-            let tools: Vec<_> = plates.iter().filter(|(id, _)| id.starts_with("tool:")).collect();
-            assert_eq!(tools.len(), 2, "{target:?} {corner:?}");
-            for (id, tool) in tools {
-                assert!(!plate.overlaps(*tool), "{id} {target:?} {corner:?} {plate:?} {tool:?}");
-                assert!(tool.x >= 0.0 && tool.right() <= LOWEST.0, "{id} {tool:?}");
-                assert!(tool.y >= 0.0 && tool.bottom() <= LOWEST.1, "{id} {tool:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn thread_clears_floats() {
-    let viewport = VIEWPORTS[1];
-    let mut app = app_at(viewport);
-    for target in FLOATS {
-        place_at(&mut app, target, (50.0, 96.0));
-    }
-    let app = open(app);
-    let editor = &app.panels.arrange.as_ref().unwrap().editor;
-    let spans = &editor.spool.laid.as_ref().unwrap().spans;
-    assert!(!spans.is_empty());
-    for (id, plate) in editor.plates() {
-        for target in FLOATS {
-            assert!(!plate.overlaps(rect(&app, target)), "{id} {target:?}");
-        }
-    }
 }
 
 fn stored(app: &App) -> serde_json::Map<String, Value> {
@@ -345,8 +303,8 @@ fn reset_unsets_floats() {
     drag(&mut app, from, [900.0, 200.0]);
     let moved = rect(&app, Target::Arrange);
     click(&mut app, moved.centre());
-    let reset = plate(&app, "tool:Reset");
-    click(&mut app, reset);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Reset));
+    settle(&mut app);
     let values = stored(&app);
     for key in NEW_KEYS {
         assert!(!values.contains_key(key), "{key}");
@@ -399,17 +357,9 @@ fn theme_off_drops_strip() {
     assert!(!placement::present(&app.config, Target::Swatch));
     assert!(placement::present(&app.config, Target::Arrange));
     edit(&mut app, ArrangeMsg::Begin);
-    let session = app.panels.arrange.as_ref().unwrap();
-    let beads: Vec<&str> = session
-        .editor
-        .board
-        .shelves
-        .iter()
-        .flat_map(|shelf| &shelf.beads)
-        .map(|bead| bead.id.as_str())
-        .collect();
-    assert!(!beads.contains(&"swatch"));
-    assert!(beads.contains(&"arrange"));
+    let targets = app.panels.arrange.as_ref().unwrap().editor.targets();
+    assert!(!targets.contains(&Target::Swatch));
+    assert!(targets.contains(&Target::Arrange));
 }
 
 #[test]
@@ -420,7 +370,7 @@ fn settings_open_when_off() {
     let _ = update(&mut app, Message::Settings(off));
     assert!(!placement::present(&app.config, Target::Arrange));
     assert!(!crate::app::view::entry_shown(&app, true, true));
-    let run = SettingsMsg::Run(ActionId::ArrangePicker);
+    let run = SettingsMsg::Run(ActionId::OpenStudio(filter_bar::VISUAL_STYLE.to_owned()));
     let _ = update(&mut app, Message::Settings(run));
     assert!(app.panels.arrange.is_some());
     assert!(!app.panels.settings.open);
@@ -456,8 +406,7 @@ fn placement_survives_reload() {
     edit(&mut app, ArrangeMsg::Done);
     settle(&mut app);
     assert!(app.panels.arrange.is_none());
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     let mut reloaded = app_at(LOWEST);
     reloaded.config = Config::from_data(saved);
     let size = Size { width: LOWEST.0, height: LOWEST.1 };
@@ -473,8 +422,7 @@ fn percent_placement_reloads() {
     app.config.set_key(x, json!(50));
     app.config.set_key(y, json!(25));
     app.config.persist();
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     let mut reloaded = app_at(LOWEST);
     reloaded.config = Config::from_data(saved);
     let placed = rect(&reloaded, Target::Swatch);
@@ -512,23 +460,6 @@ fn offset_clamps_smaller_screen() {
 }
 
 #[test]
-fn hide_then_undo() {
-    let mut app = begin(LOWEST);
-    let from = grab(&app, Target::Swatch);
-    click(&mut app, from);
-    let hide = plate(&app, "tool:Hide");
-    click(&mut app, hide);
-    assert!(!placement::present(&app.config, Target::Swatch));
-    let session = app.panels.arrange.as_ref().unwrap();
-    assert!(!session.editor.targets().contains(&Target::Swatch));
-    assert_eq!(session.history.entries().len(), 2);
-    edit(&mut app, ArrangeMsg::Undo);
-    settle(&mut app);
-    assert!(placement::present(&app.config, Target::Swatch));
-    assert!(app.panels.arrange.as_ref().unwrap().editor.targets().contains(&Target::Swatch));
-}
-
-#[test]
 fn reset_restores_placement() {
     let mut app = begin(LOWEST);
     let start = rect(&app, Target::Arrange);
@@ -538,8 +469,8 @@ fn reset_restores_placement() {
     let moved = rect(&app, Target::Arrange);
     assert_ne!(moved, start);
     click(&mut app, moved.centre());
-    let reset = plate(&app, "tool:Reset");
-    click(&mut app, reset);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Reset));
+    settle(&mut app);
     assert_eq!(rect(&app, Target::Arrange), start);
     assert_eq!(rect(&app, Target::Swatch), other);
 }
@@ -557,32 +488,6 @@ fn cancel_restores_keys() {
     assert_eq!(rect(&app, Target::Swatch), start);
 }
 
-#[test]
-fn display_review_fits() {
-    let mut app = begin(LOWEST);
-    let from = grab(&app, Target::Arrange);
-    drag(&mut app, from, [LOWEST.0 - 10.0, LOWEST.1 - 10.0]);
-    let smaller = crate::contracts::daemon::OutputStatus {
-        name: String::from("DP-2"),
-        target: String::from("DP-2"),
-        connected: true,
-        width: 800,
-        height: 600,
-        logical_width: 800,
-        logical_height: 600,
-        ..crate::contracts::daemon::OutputStatus::default()
-    };
-    app.daemon.output_statuses.push(smaller);
-    edit(&mut app, ArrangeMsg::OpenDisplays);
-    edit(&mut app, ArrangeMsg::ReviewDisplay(String::from("DP-2")));
-    edit(&mut app, ArrangeMsg::FitDisplay);
-    let session = app.panels.arrange.as_ref().unwrap();
-    let review = session.display_copy.as_ref().unwrap().review.as_ref().unwrap();
-    let placed = review.view.after.arrange.expect("arrange plate");
-    assert!(placed.x + placed.width <= 800.0 && placed.y + placed.height <= 600.0, "{placed:?}");
-    assert!(review.view.after.swatch.is_some());
-}
-
 const OUT: &str = "SKWD_FLOATS_OUT";
 
 fn shoot(app: &App, out: &str, name: &str) {
@@ -596,7 +501,8 @@ fn shoot(app: &App, out: &str, name: &str) {
 #[test]
 #[ignore = "manual offscreen render of the floating controls"]
 fn render_floats() {
-    let out = std::env::var(OUT).expect(OUT);
+    let [out] = crate::infrastructure::tool_env::tool_env([OUT]);
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Latin);
     let mut app = app_at(LOWEST);
     std::sync::Arc::make_mut(&mut app.scene.render).vis = 1.0;
     shoot(&app, &out, "picker-default");
@@ -625,11 +531,6 @@ fn render_floats() {
     shoot(&app, &out, "editor-arrange-selected");
     drag(&mut app, from, [1200.0, 140.0]);
     shoot(&app, &out, "editor-moved");
-    let at = rect(&app, Target::Arrange).centre();
-    click(&mut app, at);
-    let hide = plate(&app, "tool:Hide");
-    click(&mut app, hide);
-    shoot(&app, &out, "editor-arrange-hidden");
 }
 
 #[test]

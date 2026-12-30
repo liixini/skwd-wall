@@ -1,8 +1,9 @@
+use crate::frontend::ui::probe::scoped;
 use iced::widget::container;
 use iced::{Alignment, Element, Length, Padding};
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::controls::Surface;
+use super::super::{App, LibraryLoad, Message, TOAST_MS, empty_library_hint};
 
 const EMPTY_FOLDER_KEY: &str = "status-library-folder-empty";
 
@@ -27,9 +28,8 @@ pub(super) fn library_hint(app: &App) -> Option<Element<'_, Message>> {
             app.config.ui_scale(),
             &app.theme.palette,
         );
-        return Some(
-            container(chip).width(Length::Fill).align_x(Alignment::Center).padding(16).into(),
-        );
+        let chip = container(chip).width(Length::Fill).align_x(Alignment::Center).padding(16);
+        return Some(scoped(Surface::Playlists.key(), chip));
     }
     let folder = &app.library_session.filters.folder;
     let empty_source = app.library_session.filtered.is_empty()
@@ -101,6 +101,17 @@ pub(super) fn hud_layer(app: &App) -> Option<Element<'_, Message>> {
     })
 }
 
+fn lighthouse_plate(app: &App, msg: &str) -> Option<crate::frontend::ui::ToastPlate> {
+    app.scene.lighthouse_dial()?;
+    let (width, height) = app.scene.viewport;
+    Some(crate::frontend::ui::toast_plate(
+        app.config.lighthouse_edge(),
+        iced::Size::new(width, height),
+        app.config.ui_scale(),
+        msg,
+    ))
+}
+
 pub(super) fn toast_layer(app: &App) -> Option<Element<'_, Message>> {
     let (msg, since) = app.runtime_state.toast.as_ref()?;
     let elapsed = app.runtime_state.last_tick.unwrap_or(*since).duration_since(*since).as_millis();
@@ -111,6 +122,14 @@ pub(super) fn toast_layer(app: &App) -> Option<Element<'_, Message>> {
     let fade_ms = app.motion_profile().duration_ms(crate::frontend::animation::MotionTier::Slow);
     let alpha = (remaining / fade_ms).min(1.0);
     let pal = app.theme.palette;
+    if let Some(plate) = lighthouse_plate(app, msg) {
+        let view = crate::frontend::ui::toast_canvas(
+            plate,
+            alpha.min(app.toast_rise()),
+            &app.theme.palette,
+        );
+        return Some(iced::widget::canvas(view).width(Length::Fill).height(Length::Fill).into());
+    }
     let toast_max = (app.scene.viewport.0 * 0.8).clamp(160.0, 500.0);
     let toast = container(
         iced::widget::text(msg.clone())

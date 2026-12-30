@@ -1,14 +1,22 @@
 use std::sync::Arc;
 
-use crate::frontend::animation::{MotionProfile, MotionTier};
-use crate::frontend::scene::layout::{ExtraParams, GridParams, HexParams, Mode, SliceParams};
+use crate::frontend::animation::{MotionProfile, MotionTier, spring_duration_ms};
+use crate::frontend::scene::glide::SPEED_CAP;
+use crate::frontend::scene::layout::{
+    ExtraParams, GridParams, HexParams, Mode, SliceParams, wall_group,
+};
+use crate::frontend::scene::lighthouse::DETENT;
 use crate::frontend::scene::{LaunchAnim, Transition};
 
 use super::super::FrameDemand;
 use super::layout_helpers::{center_layout, clamp_inset};
 use super::model::SceneCore;
+use super::nest_state::nest_spec;
 
+pub(crate) const WALL_BAR_GAP: f32 = 8.0;
 const FRAME_SHOWN_REASON: &str = "frame_shown";
+const SHARP_REASON: &str = "sharp";
+const RING_REST: f32 = 0.001;
 
 impl SceneCore {
     pub fn set_direct_thumbnails(&mut self, direct: bool) {
@@ -20,8 +28,17 @@ impl SceneCore {
             (0.05 / self.xp.depth.spacing.max(self.xp.depth.width).max(1.0))
                 .max(self.camera.target.abs() * f32::EPSILON)
         } else {
-            0.05
+            self.lighthouse_precision().unwrap_or(0.05)
         }
+    }
+
+    pub(super) fn camera_cap(&self) -> f32 {
+        let scrolled = match self.mode {
+            Mode::Lighthouse => self.lighthouse.presence_settled(),
+            Mode::Crescents => true,
+            _ => false,
+        };
+        if scrolled { SPEED_CAP } else { f32::INFINITY }
     }
 
     pub(super) fn camera_settled(&self) -> bool {
@@ -64,9 +81,14 @@ impl SceneCore {
                 profile.duration_ms(MotionTier::Standard) * 100.0 / self.xp_target.collection.speed
             }
             Mode::Grid => profile.duration_ms(MotionTier::Slow),
+            Mode::Lighthouse => spring_duration_ms(DETENT.omega),
+            Mode::Crescents | Mode::Bias => spring_duration_ms(nest_spec(self.mode).omega),
             _ => profile.duration_ms(MotionTier::Standard),
         };
         profile.retime_spring_override(&mut self.camera, navigation_ms * scale);
+        if let Some(glide) = self.lighthouse.glide.as_mut() {
+            glide.retime(scale);
+        }
         profile.retime_spring_override(
             &mut self.card.tag_open,
             profile.duration_ms(MotionTier::Fast) * scale,
@@ -185,7 +207,7 @@ impl SceneCore {
             "transition"
         } else if self.frame_shown.is_some() {
             FRAME_SHOWN_REASON
-        } else if !self.motion.entrance.settled() {
+        } else if !self.motion.entrance.settled() || !self.motion.chrome_entrance.settled() {
             "entrance"
         } else if !self.collection_open.settled() {
             "collection_open"
@@ -225,12 +247,25 @@ impl SceneCore {
             "sandy_lod"
         } else if let Some(reason) = self.hand_reason() {
             reason
+        } else if let Some(reason) = self.lighthouse_reason() {
+            reason
+        } else if let Some(reason) = self.nest_reason() {
+            reason
+        } else if let Some(reason) = self.exit_reason() {
+            reason
+        } else if let Some(reason) = self.peek_reason() {
+            reason
+        } else if !self.sharp_settled() {
+            SHARP_REASON
         } else {
             "none"
         }
     }
 
     pub fn frame_demand(&self) -> FrameDemand {
+        if self.motion.cards_held || self.stilled() {
+            return self.held_demand();
+        }
         let mut demand = FrameDemand::Idle;
         if self.motion.needs_frame
             || (self.render.placeholders && !self.hidden())
@@ -241,6 +276,7 @@ impl SceneCore {
         if !self.card.fades.is_empty()
             || !self.motion.visibility.settled()
             || (!self.motion.entrance.settled() && self.motion.launch_anim == LaunchAnim::Fade)
+            || !self.motion.chrome_entrance.settled()
             || !self.sandy.hero_fade.settled()
         {
             demand = FrameDemand::Preview;
@@ -271,6 +307,11 @@ impl SceneCore {
             || !self.card.filter_old.is_empty()
             || !self.card.filter_in.is_empty()
             || self.hand_animating()
+            || self.lighthouse_reason().is_some()
+            || self.nest_reason().is_some()
+            || self.exit_reason().is_some()
+            || self.peek_reason().is_some()
+            || !self.sharp_settled()
         {
             demand = FrameDemand::Motion;
         }
@@ -278,6 +319,18 @@ impl SceneCore {
             demand = FrameDemand::Direct;
         }
         demand
+    }
+
+    fn held_demand(&self) -> FrameDemand {
+        if self.exit_reason().is_some() || (self.stilled() && !self.card.flip.settled()) {
+            FrameDemand::Motion
+        } else if !self.motion.chrome_entrance.settled() {
+            FrameDemand::Preview
+        } else if self.motion.needs_frame {
+            FrameDemand::Passive
+        } else {
+            FrameDemand::Idle
+        }
     }
 
     pub fn is_animating(&self) -> bool {
@@ -307,12 +360,32 @@ impl SceneCore {
 
     pub fn await_window(&mut self) {
         self.motion.entrance.snap(self.motion.open_fade_from);
+        self.motion.chrome_entrance.snap(self.motion.open_fade_from);
         self.motion.entrance_pending = false;
+        self.motion.window_pending = true;
+    }
+
+    pub fn cards_held(&self) -> bool {
+        self.motion.cards_held
+    }
+
+    pub fn hold_cards(&mut self, held: bool) {
+        self.motion.cards_held = held;
+        self.motion.needs_frame = true;
     }
 
     pub fn begin_open_fade(&mut self) {
+        self.motion.window_pending = false;
+        self.motion.peek.snap(0.0);
+        if self.mode == Mode::Lighthouse {
+            self.start_lighthouse_opening();
+        }
+        if self.mode.nests() {
+            self.start_nest_opening();
+        }
         if self.motion.launch_anim == LaunchAnim::None || self.motion.open_fade_ms <= 0.0 {
             self.motion.entrance.snap(1.0);
+            self.motion.chrome_entrance.snap(1.0);
             self.motion.entrance_pending = false;
             self.motion.needs_frame = true;
             return;
@@ -323,8 +396,14 @@ impl SceneCore {
             .override_spring(self.motion.open_fade_from, self.motion.open_fade_ms.max(35.0));
         spr.snap(self.motion.open_fade_from);
         self.motion.entrance = spr;
+        self.motion.chrome_entrance = spr;
         self.motion.entrance_pending = true;
         self.motion.needs_frame = true;
+    }
+
+    pub fn replay_opening(&mut self) {
+        self.begin_open_fade();
+        self.start_pending_entrance();
     }
 
     pub fn set_launch_animation(&mut self, kind: &str) {
@@ -332,7 +411,15 @@ impl SceneCore {
     }
 
     pub(super) fn start_pending_entrance(&mut self) {
-        if self.motion.entrance_pending {
+        self.release_lighthouse_opening();
+        if !self.motion.entrance_pending {
+            return;
+        }
+        if self.motion.chrome_entrance.target < 1.0 {
+            self.motion.chrome_entrance.retarget(1.0);
+            self.motion.needs_frame = true;
+        }
+        if !self.motion.cards_held {
             self.motion.entrance_pending = false;
             self.motion.entrance.retarget(1.0);
             self.motion.needs_frame = true;
@@ -345,8 +432,10 @@ impl SceneCore {
             return;
         }
         self.motion.open_fade_from = from;
-        if !self.motion.entrance.settled() && self.motion.entrance.x < from {
-            self.motion.entrance.x = from;
+        for spring in [&mut self.motion.entrance, &mut self.motion.chrome_entrance] {
+            if !spring.settled() && spring.x < from {
+                spring.x = from;
+            }
         }
     }
 
@@ -356,25 +445,44 @@ impl SceneCore {
             return;
         }
         self.motion.open_fade_ms = ms;
-        if !self.motion.entrance.settled() {
+        if ms <= 0.0 && !self.motion.entrance.settled() {
+            self.motion.entrance_pending = false;
+        }
+        for spring in [&mut self.motion.entrance, &mut self.motion.chrome_entrance] {
+            if spring.settled() {
+                continue;
+            }
             if ms <= 0.0 {
-                self.motion.entrance.snap(1.0);
-                self.motion.entrance_pending = false;
+                spring.snap(1.0);
             } else {
-                let mut spr =
-                    self.motion.profile.override_spring(self.motion.entrance.x, ms.max(35.0));
+                let mut spr = self.motion.profile.override_spring(spring.x, ms.max(35.0));
                 spr.retarget(1.0);
-                self.motion.entrance = spr;
+                *spring = spr;
             }
         }
     }
 
+    #[cfg(test)]
     pub fn open_fade(&self) -> f32 {
         (self.motion.entrance.x * self.motion.visibility.value()).clamp(0.0, 1.0)
     }
 
     pub fn open_fade_settled(&self) -> bool {
-        self.motion.entrance.settled() && self.motion.visibility.settled()
+        !self.motion.cards_held && !self.motion.entrance_pending && self.fades_settled()
+    }
+
+    pub(super) fn fades_settled(&self) -> bool {
+        self.motion.entrance.settled()
+            && self.motion.chrome_entrance.settled()
+            && self.motion.visibility.settled()
+    }
+
+    pub fn chrome_open_fade(&self) -> f32 {
+        (self.motion.chrome_entrance.x * self.motion.visibility.value()).clamp(0.0, 1.0)
+    }
+
+    pub fn opening_settled(&self) -> bool {
+        !self.motion.window_pending && !self.motion.entrance_pending && self.open_fade_settled()
     }
 
     #[cfg(test)]
@@ -409,9 +517,27 @@ impl SceneCore {
         self.motion.needs_frame = true;
     }
 
+    pub fn set_filter_bar_rail(&mut self, rail: Option<(f32, f32)>) {
+        if self.filter_bar_rail == rail {
+            return;
+        }
+        let before = self.grid_capacity().0;
+        self.filter_bar_rail = rail;
+        if self.mode == Mode::Grid && self.grid_capacity().0 != before {
+            self.begin_transition(0, [0.5, 0.5]);
+        }
+        self.motion.needs_frame = true;
+    }
+
     pub fn wall_composition_center(&self) -> (f32, f32) {
         let (vw, vh) = self.viewport;
-        let gap = 8.0 * self.motion.scale;
+        let gap = WALL_BAR_GAP * self.motion.scale;
+        if let Some((rail, fade)) = self.filter_bar_rail {
+            let span = self.effective_grid_params().total_w();
+            let group = wall_group(vw, rail, gap, span, fade);
+            let centre = group.grid_left + span * 0.5;
+            return (if self.reading_rtl { vw - centre } else { centre }, vh * 0.5);
+        }
         match self.filter_bar_footprint {
             Some((true, bar_w, _)) => {
                 let shift = if self.reading_rtl { -(bar_w + gap) } else { bar_w + gap };
@@ -446,7 +572,13 @@ impl SceneCore {
             Mode::Slices => self.sp_target.topology_differs(&sp),
             Mode::Grid => self.gp_target.topology_differs(&gp),
             Mode::Hex => self.hp_target.topology_differs(&hp),
-            Mode::Sandy | Mode::Hand | Mode::Depth | Mode::Collection => false,
+            Mode::Sandy
+            | Mode::Hand
+            | Mode::Depth
+            | Mode::Collection
+            | Mode::Lighthouse
+            | Mode::Crescents
+            | Mode::Bias => false,
         };
         if animate && topology_changed {
             self.begin_transition(0, [0.5, 0.5]);
@@ -470,8 +602,17 @@ impl SceneCore {
             self.gp = gp;
             self.hp = hp;
             self.xp = *xp;
+            self.card.widths.clear();
+        }
+        let current = self.current;
+        for (idx, spring) in &mut self.card.widths {
+            spring.retarget(if *idx == current { sp.expanded_w } else { sp.slice_w });
         }
         self.motion.needs_frame = true;
+    }
+
+    pub fn params_target(&self) -> (SliceParams, GridParams, HexParams, ExtraParams) {
+        (self.sp_target, self.gp_target, self.hp_target, self.xp_target)
     }
 
     pub fn set_grid_params(&mut self, gp: GridParams, animate: bool) {
@@ -512,6 +653,7 @@ impl SceneCore {
             return;
         }
         self.mode = mode;
+        self.stop_streams();
         self.collection_open.snap(0.0);
         self.collection_card = None;
         self.retime_shared_motion();
@@ -533,6 +675,19 @@ impl SceneCore {
         self.hand.deal = None;
         self.hand.lift.clear();
         self.hand.drag = None;
+        self.lighthouse.entries.clear();
+        self.lighthouse.list.clear();
+        self.lighthouse.glide = None;
+        self.nest.list.clear();
+        self.nest.picked = None;
+        self.release_sharp();
+        self.reset_exit();
+        if mode == Mode::Lighthouse {
+            self.start_lighthouse_opening();
+        }
+        if mode.nests() {
+            self.start_nest_opening();
+        }
         self.motion.needs_frame = true;
     }
 
@@ -561,5 +716,9 @@ impl SceneCore {
 
     pub(crate) fn sandy_ring_engaged(&self) -> bool {
         self.sandy.swirl.target > 0.5 || self.sandy.swirl.x > 0.02
+    }
+
+    pub(super) fn sandy_ring_quiet(&self) -> bool {
+        self.sandy.swirl.target < 0.5 && self.sandy.swirl.x < RING_REST
     }
 }

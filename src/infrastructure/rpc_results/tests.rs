@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use super::common::{DecodeError, DecodeResult};
 use super::*;
 use crate::contracts::browser::DownloadResponse;
 use crate::contracts::daemon::TaskState;
@@ -483,4 +484,48 @@ fn widget_desk_shape() {
     assert_eq!(desk.outputs[0].fill, "fit");
     assert!(desk.outputs[0].background.blur);
     assert!(decode_widget_desk(&json!({"scene": {"widgets": "none"}})).is_err());
+}
+
+#[test]
+fn forgotten_shape() {
+    envelope_contract(json!({"forgotten": true}), decode_forgotten);
+    assert!(!decode_forgotten(&json!({"forgotten": false})).unwrap());
+    assert!(decode_forgotten(&json!({})).is_err());
+}
+
+#[test]
+fn outputs_carry_position() {
+    let outputs = decode_outputs(&json!({
+        "outputs": [{"name": "DP-1", "position": [2560, -120]}, {"name": "DP-2"}]
+    }))
+    .unwrap();
+    assert_eq!(outputs.outputs[0].position, Some((2560, -120)));
+    assert!(outputs.outputs[1].position.is_none());
+}
+
+#[test]
+fn random_dealt_decodes() {
+    let sent = wall_proto::random_deal::DealtKeys {
+        keys: ["static:a.png".to_string()].into(),
+        on_screen: Some("static:a.png".to_string()),
+    };
+    assert_eq!(decode_random_dealt(&json!(sent)).unwrap(), sent);
+}
+
+#[test]
+fn transition_pair_shape() {
+    let pair = decode_transition_pair(&json!({
+        "from": {"state": "ready", "analysis": "/c/a.json", "source": "/w/a.png"},
+        "to": {"state": "unready", "reason": "not_prepared"}
+    }))
+    .unwrap();
+    let ready = wall_proto::transitions::Prepared {
+        analysis: "/c/a.json".into(),
+        source: "/w/a.png".into(),
+    };
+    assert_eq!(pair.from, wall_proto::transitions::PairSide::Ready(ready));
+    let unprepared = wall_proto::transitions::Reason::NotPrepared;
+    assert_eq!(pair.to, wall_proto::transitions::PairSide::Unready { reason: unprepared });
+    assert!(decode_transition_pair(&json!({"from": {"state": "ready"}})).is_err());
+    assert!(decode_transition_pair(&json!([])).is_err());
 }

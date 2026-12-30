@@ -7,8 +7,8 @@ settings-library-watch-unknown-label = 監視の状態を取得できません
 settings-library-watch-unknown-desc = このデーモンはライブラリ監視の状態を報告しません。skwd-walld を更新または再起動してください。
 settings-library-watch-poll-failed-label = ポーリングでライブラリフォルダーを読み取れません
 settings-library-watch-poll-failed-desc = 設定したすべてのライブラリフォルダーがマウントされていて読み取り可能か確認してください。ポーリングは { $interval } 秒後に再試行します。
-settings-library-watch-polling-label = ポーリングによる代替監視が有効
-settings-library-watch-polling-desc = { $count } 個のライブラリフォルダーでネイティブ監視に失敗しました。{ $interval } 秒ごとに最大 { $budget } 件のエントリを確認します。最後に同期に成功した時刻: { $convergence }。
+settings-library-watch-polling-label = 定期確認が有効
+settings-library-watch-polling-desc = { $interval } 秒ごとに最大 { $budget } 件のエントリを確認します。最後に同期に成功した時刻: { $convergence }。
 settings-library-watch-recovering-label = ネイティブ監視が回復しました
 settings-library-watch-recovering-desc = ネイティブ監視が再び有効になりました。ライブラリを最新と判断する前に、引き継ぎのための完全スキャンを実行中です。
 settings-library-watch-unavailable-label = ライブラリの監視を利用できません
@@ -41,6 +41,8 @@ settings-profiles-mixed = 中は混在
 settings-profiles-hidden-inside = { $count ->
    *[other] 内部に { $count } 件非表示
     }
+settings-profiles-copy-name = { $name } のコピー
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = コピー
 settings-profiles-helm-desc = これを有効なプロファイルにし、ローテーションとスケジュールが従います。
 settings-profiles-flag-desc = このプロファイルでピッカーを一度だけ開き、有効なプロファイルは変えません。

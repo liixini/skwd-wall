@@ -5,6 +5,7 @@ use futures_channel::mpsc::UnboundedSender;
 use iced::widget::canvas;
 
 use crate::contracts::preview::{UploadQueue, compressed_thumbnails};
+use crate::contracts::rendering::SharedCompiler;
 use crate::domain::library::catalog::{Catalog, Wallpaper, WallpaperKind};
 use crate::frontend::animation::{MotionProfile, MotionTier, Tween};
 use crate::frontend::browser::{Browser, Source};
@@ -24,6 +25,7 @@ pub(crate) struct BrowserWallState {
     pub(crate) atlas: Option<AtlasMap>,
     pub(crate) decoder: DecodePool,
     pub(crate) uploads: UploadQueue,
+    pub(crate) compiler: SharedCompiler,
     pub(crate) chrome_cache: canvas::Cache,
     pub(crate) decoder_was_busy: bool,
     base_grid: GridParams,
@@ -40,6 +42,7 @@ impl BrowserWallState {
         wake: UnboundedSender<Wake>,
     ) -> Self {
         let uploads: UploadQueue = Arc::new(Mutex::new(Vec::new()));
+        let compiler: SharedCompiler = Arc::new(wake.clone());
         let decoder = DecodePool::start(uploads.clone(), wake, 2);
         let mut scene = SceneCore::new(Mode::Grid, sp, base_grid, hp, xp);
         scene.set_motion_profile(motion);
@@ -52,6 +55,7 @@ impl BrowserWallState {
             atlas: Some(AtlasMap::with_budget(768, browser_budget(compressed_thumbnails()))),
             decoder,
             uploads,
+            compiler,
             chrome_cache: canvas::Cache::new(),
             decoder_was_busy: false,
             base_grid,
@@ -68,7 +72,7 @@ impl BrowserWallState {
             gap_x: self.base_grid.gap_x,
             gap_y: self.base_grid.gap_y,
             corner_radius: self.base_grid.corners.sizes[0],
-            border_width: self.base_grid.border_width,
+            border_width: self.base_grid.borders.selected,
         }
     }
 
@@ -106,7 +110,7 @@ impl BrowserWallState {
         grid.thumb_w = (width - (cols - 1.0) * grid.gap_x) / cols;
         grid.thumb_h = (height - (rows - 1.0) * grid.gap_y) / rows;
         grid.corners = grid.corners.scaled(fit);
-        grid.border_width *= fit;
+        grid.borders = grid.borders.scaled(fit);
         self.scene.set_grid_params(grid, false);
         self.scene.touch();
     }
@@ -201,10 +205,9 @@ pub(crate) struct SourceBrowserState {
 }
 
 impl SourceBrowserState {
-    #[allow(clippy::large_types_passed_by_value)]
     pub(crate) fn new(
         motion: MotionProfile,
-        layout: (SliceParams, GridParams, HexParams, ExtraParams),
+        layout: &crate::app::startup::LayoutParams,
         wake: UnboundedSender<Wake>,
     ) -> Self {
         Self {
@@ -219,7 +222,14 @@ impl SourceBrowserState {
             preview_animation: 0.0,
             preview_closing: false,
             motion,
-            wall: BrowserWallState::new(layout.0, layout.1, layout.2, &layout.3, motion, wake),
+            wall: BrowserWallState::new(
+                layout.slices,
+                layout.grid,
+                layout.hex,
+                &layout.extra,
+                motion,
+                wake,
+            ),
         }
     }
 
@@ -261,6 +271,10 @@ impl SourceBrowserState {
             return self.browser.as_mut();
         }
         self.tabs.values_mut().find(|browser| browser_matches_download(browser, id))
+    }
+
+    pub(crate) fn is_workshop_scene(&self, id: &str) -> bool {
+        self.browser.iter().chain(self.tabs.values()).any(|browser| browser.is_workshop_scene(id))
     }
 
     fn source_browser_matches_download(&self, id: &str) -> bool {

@@ -1,21 +1,23 @@
-use paper_control::transitions::{
-    CROP_RELAY, PAPER_HEART, PHOTO_CUTOUT, SLAT_TURN, STUDIO_TRANSITIONS, SUNLIT_ARCADE,
-};
-
-use crate::contracts::settings::drawing::Device;
+use crate::contracts::settings::drawing::{Device, SkipReason, Status, stage};
 use crate::contracts::settings::{SettingsSource, keys, saved_memory_mib, transitions};
 use crate::i18n::{tr, tr_args};
 
 use super::super::tables::{
-    SHADER_FAMILIES, SHADER_FAMILY_KEY, SHADERS, shader_family, shaders_in_family,
+    PRESET_LABELS, SHADER_FAMILIES, SHADER_FAMILY_KEY, SHADERS, family_desc, family_label,
+    otherwise_options, played_transition, shader_family, shaders_in_family, transition_name,
 };
 use super::{ActionId, Builder, Control};
 
-const DRAWING_SELECTED_ID: &str = "drawing:selected";
+pub(in crate::frontend::settings) const DRAWING_SELECTED_ID: &str = "drawing:selected";
 const DRAWING_PERCENT: f32 = 100.0;
 const DRAWING_DURATION_UNIT: &str = "ms";
 const DRAWING_PACK_SIZE: &str = "settings-drawing-pack-size";
 const DRAWING_PROGRESS: &str = "settings-drawing-progress-value";
+const DRAWING_REMOVING: &str = "settings-drawing-removing-value";
+const CANCEL_DESC: &str = "settings-drawing-cancel-desc";
+const CANCEL_ACTION: &str = "settings-drawing-cancel-action";
+const STOP_REMOVING_DESC: &str = "settings-drawing-cancel-removing-desc";
+pub(crate) const STOP_REMOVING: &str = "settings-drawing-cancel-removing-action";
 const DRAWING_VIEW_COUNT: &str = "settings-drawing-view-count";
 pub(crate) const DRAWING_VIEW_LIMIT: &str = "settings-drawing-view-limit-desc";
 pub(crate) const DRAWING_VIEW_EMPTY: &str = "settings-drawing-view-empty-desc";
@@ -25,6 +27,11 @@ const DRAWING_INKS: [(&str, &str); 2] = [
     (keys::drawing::INK_PLAIN, "settings-drawing-ink-style-plain"),
     (keys::drawing::INK_RAINBOW, "settings-drawing-ink-style-rainbow"),
 ];
+const DRAWING_SKIP_INK: &str = "settings-drawing-skip-too-little-ink";
+const DRAWING_SKIP_CAPTURE: &str = "settings-drawing-skip-capture-failed";
+const DRAWING_SKIP_TIMEOUT: &str = "settings-drawing-skip-timed-out";
+const DRAWING_SKIP_MEMORY: &str = "settings-drawing-skip-memory-limit";
+const DRAWING_SKIP_FLAT: &str = "settings-drawing-skip-flat-reference";
 const DRAWING_VIEW_PREPARE: &str = "settings-drawing-prepare-view-action";
 const DRAWING_DEVICES: [(Device, &str); 4] = [
     (Device::Auto, "settings-drawing-device-auto"),
@@ -36,7 +43,8 @@ const DRAWING_MEMORY_GIB: [u64; 7] = [2, 4, 8, 12, 16, 24, 32];
 const MIB_PER_GIB: u64 = 1024;
 const DRAWING_MEMORY_SIZE: &str = "settings-drawing-memory-gib";
 const DRAWING_MEMORY_SAVED: &str = "settings-drawing-memory-mib";
-const DRAWING_STAGES: [(&str, &str); 8] = [
+const DRAWING_MEMORY_AUTO: &str = "settings-drawing-memory-auto";
+const DRAWING_STAGES: [(&str, &str); 9] = [
     ("checking", "settings-drawing-stage-checking"),
     ("ready", "settings-drawing-stage-ready"),
     ("starting", "settings-drawing-stage-starting"),
@@ -45,62 +53,11 @@ const DRAWING_STAGES: [(&str, &str); 8] = [
     ("depth", "settings-drawing-stage-depth"),
     ("subjects", "settings-drawing-stage-subjects"),
     ("complete", "settings-drawing-stage-complete"),
+    (stage::REMOVING, "settings-drawing-stage-removing"),
 ];
 
-const RANDOM_SHADER: &str = "random";
-const STUDIO_FAMILY: &str = transitions::Family::Studio.key();
-const STUDIO_LABEL: &str = "settings-transitions-family-studio";
-const STUDIO_DESC: &str = "settings-transitions-family-studio-desc";
+const RANDOM_SHADER: &str = transitions::RANDOM;
 const PRESET_TIMING_DESC: &str = "settings-transitions-preset-timing-desc";
-const PRESET_LABELS: [(&str, &str); STUDIO_TRANSITIONS.len()] = [
-    (PHOTO_CUTOUT, "settings-transitions-effect-photo-cutout"),
-    (SLAT_TURN, "settings-transitions-effect-slat-turn"),
-    (CROP_RELAY, "settings-transitions-effect-crop-relay"),
-    (SUNLIT_ARCADE, "settings-transitions-effect-sunlit-arcade"),
-    (PAPER_HEART, "settings-transitions-effect-paper-heart"),
-];
-
-fn family_label_key(family: &str) -> &'static str {
-    match family {
-        "fade" => "settings-transitions-family-fade",
-        "wipe" => "settings-transitions-family-wipe",
-        "warp" => "settings-transitions-family-warp",
-        "break" => "settings-transitions-family-break",
-        "sand" => "settings-transitions-family-sand",
-        STUDIO_FAMILY => STUDIO_LABEL,
-        _ => "settings-transitions-family-random",
-    }
-}
-
-fn family_desc_key(family: &str) -> &'static str {
-    match family {
-        "fade" => "settings-transitions-family-fade-desc",
-        "wipe" => "settings-transitions-family-wipe-desc",
-        "warp" => "settings-transitions-family-warp-desc",
-        "break" => "settings-transitions-family-break-desc",
-        "sand" => "settings-transitions-family-sand-desc",
-        STUDIO_FAMILY => STUDIO_DESC,
-        _ => "settings-transitions-family-random-desc",
-    }
-}
-
-pub(super) fn pretty(shader: &str) -> String {
-    if let Some((_, key)) = PRESET_LABELS.iter().find(|(id, _)| *id == shader) {
-        return tr(key).to_string();
-    }
-    let mut out = String::with_capacity(shader.len());
-    for (idx, word) in shader.split('-').enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        let mut chars = word.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
-    out
-}
 
 fn shader_scope_path(shader: &str) -> String {
     format!("{}.{shader}", keys::transition::SHADER_SCOPES)
@@ -120,8 +77,10 @@ fn shader_scope(cfg: &dyn SettingsSource, shader: &str) -> String {
 pub(super) fn tab_transitions(builder: &mut Builder<'_>) {
     let cfg = builder.cfg;
     let current = cfg.text(keys::transition::SHADER);
-    let current = if current.is_empty() { String::from("random") } else { current };
+    let current = if current.is_empty() { String::from(RANDOM_SHADER) } else { current };
     let family = shader_family(&current);
+    let needy = transitions::needs_of(&current) != transitions::Needs::Nothing;
+    let drawing = current == transitions::DRAWING;
 
     builder.card(
         crate::i18n::text("settings-transitions-transitions-card"),
@@ -136,6 +95,9 @@ pub(super) fn tab_transitions(builder: &mut Builder<'_>) {
     if let Some(duration) = preset {
         preset_timing(builder, duration);
     }
+    if drawing {
+        drawing_duration(builder);
+    }
     if preset.is_none() || !cfg.flag_default_true(keys::transition::PRESET_TIMING) {
         duration(builder);
     }
@@ -149,11 +111,11 @@ pub(super) fn tab_transitions(builder: &mut Builder<'_>) {
 
     let family_opts: Vec<(String, String)> = SHADER_FAMILIES
         .iter()
-        .map(|(key, _, _)| ((*key).to_string(), tr(family_label_key(key)).to_string()))
+        .map(|(key, _, _)| ((*key).to_string(), family_label(key).to_string()))
         .collect();
     builder.row(
         tr("settings-transitions-family-label"),
-        tr(family_desc_key(family)),
+        family_desc(family),
         Control::Chips {
             path: String::from(SHADER_FAMILY_KEY),
             options: family_opts,
@@ -162,8 +124,18 @@ pub(super) fn tab_transitions(builder: &mut Builder<'_>) {
             background: None,
         },
     );
-    if family != "random" {
+    let played = played_transition(cfg);
+    if family != RANDOM_SHADER {
         shader(builder, family, current);
+    }
+    if needy {
+        otherwise(builder);
+    }
+    super::transition_colours::colours(builder, &played, false);
+    super::transition_colours::listed(builder, &played);
+    drawing_look(builder);
+    if !drawing {
+        drawing_duration(builder);
     }
 
     builder.card(
@@ -190,10 +162,10 @@ pub(super) fn tab_transitions(builder: &mut Builder<'_>) {
         keys::transition::SAND_PRIMARY,
         "DP-1",
     );
-    for shader in shaders_in_family(family) {
+    for shader in shaders_in_family(family).into_iter().filter(|shader| plain(shader)) {
         scope(builder, shader);
     }
-    if family == "sand" {
+    if family == transitions::Family::Sand.key() {
         sand(builder);
     }
 }
@@ -208,13 +180,64 @@ pub(super) fn tab_transitions_asleep(builder: &mut Builder<'_>) {
     duration(builder);
     let current = builder.cfg.text(keys::transition::SHADER);
     shader(builder, "", current);
+    otherwise(builder);
     preview_rate(builder);
     for name in SHADERS {
-        if name != RANDOM_SHADER {
+        if name != RANDOM_SHADER && plain(name) {
             scope(builder, name);
         }
     }
     sand(builder);
+}
+
+fn plain(shader: &str) -> bool {
+    transitions::needs_of(shader) == transitions::Needs::Nothing
+}
+
+fn otherwise(builder: &mut Builder<'_>) {
+    let current = builder.cfg.text(keys::transition::OTHERWISE);
+    builder.row(
+        tr("settings-transitions-otherwise-label"),
+        tr("settings-transitions-otherwise-desc"),
+        Control::Dropdown {
+            palettes: Vec::new(),
+            path: keys::transition::OTHERWISE.to_string(),
+            options: otherwise_options(),
+            current,
+        },
+    );
+}
+
+fn drawing_look(builder: &mut Builder<'_>) {
+    builder.colour(
+        tr("settings-drawing-paper-label"),
+        tr("settings-drawing-paper-desc"),
+        keys::drawing::PAPER_COLOR,
+        None,
+    );
+    builder.colour(
+        tr("settings-drawing-ink-label"),
+        tr("settings-drawing-ink-desc"),
+        keys::drawing::INK_COLOR,
+        None,
+    );
+    let ink = builder.cfg.text(keys::drawing::INK);
+    builder.dropdown_cur(
+        tr("settings-drawing-ink-style-label"),
+        tr("settings-drawing-ink-style-desc"),
+        keys::drawing::INK,
+        &DRAWING_INKS.map(|(value, label)| (value, tr(label))),
+        if ink == keys::drawing::INK_RAINBOW { ink } else { keys::drawing::INK_PLAIN.to_string() },
+    );
+}
+
+fn drawing_duration(builder: &mut Builder<'_>) {
+    builder.num(
+        tr("settings-drawing-duration-label"),
+        tr("settings-drawing-duration-desc"),
+        keys::drawing::DURATION_MS,
+        DRAWING_DURATION_UNIT,
+    );
 }
 
 fn preset_timing(builder: &mut Builder<'_>, duration: u64) {
@@ -237,7 +260,7 @@ fn duration(builder: &mut Builder<'_>) {
 fn shader(builder: &mut Builder<'_>, family: &str, current: String) {
     let options: Vec<(String, String)> = shaders_in_family(family)
         .into_iter()
-        .map(|name| (name.to_string(), pretty(name)))
+        .map(|name| (name.to_string(), transition_name(name)))
         .collect();
     let count = options.len();
     builder.row(
@@ -264,7 +287,7 @@ fn preview_rate(builder: &mut Builder<'_>) {
 fn scope(builder: &mut Builder<'_>, shader: &str) {
     let current = shader_scope(builder.cfg, shader);
     builder.dropdown_cur(
-        &pretty(shader),
+        &transition_name(shader),
         tr("settings-transitions-scope-desc"),
         &shader_scope_path(shader),
         &[
@@ -301,14 +324,15 @@ fn sand(builder: &mut Builder<'_>) {
 pub(super) fn tab_drawing(
     builder: &mut Builder<'_>,
     status: Option<&crate::contracts::settings::drawing::Status>,
-    selected: Option<&str>,
+    selected: Option<&crate::domain::library::catalog::Wallpaper>,
     view_count: usize,
-    library: bool,
+    running: bool,
 ) {
     use crate::contracts::settings::drawing::{PackState, Phase};
 
     builder.card(crate::i18n::text("settings-drawing-card"), tr("settings-drawing-card-desc"));
-    let enabled = builder.cfg.flag(keys::drawing::ENABLED);
+    let enabled = builder.cfg.text(keys::transition::SHADER) == transitions::DRAWING
+        || status.is_some_and(|status| status.pinned > 0);
     let scope = builder.cfg.text(keys::drawing::SCOPE);
     let scope = if scope.is_empty() { keys::drawing::SCOPE_SELECTED } else { scope.as_str() };
 
@@ -348,8 +372,10 @@ pub(super) fn tab_drawing(
         );
     }
 
-    let selected_status = status.filter(|status| selected == Some(status.key.as_str()));
-    let selected_title = selected.unwrap_or(tr("settings-drawing-selection-none"));
+    let selected_status =
+        status.filter(|status| selected.is_some_and(|item| item.key == status.key));
+    let selected_title =
+        selected.map_or(tr("settings-drawing-selection-none"), |item| item.title());
     let other_active = selected_status.is_some_and(|status| {
         !status.active_key.is_empty()
             && status.active_key != status.key
@@ -376,10 +402,14 @@ pub(super) fn tab_drawing(
             (Phase::Idle | Phase::Ready, _) => tr("settings-drawing-selection-unprepared"),
         }
     });
-    let detail = selected_status.and_then(|status| status.error.as_deref()).unwrap_or(selection);
+    let detail = selected
+        .zip(status)
+        .and_then(|(selected, status)| selection_reason(status, selected))
+        .or_else(|| selected_status.and_then(|status| status.error.clone()))
+        .unwrap_or_else(|| selection.to_owned());
     builder.row(
         tr("settings-drawing-selection-label"),
-        detail,
+        &detail,
         Control::StackBar {
             id: String::from(DRAWING_SELECTED_ID),
             summary: selected_title.to_string(),
@@ -397,7 +427,7 @@ pub(super) fn tab_drawing(
         ],
         scope.to_string(),
     );
-    if scope == keys::drawing::SCOPE_VIEW && !library {
+    if scope == keys::drawing::SCOPE_VIEW && !running {
         builder.info(
             tr("settings-drawing-view-count-label"),
             &tr_args!(DRAWING_VIEW_COUNT, count => view_count),
@@ -405,18 +435,16 @@ pub(super) fn tab_drawing(
     }
     if let Some(status) = status {
         if matches!(status.phase, Phase::Preparing | Phase::Checking) {
+            let removing = status.stage == stage::REMOVING;
             if checking {
                 builder.info(
                     tr("settings-drawing-checking-label"),
                     tr("settings-drawing-checking-desc"),
                 );
             } else {
-                builder.info(
-                    tr("settings-drawing-progress-label"),
-                    &tr_args!(DRAWING_PROGRESS, stage => drawing_stage(&status.stage), percent => (status.progress * DRAWING_PERCENT).round() as u32, completed => status.completed, total => status.total),
-                );
+                builder.info(tr("settings-drawing-progress-label"), &drawing_progress(status));
             }
-            if !checking {
+            if !checking && !removing {
                 builder.action(
                     "",
                     tr("settings-drawing-pause-desc"),
@@ -424,12 +452,12 @@ pub(super) fn tab_drawing(
                     tr("settings-drawing-pause-action"),
                 );
             }
-            builder.action(
-                "",
-                tr("settings-drawing-cancel-desc"),
-                ActionId::CancelDrawing,
-                tr("settings-drawing-cancel-action"),
-            );
+            let (desc, label) = if removing {
+                (STOP_REMOVING_DESC, STOP_REMOVING)
+            } else {
+                (CANCEL_DESC, CANCEL_ACTION)
+            };
+            builder.action("", tr(desc), ActionId::CancelDrawing, tr(label));
         } else if status.phase == Phase::Paused {
             builder.action(
                 "",
@@ -437,13 +465,8 @@ pub(super) fn tab_drawing(
                 ActionId::ResumeDrawing,
                 tr("settings-drawing-resume-action"),
             );
-            builder.action(
-                "",
-                tr("settings-drawing-cancel-desc"),
-                ActionId::CancelDrawing,
-                tr("settings-drawing-cancel-action"),
-            );
-        } else if pack == PackState::Available && !library {
+            builder.action("", tr(CANCEL_DESC), ActionId::CancelDrawing, tr(CANCEL_ACTION));
+        } else if pack == PackState::Available && !running {
             if scope == keys::drawing::SCOPE_VIEW {
                 if view_count == 0 {
                     builder.info(tr("settings-drawing-view-empty-label"), tr(DRAWING_VIEW_EMPTY));
@@ -474,14 +497,6 @@ pub(super) fn tab_drawing(
             }
         }
     }
-    if pack == PackState::Available && !checking {
-        builder.action(
-            tr("settings-drawing-library-label"),
-            tr("settings-drawing-library-desc"),
-            ActionId::PrepareAllDrawings,
-            tr("settings-drawing-library-action"),
-        );
-    }
     if selected_status.is_some_and(|status| status.prepared) {
         builder.action(
             "",
@@ -490,35 +505,6 @@ pub(super) fn tab_drawing(
             tr("settings-drawing-preview-action"),
         );
     }
-    builder.toggle(
-        tr("settings-drawing-enable-label"),
-        tr("settings-drawing-enable-desc"),
-        keys::drawing::ENABLED,
-    );
-    builder.colour(
-        tr("settings-drawing-paper-label"),
-        tr("settings-drawing-paper-desc"),
-        keys::drawing::PAPER_COLOR,
-    );
-    builder.colour(
-        tr("settings-drawing-ink-label"),
-        tr("settings-drawing-ink-desc"),
-        keys::drawing::INK_COLOR,
-    );
-    let ink = builder.cfg.text(keys::drawing::INK);
-    builder.dropdown_cur(
-        tr("settings-drawing-ink-style-label"),
-        tr("settings-drawing-ink-style-desc"),
-        keys::drawing::INK,
-        &DRAWING_INKS.map(|(value, label)| (value, tr(label))),
-        if ink == keys::drawing::INK_RAINBOW { ink } else { keys::drawing::INK_PLAIN.to_string() },
-    );
-    builder.num(
-        tr("settings-drawing-duration-label"),
-        tr("settings-drawing-duration-desc"),
-        keys::drawing::DURATION_MS,
-        DRAWING_DURATION_UNIT,
-    );
     builder.toggle(
         tr("settings-drawing-battery-label"),
         tr("settings-drawing-battery-desc"),
@@ -529,7 +515,7 @@ pub(super) fn tab_drawing(
         tr("settings-drawing-auto-desc"),
         keys::drawing::AUTO_PREPARE,
     );
-    drawing_runtime(builder);
+    drawing_runtime(builder, status);
     if let Some(status) = status {
         builder.info(tr("settings-drawing-cache-label"), &format_bytes(status.cache_bytes));
     }
@@ -552,8 +538,14 @@ pub(super) fn tab_drawing(
     }
 }
 
-fn drawing_runtime(builder: &mut Builder<'_>) {
+fn drawing_runtime(
+    builder: &mut Builder<'_>,
+    status: Option<&crate::contracts::settings::drawing::Status>,
+) {
+    use crate::contracts::settings::drawing::{CPU_CUTOUT_MEMORY_MIB, MEMORY_LIMIT_MIB};
     let device = Device::parse(&builder.cfg.text(keys::drawing::DEVICE)).unwrap_or_default();
+    let processor = device == Device::Cpu && status.is_some_and(|status| status.policy.gpu_first);
+    let automatic = if processor { CPU_CUTOUT_MEMORY_MIB } else { MEMORY_LIMIT_MIB };
     builder.dropdown_cur(
         tr("settings-drawing-device-label"),
         tr("settings-drawing-device-desc"),
@@ -564,7 +556,7 @@ fn drawing_runtime(builder: &mut Builder<'_>) {
     let saved = builder.cfg.text(keys::drawing::MEMORY_LIMIT_MIB);
     let mut limits = vec![(
         keys::drawing::MEMORY_LIMIT_AUTO.to_string(),
-        tr("settings-drawing-memory-auto").to_string(),
+        tr_args!(DRAWING_MEMORY_AUTO, gib => automatic / MIB_PER_GIB),
     )];
     limits.extend(
         DRAWING_MEMORY_GIB.map(|gib| {
@@ -590,6 +582,61 @@ fn drawing_runtime(builder: &mut Builder<'_>) {
         &options,
         current,
     );
+}
+
+fn drawing_skip(reason: SkipReason) -> Option<&'static str> {
+    let key = match reason {
+        SkipReason::TooLittleInk => DRAWING_SKIP_INK,
+        SkipReason::CaptureFailed => DRAWING_SKIP_CAPTURE,
+        SkipReason::TimedOut => DRAWING_SKIP_TIMEOUT,
+        SkipReason::MemoryLimit => DRAWING_SKIP_MEMORY,
+        SkipReason::FlatReference => DRAWING_SKIP_FLAT,
+        SkipReason::Failed => return None,
+    };
+    Some(tr(key))
+}
+
+pub(in crate::frontend::settings) fn selection_reason(
+    status: &Status,
+    selected: &crate::domain::library::catalog::Wallpaper,
+) -> Option<String> {
+    use crate::contracts::settings::drawing::{PackState, Phase};
+    if status.key != selected.key {
+        return None;
+    }
+    let settled = matches!(status.phase, Phase::Idle | Phase::Ready | Phase::Failed);
+    let skipped = status
+        .skipped
+        .filter(|_| settled && !status.prepared)
+        .and_then(|reason| drawing_skip_detail(reason, status.error.as_deref()));
+    let checked = status.pack == PackState::Available && status.cpu_timeout.is_none();
+    let failed = status.phase == Phase::Failed && checked;
+    skipped.or_else(|| {
+        failed.then(|| {
+            let error = status.error.clone();
+            error.unwrap_or_else(|| tr("settings-drawing-selection-failed").to_string())
+        })
+    })
+}
+
+pub(crate) fn drawing_skip_detail(reason: SkipReason, error: Option<&str>) -> Option<String> {
+    let label = drawing_skip(reason)?;
+    match (reason, error.filter(|error| !error.is_empty())) {
+        (SkipReason::CaptureFailed | SkipReason::TimedOut, Some(error)) => {
+            Some(format!("{label} · {error}"))
+        }
+        _ => Some(label.to_owned()),
+    }
+}
+
+pub(crate) fn drawing_progress(status: &Status) -> String {
+    let removing = status.stage == stage::REMOVING;
+    let label = drawing_stage(&status.stage);
+    let percent = (status.progress * DRAWING_PERCENT).round() as u32;
+    if removing {
+        return tr_args!(DRAWING_REMOVING, stage => label, percent => percent);
+    }
+    tr_args!(DRAWING_PROGRESS, stage => label, percent => percent, completed => status.completed, total => status.total)
 }
 
 fn drawing_stage(stage: &str) -> &'static str {

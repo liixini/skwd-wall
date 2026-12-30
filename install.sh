@@ -12,6 +12,7 @@ STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 INSTALLER_CONTRACT=skwd-portable-suite-v1
 INSTALLER_MAX_VALIDITY=2678400
 INSTALLER_CLOCK_SKEW=300
+LIBRARY_PATH=lib/skwd-paper
 
 bold() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -388,16 +389,28 @@ fetch_component() {
     '; then
         die "$component archive contains an unsafe path"
     fi
-    if tar -tvf "$archive" | awk 'substr($1, 1, 1) != "-" && substr($1, 1, 1) != "d" { bad = 1 } END { exit bad }'; then
-        :
-    else
+    if ! tar -tvf "$archive" | awk '$1 !~ /^[-dl]/ { bad = 1 } END { exit bad }'; then
         die "$component archive contains a non-regular entry"
+    fi
+    if ! tar -tvf "$archive" | awk -v libraries="usr/$LIBRARY_PATH/" '
+        !/^l/ { next }
+        {
+            links = 0
+            for (field = 1; field <= NF; field++) links += $field == "->"
+            name = $(NF - 2)
+            if (links != 1 || $(NF - 1) != "->" || index(name, libraries) != 1) bad = 1
+            if (substr(name, length(libraries) + 1) ~ /\//) bad = 1
+            if ($NF ~ /\// || $NF == "." || $NF == "..") bad = 1
+        }
+        END { exit bad }
+    '; then
+        die "$component archive contains an unsafe symbolic link"
     fi
     component_root="$temporary/$component"
     mkdir "$component_root"
     tar --no-same-owner --no-same-permissions -C "$component_root" -xf "$archive"
-    [ -z "$(find "$component_root" -type l -print -quit)" ] \
-        || die "$component archive contains a symbolic link"
+    [ -z "$(find "$component_root" -type l ! -exec test -f {} \; -print -quit)" ] \
+        || die "$component archive contains a broken symbolic link"
 }
 
 fetch_component wall
@@ -413,6 +426,11 @@ done
     || die "Deck archive is missing skwd-walld.service"
 for binary in skwd-paper-v2 skwd-wall-still skwd-wall-vk; do
     [ -x "$temporary/paper/usr/bin/$binary" ] || die "Paper archive is missing $binary"
+done
+private_libraries="$temporary/paper/usr/$LIBRARY_PATH"
+for library in libavcodec libavformat libavutil libswresample libswscale libdxcompiler; do
+    [ -n "$(find "$private_libraries" -name "$library.so*" -print -quit 2>/dev/null)" ] \
+        || die "Paper archive is missing $library"
 done
 [ -x "$temporary/lens/usr/bin/skwd-lens" ] || die "Lens archive is missing skwd-lens"
 
@@ -453,6 +471,9 @@ do
     esac
     prepare_file "$source" "$BINDIR/$binary" 755
 done
+
+library_directory=$(CDPATH= cd -P -- "$BINDIR/.." && pwd -P)/$LIBRARY_PATH
+prepare_tree "$private_libraries" "$library_directory"
 
 desktop="$temporary/wall/usr/share/applications/skwd-wall-v2.desktop"
 if [ -f "$desktop" ]; then
@@ -505,6 +526,7 @@ prepare_file "$RELEASE_KEYRING" "$state_directory/portable-release-keyring.gpg" 
 
 commit_install
 bold "installed the Wall, Deck, Paper, and Lens executables to $BINDIR"
+bold "installed the private FFmpeg and DXC libraries to $library_directory"
 bold "installed coordinated license material to $DATA_HOME/licenses"
 bold "recorded signed release $release_version for rollback protection"
 

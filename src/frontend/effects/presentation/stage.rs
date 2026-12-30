@@ -1,3 +1,5 @@
+use crate::frontend::ui::probe::Press;
+use crate::frontend::ui::reason;
 use iced::widget::{column, container, image, stack, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
@@ -10,6 +12,8 @@ use crate::i18n::tr;
 
 use super::super::state::{Effects, EffectsMsg};
 use super::super::{PreviewRenderer, PreviewRequest};
+
+const STATUS_SIZE: f32 = 12.0;
 
 impl Effects {
     pub(super) fn editor_overlay<'a>(
@@ -26,7 +30,11 @@ impl Effects {
             crate::frontend::ui::folio_action(
                 tr(if saved { "effects-remove" } else { "effects-save" }),
                 saved,
-                self.has_effects_page().then_some(Message::Effects(EffectsMsg::ToggleSaved)),
+                Press::when(
+                    self.has_effects_page(),
+                    Message::Effects(EffectsMsg::ToggleSaved),
+                    reason::UNAVAILABLE,
+                ),
                 Length::Fixed(112.0 * scale.max(0.95)),
                 scale,
                 palette,
@@ -34,7 +42,11 @@ impl Effects {
             crate::frontend::ui::folio_action(
                 tr("effects-apply"),
                 true,
-                self.has_saved_effects().then_some(Message::Effects(EffectsMsg::Apply)),
+                Press::when(
+                    self.has_saved_effects(),
+                    Message::Effects(EffectsMsg::Apply),
+                    reason::UNAVAILABLE,
+                ),
                 Length::Fixed(106.0 * scale.max(0.95)),
                 scale,
                 palette,
@@ -59,6 +71,7 @@ impl Effects {
                 .color(palette.surface_text),
             label(description, 11.0, scale, with_alpha(palette.surface_text, 0.72))
                 .line_height(iced::widget::text::LineHeight::Relative(1.35)),
+            label(self.panel.status.as_str(), STATUS_SIZE, scale, palette.surface_text),
         ]
         .spacing(8.0 * scale)
         .max_width(620.0 * scale.max(0.9));

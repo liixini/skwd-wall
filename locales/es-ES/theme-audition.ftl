@@ -7,7 +7,7 @@ theme-audition-preview = Vista previa
 theme-audition-loading = Generando vistas previas a partir del fondo actual…
 theme-audition-empty = No se devolvieron vistas previas de color. Comprueba que la fuente de color seleccionada esté instalada y funcionando.
 
-settings-playback-no-rule = No hay reglas de pausa automática activas
+settings-playback-no-rule = Nada está pausando los fondos en este momento
 
 theme-profile-light = Claro
 
@@ -23,7 +23,7 @@ settings-playback-display = Pantalla que contiene la ventana
 
 settings-playback-scope-desc = Elige si una condición de pausa por ventana afecta a su pantalla o a todas.
 
-settings-paper-layer-background = Fondo
+settings-paper-layer-background = Fondo (predeterminada)
 
 settings-playback-full-width = Pausar con columnas de ancho completo (Niri)
 
@@ -94,7 +94,7 @@ settings-playback-paused-focused = En pausa: ventana con el foco
 
 settings-paper-layer-label = Capa del fondo
 
-settings-paper-layer-bottom = Inferior (predeterminada)
+settings-paper-layer-bottom = Inferior
 
 settings-playback-detection-ready = Detección del estado de ventanas disponible
 

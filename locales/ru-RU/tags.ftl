@@ -23,7 +23,7 @@ tags-clear-count = Очистить { $count }
 tags-search-mode-tags = Теги
 tags-search-mode-describe = Описание
 tags-search-tags-placeholder = Поиск по тегам и метаданным…
-tags-search-range-help = Диапазоны: width:1920..3840 · duration:<30s · size:>=10MiB · | означает ИЛИ · - исключает
+tags-search-range-help = Диапазоны: width:1920..3840 · duration:<30s · size:>=10MiB · f:"имя" · | означает ИЛИ · - исключает
 tags-search-predicates = Фильтры метаданных
 tags-search-describe-placeholder = Опишите нужные обои…
 tags-search-model-default = SigLIP2 B/16

@@ -171,3 +171,7 @@ schedule-weather-snowy = 雪天
 schedule-weather-stormy = 暴风雨
 schedule-weather-foggy = 雾天
 schedule-weather-windy = 大风
+
+schedule-kind-appearance = 系统外观
+schedule-sentence-appearance = 系统外观为{ $appearance }
+schedule-appearance-none = 无偏好

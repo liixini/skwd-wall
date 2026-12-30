@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam 客户端
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = 需要 skwd-deck-steamworks 并运行 Steam
 settings-sources-method-steamcmd-hint = 需要 steamcmd 和一次性登录
+settings-sources-we-assets-missing = 未找到，场景将不带特效播放
 settings-sources-unsplash-hint = 在 unsplash.com/developers 免费获取
 settings-sources-pexels-hint = 在 pexels.com/api 免费获取
 settings-sources-bing-hint = 最近 8 张首页图片

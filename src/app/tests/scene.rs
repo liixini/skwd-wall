@@ -2,18 +2,14 @@ use super::*;
 
 #[test]
 fn filter_swap_startup() {
-    let dir = std::env::temp_dir().join(format!(
-        "skwd-flipms-{}-{}",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::from_data(json!({
         "paths": { "cache": dir.join("cache").to_string_lossy(), "wallpaper": "/wp",
             "videoWallpaper": "/vids" },
         "motion": { "slowMs": 1600.0 }
     }));
-    config.config_path = dir.join("config.json");
+    config.path = dir.join("config.json");
     let app =
         App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording());
     assert!((app.scene.filter_swap_ms() - 1600.0).abs() < 0.01);
@@ -21,18 +17,14 @@ fn filter_swap_startup() {
 
 #[test]
 fn open_fade_startup() {
-    let dir = std::env::temp_dir().join(format!(
-        "skwd-openfade-{}-{}",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::from_data(json!({
         "paths": { "cache": dir.join("cache").to_string_lossy(), "wallpaper": "/wp",
             "videoWallpaper": "/vids" },
         "motion": { "standardMs": 777.0 }
     }));
-    config.config_path = dir.join("config.json");
+    config.path = dir.join("config.json");
     let app =
         App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording());
     assert!((app.scene.open_fade_ms() - 777.0).abs() < 0.01);
@@ -43,11 +35,7 @@ fn open_fade_startup() {
 fn motion_weights_reach_all_state() {
     use crate::frontend::animation::MotionTier;
 
-    let dir = std::env::temp_dir().join(format!(
-        "skwd-motion-policy-{}-{}",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::from_data(json!({
         "paths": {
@@ -57,7 +45,7 @@ fn motion_weights_reach_all_state() {
         },
         "motion": { "fastMs": 90.0, "standardMs": 330.0, "slowMs": 810.0 }
     }));
-    config.config_path = dir.join("config.json");
+    config.path = dir.join("config.json");
     let mut app =
         App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording());
 
@@ -93,7 +81,7 @@ fn set_view_mode() {
     let _ = update(&mut app, Message::SetViewMode(String::from("grid")));
     assert_eq!(app.scene.mode, Mode::Grid);
     assert_eq!(app.config.display_mode(), "wall");
-    let text = std::fs::read_to_string(&app.config.config_path).expect("mode saved to disk");
+    let text = std::fs::read_to_string(&app.config.path).expect("mode saved to disk");
     let saved: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(saved["components"]["wallpaperSelector"]["displayMode"], "wall");
     let _ = update(&mut app, Message::SetViewMode(String::from("hex")));
@@ -117,6 +105,7 @@ fn shader_mode_degrades() {
         ("nova", Mode::Sandy),
         ("hand", Mode::Hand),
         ("depth", Mode::Depth),
+        ("lighthouse", Mode::Lighthouse),
     ] {
         let cfg = Config::from_data(json!({
             "components": {"wallpaperSelector": {"displayMode": name}}
@@ -230,12 +219,38 @@ fn apply_params_kinds() {
     use crate::domain::library::catalog::Wallpaper;
     let img =
         Wallpaper { kind: WallpaperKind::Static, path: "/wp/a.png".into(), ..Default::default() };
-    let params = apply_params(&img, vec!["/wp/b.png".into()]);
+    let params = apply_params(&img, vec!["/wp/b.png".into()], None);
     assert_eq!(params["type"], "static");
     assert_eq!(params["neighbors"][0], "/wp/b.png");
 
     let we = Wallpaper { kind: WallpaperKind::We, we_id: "111".into(), ..Default::default() };
-    assert_eq!(apply_params(&we, vec![])["type"], "we");
+    assert_eq!(apply_params(&we, vec![], None)["type"], "we");
+}
+
+#[test]
+fn start_only_video() {
+    use crate::domain::library::catalog::Wallpaper;
+    use wall_proto::apply_fields::{ANCHOR_MS, START_MS};
+    let start = Some(paper_control::VideoStart { start_ms: 6_120, anchor_ms: Some(81_000) });
+    let video =
+        Wallpaper { kind: WallpaperKind::Video, path: "/v/a.mp4".into(), ..Default::default() };
+    let params = apply_params(&video, vec![], start);
+    assert_eq!(
+        (params[START_MS].clone(), params[ANCHOR_MS].clone()),
+        (json!(6_120), json!(81_000))
+    );
+    assert!(apply_params(&video, vec![], None).get(START_MS).is_none());
+    let img =
+        Wallpaper { kind: WallpaperKind::Static, path: "/wp/a.png".into(), ..Default::default() };
+    let we = Wallpaper { kind: WallpaperKind::We, we_id: "111".into(), ..Default::default() };
+    for item in [img, we] {
+        let params = apply_params(&item, vec![], start);
+        assert!(
+            params.get(START_MS).is_none() && params.get(ANCHOR_MS).is_none(),
+            "{:?}",
+            item.kind
+        );
+    }
 }
 
 #[test]
@@ -295,22 +310,18 @@ fn hand_layout_params_follow_config() {
 }
 
 fn compact_app(selector: &serde_json::Value) -> App {
-    let dir = std::env::temp_dir().join(format!(
-        "skwd-compact-{}-{}",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::from_data(json!({
         "paths": { "cache": dir.join("cache").to_string_lossy(), "wallpaper": "/wp",
             "videoWallpaper": "/vids" },
         "components": { "wallpaperSelector": selector }
     }));
-    config.config_path = dir.join("config.json");
+    config.path = dir.join("config.json");
     App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording())
 }
 
-fn open_window(app: &mut App, width: f32, height: f32) {
+pub(super) fn open_window(app: &mut App, width: f32, height: f32) {
     let _ = update(app, Message::WindowOpened { id: iced::window::Id::unique(), width, height });
 }
 
@@ -384,11 +395,11 @@ fn picker_monitor_apply_requires_known_monitor() {
     let mut app = test_app();
     app.config.save_key(skwd_config::keys::general::APPLY_ON_PICKER_MONITOR, json!(true));
     app.config.save_key(skwd_config::keys::selector::START_POSITION, json!("applied"));
-    app.config.save_key(skwd_config::keys::selector::LAST_APPLIED_KEY, json!("previous"));
+    app.config.save_state(skwd_config::keys::selector::LAST_APPLIED_KEY, json!("previous"));
     seed(&mut app, &[wall("wallpaper", "static", 1, 0)]);
     let _ = update(&mut app, Message::ApplyCurrent);
     assert!(drain_calls(&app).iter().all(|(method, _)| method != "wall.apply"));
-    assert_eq!(app.config.str_path(skwd_config::keys::selector::LAST_APPLIED_KEY), "previous");
+    assert_eq!(app.config.state.last_applied_key(), "previous");
     assert!(app.runtime_state.toast.is_some());
 }
 
@@ -423,6 +434,26 @@ fn depth_settings_do_not_change_slices() {
 }
 
 #[test]
+fn borders_follow_mode() {
+    use crate::frontend::scene::layout::CardBorders;
+    let mut config = Config::from_data(json!({"components":{"wallpaperSelector":{
+        "displayMode":"depth", "depthCardBorderWidth":0, "depthSelectionFrameWidth":6,
+        "sliceCardBorderWidth":2, "gridCardBorderWidth":1, "gridBorderWidth":5,
+        "hexSelectionFrameWidth":4, "sandyCardBorderWidth":3, "handSelectionFrameWidth":9,
+        "collectionCardBorderWidth":0
+    }}}));
+    let depth = layout_params(&config);
+    assert_eq!(depth.slices.borders, CardBorders { card: 0.0, selected: 6.0 });
+    assert_eq!(depth.grid.borders, CardBorders { card: 1.0, selected: 5.0 });
+    assert_eq!(depth.hex.borders, CardBorders { card: 1.5, selected: 4.0 });
+    assert_eq!(depth.extra.sandy.borders, CardBorders { card: 3.0, selected: 1.6 });
+    assert_eq!(depth.extra.hand.borders, CardBorders { card: 1.0, selected: 9.0 });
+    assert_eq!(depth.extra.collection.borders, CardBorders { card: 0.0, selected: 1.0 });
+    config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("slices"));
+    assert_eq!(layout_params(&config).slices.borders, CardBorders { card: 2.0, selected: 3.0 });
+}
+
+#[test]
 fn depth_default_profile_reaches_the_scene_and_matches_render_defaults() {
     let config =
         Config::from_data(json!({"components":{"wallpaperSelector":{"displayMode":"depth"}}}));
@@ -443,4 +474,121 @@ fn depth_default_profile_reaches_the_scene_and_matches_render_defaults() {
     assert_eq!(params.extra.depth.spacing, fallback.spacing);
     assert_eq!(params.extra.depth.falloff, fallback.falloff);
     assert_eq!(params.extra.depth.navigation_ms, fallback.navigation_ms);
+}
+
+#[test]
+fn startup_skips_probe() {
+    let dir = crate::infrastructure::config::test_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = Config::from_data(json!({
+        "paths": { "cache": dir.join("cache").to_string_lossy(), "wallpaper": "/wp",
+            "videoWallpaper": "/vids" }
+    }));
+    config.path = dir.join("config.json");
+    let lookups = crate::infrastructure::capabilities::CARD_LOOKUPS.with(std::cell::Cell::get);
+    let mut app =
+        App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording());
+    let _ = crate::contracts::settings::SettingsSource::graphics_card(&app.config);
+    app.sync_picker_preview();
+    let _ = crate::shell::picker_adapter();
+    assert_eq!(
+        crate::infrastructure::capabilities::CARD_LOOKUPS.with(std::cell::Cell::get),
+        lookups
+    );
+}
+
+#[test]
+fn settings_skip_locate() {
+    let mut app = test_app();
+    let locates = crate::infrastructure::capabilities::LOCATES.with(std::cell::Cell::get);
+    let _ = update(&mut app, Message::ToggleSettings);
+    let _ = update(&mut app, Message::ToggleSettings);
+    assert_eq!(crate::infrastructure::capabilities::LOCATES.with(std::cell::Cell::get), locates);
+}
+
+#[test]
+fn semantic_probe_cached() {
+    use crate::contracts::settings::SettingsSource;
+    let mut app = test_app();
+    let probes = crate::app::settings_source::SEMANTIC_PROBES.with(std::cell::Cell::get);
+    for _ in 0..3 {
+        app.config.default_semantic_model_available();
+    }
+    app.config.forget_probes();
+    app.config.default_semantic_model_available();
+    assert_eq!(crate::app::settings_source::SEMANTIC_PROBES.with(std::cell::Cell::get) - probes, 2);
+}
+
+#[test]
+fn held_cards_ignore_apply() {
+    let mut app = test_app();
+    seed(&mut app, &[wall("a.png", "static", 1, 0), wall("b.png", "static", 2, 0)]);
+    app.scene.viewport = (1280.0, 720.0);
+    app.scene.hold_cards(true);
+    let _ = update(&mut app, Message::ApplyCurrent);
+    let _ = update(&mut app, Message::Click(640.0, 360.0, crate::domain::input::MouseButton::Left));
+    assert!(!drain_calls(&app).iter().any(|(method, _)| method == wall_proto::rpc::WALL_APPLY));
+    app.scene.hold_cards(false);
+    let _ = update(&mut app, Message::ApplyCurrent);
+    assert!(drain_calls(&app).iter().any(|(method, _)| method == wall_proto::rpc::WALL_APPLY));
+}
+
+const IDLE_GAP: Duration = Duration::from_millis(200);
+const FADE_TOLERANCE: f32 = 0.01;
+const GLIDE_TO: usize = 4;
+
+fn glide_walls() -> Vec<Value> {
+    ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| wall(&format!("{name}.png"), "static", idx as i64, 0))
+        .collect()
+}
+
+fn seen(app: &App) -> (f32, f32) {
+    (app.scene.open_fade(), app.scene.camera_pos())
+}
+
+fn opening(app: &mut App, now: &mut Instant) -> Vec<(f32, f32)> {
+    let mut curve = vec![seen(app)];
+    *now += IDLE_GAP;
+    curve.extend((0..12).map(|_| {
+        tick_frames(app, now, 1);
+        seen(app)
+    }));
+    curve
+}
+
+fn opened_app(held: bool) -> (App, Instant) {
+    let mut app = test_app();
+    let walls = glide_walls();
+    seed(&mut app, &walls);
+    app.scene.hold_cards(held);
+    app.scene.begin_open_fade();
+    app.scene.set_current(GLIDE_TO, walls.len());
+    let now = Instant::now();
+    app.runtime_state.clock.pin(now);
+    (app, now)
+}
+
+#[test]
+fn held_open_matches() {
+    let (mut base, mut now) = opened_app(false);
+    let start = base.scene.camera_pos();
+    tick_frames(&mut base, &mut now, 1);
+    let opened = opening(&mut base, &mut now);
+    let travel = (base.scene.camera_target() - start).abs();
+    assert!(travel > 0.0, "camera glides");
+
+    let (mut held, mut now) = opened_app(true);
+    tick_frames(&mut held, &mut now, 60);
+    now += Duration::from_secs(2);
+    held.runtime_state.clock.pin(now);
+    let _ =
+        update(&mut held, Message::Daemon(crate::infrastructure::runtime::Wake::Compiled(Ok(()))));
+    let released = opening(&mut held, &mut now);
+    for ((base_fade, base_cam), (fade, cam)) in opened.iter().zip(&released) {
+        assert!((base_fade - fade).abs() < FADE_TOLERANCE, "{opened:?} {released:?}");
+        assert!((base_cam - cam).abs() < FADE_TOLERANCE * travel, "{opened:?} {released:?}");
+    }
 }

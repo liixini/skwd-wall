@@ -10,7 +10,6 @@ settings-search-note-found = { $count ->
 settings-search-note-top = { $count } سیٹنگز میں سے پہلی { $shown }، ہر ایک موجودہ قدر کے ساتھ۔ یہیں بدلیں یا ان کی جگہ کھولیں۔
 settings-search-open = کھولیں
 settings-search-matched = “{ $terms }” سے ملا
-settings-search-depends = { $setting } پر منحصر ہے۔
 settings-search-key-space = Space
 settings-search-key-enter = Enter
 settings-search-key-esc = Esc

@@ -2,6 +2,7 @@ pub use crate::contracts::picker::Mode;
 
 use crate::contracts::rendering::{CHAMFER, INSTANCE_FLAGS, InstanceRaw};
 use crate::contracts::settings::DEFAULT_CORNER;
+use crate::contracts::settings::borders::{self, BorderKeys, Borders};
 use crate::contracts::settings::corners::{CornerStyle, Corners};
 
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +11,9 @@ pub struct ExtraParams {
     pub collection: CollectionParams,
     pub sandy: super::sandy::SandyParams,
     pub hand: super::hand::HandParams,
+    pub lighthouse: super::lighthouse::LighthouseParams,
+    pub crescents: super::crescents::CrescentsParams,
+    pub bias: super::bias::BiasParams,
 }
 
 impl ExtraParams {
@@ -18,6 +22,9 @@ impl ExtraParams {
         self.collection.morph_toward(&target.collection, amt);
         self.sandy.morph_toward(&target.sandy, amt);
         self.hand.morph_toward(&target.hand, amt);
+        self.lighthouse.morph_toward(&target.lighthouse, amt);
+        self.crescents.morph_toward(target.crescents);
+        self.bias.morph_toward(target.bias);
     }
 
     pub fn settled_to(&self, target: &ExtraParams) -> bool {
@@ -25,6 +32,9 @@ impl ExtraParams {
             && self.collection.settled_to(&target.collection)
             && self.sandy.settled_to(&target.sandy)
             && self.hand.settled_to(&target.hand)
+            && self.lighthouse.settled_to(&target.lighthouse)
+            && self.crescents.settled_to(target.crescents)
+            && self.bias.settled_to(target.bias)
     }
 }
 
@@ -70,6 +80,7 @@ pub struct CollectionParams {
     pub count: f32,
     pub tilt: f32,
     pub corners: CardCorners,
+    pub borders: CardBorders,
     pub speed: f32,
 }
 impl Default for CollectionParams {
@@ -80,6 +91,7 @@ impl Default for CollectionParams {
             count: 7.0,
             tilt: 52.0,
             corners: CardCorners::round(2.0),
+            borders: CardBorders::defaults(&borders::COLLECTION),
             speed: 100.0,
         }
     }
@@ -91,6 +103,7 @@ impl CollectionParams {
         self.count = lerp(self.count, target.count, amt);
         self.tilt = lerp(self.tilt, target.tilt, amt);
         self.corners.morph_toward(&target.corners, amt);
+        self.borders.morph_toward(target.borders, amt);
         self.speed = lerp(self.speed, target.speed, amt);
     }
     fn settled_to(&self, target: &Self) -> bool {
@@ -99,6 +112,7 @@ impl CollectionParams {
             && feq(self.count, target.count)
             && feq(self.tilt, target.tilt)
             && self.corners.settled_to(&target.corners)
+            && self.borders.settled_to(target.borders)
             && feq(self.speed, target.speed)
     }
 }
@@ -298,6 +312,7 @@ pub struct HexParams {
     pub orbit_radius: f32,
     pub twist: f32,
     pub scatter: f32,
+    pub borders: CardBorders,
     pub stage: StageParams,
 }
 
@@ -323,6 +338,7 @@ impl Default for HexParams {
             orbit_radius: 620.0,
             twist: 0.0,
             scatter: 0.0,
+            borders: CardBorders::defaults(&borders::HEX),
             stage: StageParams::default(),
         }
     }
@@ -357,6 +373,7 @@ impl HexParams {
         self.orbit_radius = lerp(self.orbit_radius, target.orbit_radius, amt);
         self.twist = lerp(self.twist, target.twist, amt);
         self.scatter = lerp(self.scatter, target.scatter, amt);
+        self.borders.morph_toward(target.borders, amt);
         self.stage.morph_toward(&target.stage, amt);
     }
 
@@ -380,6 +397,7 @@ impl HexParams {
             && feq(self.orbit_radius, target.orbit_radius)
             && feq(self.twist, target.twist)
             && feq(self.scatter, target.scatter)
+            && self.borders.settled_to(target.borders)
             && self.stage.settled_to(&target.stage)
     }
 
@@ -478,6 +496,16 @@ impl HexParams {
 
 pub(crate) use crate::frontend::animation::lerp;
 
+pub(crate) struct WallGroup {
+    pub bar_x: f32,
+    pub grid_left: f32,
+}
+
+pub(crate) fn wall_group(viewport_w: f32, rail: f32, gap: f32, span: f32, fade: f32) -> WallGroup {
+    let lead = (viewport_w - span) * 0.5 + fade * (rail + gap) * 0.5;
+    WallGroup { bar_x: lead - rail - gap, grid_left: lead }
+}
+
 pub(crate) fn feq(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.05
 }
@@ -506,6 +534,7 @@ pub struct SliceParams {
     pub edge_tilt: f32,
     pub visible_count: usize,
     pub corners: CardCorners,
+    pub borders: CardBorders,
     pub wobble: bool,
     pub wobble_strength: f32,
 }
@@ -550,6 +579,7 @@ impl SliceParams {
         self.wobble = target.wobble;
         self.wobble_strength = lerp(self.wobble_strength, target.wobble_strength, amt);
         self.corners.morph_toward(&target.corners, amt);
+        self.borders.morph_toward(target.borders, amt);
     }
 
     pub fn settled_to(&self, target: &SliceParams) -> bool {
@@ -567,6 +597,7 @@ impl SliceParams {
             && self.wobble == target.wobble
             && feq(self.wobble_strength, target.wobble_strength)
             && self.corners.settled_to(&target.corners)
+            && self.borders.settled_to(target.borders)
     }
 }
 
@@ -579,7 +610,7 @@ pub struct GridParams {
     pub gap_x: f32,
     pub gap_y: f32,
     pub corners: CardCorners,
-    pub border_width: f32,
+    pub borders: CardBorders,
     pub layout: GridLayout,
     pub stagger: f32,
     pub selected_scale: f32,
@@ -593,6 +624,7 @@ pub struct GridParams {
 }
 
 const GRID_FIT_EPSILON: f32 = 0.01;
+const BORDER_CORE: f32 = 1.0;
 
 impl Default for GridParams {
     fn default() -> Self {
@@ -604,7 +636,7 @@ impl Default for GridParams {
             gap_x: 16.0,
             gap_y: 16.0,
             corners: CardCorners::round(DEFAULT_CORNER as f32),
-            border_width: 1.0,
+            borders: CardBorders::defaults(&borders::GRID),
             layout: GridLayout::Uniform,
             stagger: 0.5,
             selected_scale: 1.0,
@@ -632,7 +664,7 @@ impl GridParams {
         self.gap_x = lerp(self.gap_x, target.gap_x, amt);
         self.gap_y = lerp(self.gap_y, target.gap_y, amt);
         self.corners.morph_toward(&target.corners, amt);
-        self.border_width = lerp(self.border_width, target.border_width, amt);
+        self.borders.morph_toward(target.borders, amt);
         self.layout = target.layout;
         self.stagger = lerp(self.stagger, target.stagger, amt);
         self.selected_scale = lerp(self.selected_scale, target.selected_scale, amt);
@@ -653,7 +685,7 @@ impl GridParams {
             && feq(self.gap_x, target.gap_x)
             && feq(self.gap_y, target.gap_y)
             && self.corners.settled_to(&target.corners)
-            && feq(self.border_width, target.border_width)
+            && self.borders.settled_to(target.borders)
             && self.layout == target.layout
             && feq(self.stagger, target.stagger)
             && feq(self.selected_scale, target.selected_scale)
@@ -718,7 +750,7 @@ impl GridParams {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Hit {
     pub index: usize,
     pub cx: f32,
@@ -731,10 +763,18 @@ pub struct Hit {
     pub hex_shape: HexShape,
     pub triangle_direction: u8,
     pub quad: Option<[[f32; 2]; 4]>,
+    pub sector: Option<super::lighthouse::Wedge>,
+    pub disc: Option<f32>,
 }
 
 impl Hit {
     pub fn contains(&self, px: f32, py: f32) -> bool {
+        if let Some(wedge) = self.sector {
+            return wedge.contains(px, py);
+        }
+        if let Some(radius) = self.disc {
+            return (px - self.cx).hypot(py - self.cy) <= radius;
+        }
         if let Some(quad) = self.quad {
             let mut positive = false;
             let mut negative = false;
@@ -865,6 +905,48 @@ impl CardCorners {
 
     pub fn settled_to(&self, target: &Self) -> bool {
         self.cut == target.cut && self.sizes.iter().zip(target.sizes).all(|(a, b)| feq(*a, b))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CardBorders {
+    pub card: f32,
+    pub selected: f32,
+}
+
+impl CardBorders {
+    pub const fn defaults(keys: &BorderKeys) -> Self {
+        Self { card: keys.card.default() as f32, selected: keys.selected.default() as f32 }
+    }
+
+    pub fn read(borders: &Borders) -> Self {
+        Self { card: borders.card as f32, selected: borders.selected as f32 }
+    }
+
+    pub fn scaled(self, factor: f32) -> Self {
+        Self { card: self.card * factor, selected: self.selected * factor }
+    }
+
+    pub fn fitted(self, half_w: f32, half_h: f32) -> Self {
+        let limit = (half_w.min(half_h) - BORDER_CORE).max(0.0);
+        Self { card: self.card.clamp(0.0, limit), selected: self.selected.clamp(0.0, limit) }
+    }
+
+    pub fn hover(self, floor: f32) -> f32 {
+        self.card.max(floor)
+    }
+
+    pub fn frame(self, base: f32, amount: f32) -> f32 {
+        lerp(base, self.selected, amount)
+    }
+
+    pub fn morph_toward(&mut self, target: Self, amt: f32) {
+        self.card = lerp(self.card, target.card, amt);
+        self.selected = lerp(self.selected, target.selected, amt);
+    }
+
+    pub fn settled_to(self, target: Self) -> bool {
+        feq(self.card, target.card) && feq(self.selected, target.selected)
     }
 }
 

@@ -5,12 +5,27 @@ use crate::frontend::scene::InstanceRaw;
 use crate::frontend::scene::layout::Mode;
 use crate::frontend::scene::{cell_key, roll_out_cut};
 
+#[cfg(test)]
+use super::atlas_helpers::audit_atlas;
 use super::model::SceneCore;
+#[cfg(test)]
+use crate::rendering::scene::atlas::AtlasMap;
 
 const FILTER_FLIP_SWEEP: f32 = 0.6;
+const GONE: u32 = u32::MAX;
 
 impl SceneCore {
     pub fn filter_storm(&mut self, from_store: Option<usize>) {
+        if self.mode.nests() {
+            self.nest.storm = true;
+            self.motion.needs_frame = true;
+            return;
+        }
+        if self.mode == Mode::Lighthouse {
+            self.lighthouse.storm = true;
+            self.motion.needs_frame = true;
+            return;
+        }
         if self.mode == Mode::Hand {
             let offset = self.hand.offset;
             self.hand_deal(offset);
@@ -64,7 +79,7 @@ impl SceneCore {
         phase.clamp(0.0, 1.0)
     }
 
-    pub(super) fn flip_roll_for(&mut self, store_idx: usize, x: f32, y: f32) -> f32 {
+    pub(super) fn flip_roll_for(&mut self, x: f32, y: f32) -> f32 {
         if self.card.filter_old.is_empty()
             && self.card.filter_in.is_empty()
             && self.card.filter_wave >= 2.0
@@ -73,13 +88,9 @@ impl SceneCore {
         }
         let key = cell_key(x, y);
         if let Some(&idx) = self.card.filter_cell.get(&key)
-            && let Some((_, gstore, t)) = self.card.filter_old.get_mut(idx)
+            && let Some(&(_, _, t)) = self.card.filter_old.get(idx)
         {
-            if *gstore == store_idx as u32 && *t <= 0.1 {
-                *t = 2.0;
-                return 1.0;
-            }
-            return smoothstep(*t);
+            return smoothstep(t);
         }
         if let Some(&t) = self.card.filter_in.get(&key) {
             return smoothstep(t);
@@ -110,6 +121,38 @@ impl SceneCore {
             wanted.insert(*store as usize);
             instances.push(body);
         }
+    }
+
+    pub fn outgoing(&self) -> impl Iterator<Item = &InstanceRaw> {
+        let fading = self.motion.transition.iter().flat_map(|trans| trans.old.iter());
+        let cards = self.card.filter_cache.iter().chain(&self.card.filter_old);
+        fading.chain(cards.map(|(body, _, _)| body))
+    }
+
+    pub fn remap_cards(&mut self, moved: impl Fn(u32) -> Option<u32>) {
+        for (_, store, _) in self.card.filter_cache.iter_mut().chain(&mut self.card.filter_old) {
+            *store = moved(*store).unwrap_or(GONE);
+        }
+        self.hand.tall_ready = None;
+        self.hand.tall_failed = None;
+        self.hand.tall_requested = None;
+        self.motion.needs_frame = true;
+    }
+
+    #[cfg(test)]
+    pub fn atlas_faults(&self, filtered: &[u32], atlas: &AtlasMap) -> Vec<String> {
+        audit_atlas(
+            &self.render.instances,
+            &self.render.hits,
+            filtered,
+            &self.card.filter_old,
+            atlas,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn rolling_out(&self) -> impl Iterator<Item = &InstanceRaw> {
+        self.card.filter_old.iter().map(|(body, _, _)| body)
     }
 
     #[cfg(test)]

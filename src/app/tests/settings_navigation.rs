@@ -1,6 +1,8 @@
 use super::*;
 use crate::frontend::settings::{Control, SectionId, SettingsFocus, SettingsKey, SettingsMsg};
 
+const BAR_PLACE: &str = "bar";
+
 fn place(app: &App) -> crate::frontend::settings::Place {
     app.place_source().place(&app.panels.settings.tab)
 }
@@ -9,23 +11,19 @@ fn section_id(app: &App, index: usize) -> SectionId {
     place(app).sections[index].id
 }
 
-fn open_title(app: &App) -> Option<String> {
-    let open = app.panels.settings.open_section?;
-    place(app).sections.into_iter().find(|section| section.id == open).map(|section| section.title)
-}
-
 #[test]
 fn switching_collapses_sections() {
     let mut app = test_app();
+    app.panels.settings.tab = String::from(BAR_PLACE);
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
     let mut now = Instant::now();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(3)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(2)));
     tick_frames(&mut app, &mut now, 40);
-    assert_eq!(app.panels.settings.open_section, Some(section_id(&app, 3)));
+    assert_eq!(app.panels.settings.open_section, Some(section_id(&app, 2)));
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("library".into())));
     tick_frames(&mut app, &mut now, 40);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("layout".into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab(BAR_PLACE.into())));
     tick_frames(&mut app, &mut now, 40);
     assert_eq!(app.panels.settings.open_section, None);
     assert!(app.panels.settings.previous.is_none());
@@ -34,10 +32,11 @@ fn switching_collapses_sections() {
 #[test]
 fn toggle_waits_for_close() {
     let mut app = test_app();
+    app.panels.settings.tab = String::from(BAR_PLACE);
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
     let mut now = Instant::now();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(1)));
     tick_frames(&mut app, &mut now, 30);
     let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(2)));
     assert_eq!(app.panels.settings.open_section, None);
@@ -58,9 +57,9 @@ fn rapid_navigation_keeps_latest() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("library".into())));
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("theme".into())));
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("playback".into())));
-    assert_eq!(app.panels.settings.tab, "library");
+    assert_eq!(app.panels.settings.tab, "library-folders-and-profiles");
     tick_frames(&mut app, &mut now, 80);
-    assert_eq!(app.panels.settings.tab, "wallpapers");
+    assert_eq!(app.panels.settings.tab, "wallpapers-playback");
     assert!(app.panels.settings.previous.is_none());
     assert!(app.panels.settings.pending.is_none());
 }
@@ -106,7 +105,7 @@ fn instant_motion_drains_navigation() {
             "35".into(),
         )),
     );
-    assert_eq!(app.panels.settings.tab, "colours");
+    assert_eq!(app.panels.settings.tab, "colours-palette-source");
     assert!(app.panels.settings.pending.is_none());
     assert!(app.panels.settings.previous.is_none());
 }
@@ -129,11 +128,11 @@ fn search_opens_section() {
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
     let mut now = Instant::now();
-    let _ =
-        update(&mut app, Message::Settings(SettingsMsg::OpenSearchResult("system".into(), 0, 2)));
+    let page = String::from("system-performance");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::OpenSearchResult(page, 1, 2)));
     tick_frames(&mut app, &mut now, 40);
-    assert_eq!(app.panels.settings.tab, "system");
-    assert_eq!(app.panels.settings.open_section, Some(section_id(&app, 0)));
+    assert_eq!(app.panels.settings.tab, "system-performance");
+    assert_eq!(app.panels.settings.section, 1);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
     assert_eq!(app.panels.settings.focused_control, 2);
 }
@@ -158,6 +157,7 @@ fn arrows_walk_sections() {
 #[test]
 fn right_arrow_opens_section() {
     let mut app = test_app();
+    app.panels.settings.tab = String::from(BAR_PLACE);
     app.panels.settings.open = true;
     app.panels.settings.focus = SettingsFocus::Sections;
     app.panels.settings.section = 2;
@@ -177,7 +177,7 @@ fn number_steps_commit() {
     assert_eq!(app.panels.settings.inputs.get(key).unwrap(), "1.24");
     assert!(app.panels.settings.input_edit.is_none());
     let disk: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(disk["general"]["uiScale"], json!(1.24));
 }
 
@@ -185,48 +185,31 @@ fn number_steps_commit() {
 fn legacy_routes_reach_controls() {
     let mut app = test_app();
     let mut now = Instant::now();
-    for (route, tab, title) in [
-        ("filter", "bar", "Filter bar"),
-        ("search", "bar", "Search"),
-        ("position", "layout", "Placement"),
-        ("motion", "layout", "Opening and motion"),
-        ("performance", "system", "Laptop & power"),
-        ("language", "system", "Language"),
+    for (route, tab) in [
+        ("filter", "picker-behaviour"),
+        ("search", "picker-find-by-description"),
+        ("position", "picker-behaviour"),
+        ("motion", "picker-behaviour"),
+        ("performance", "system-performance"),
+        ("language", "system-general"),
     ] {
         let _ = update(
             &mut app,
             Message::Daemon(crate::infrastructure::runtime::Wake::Command(format!("tab {route}"))),
         );
         tick_frames(&mut app, &mut now, 80);
-        assert_eq!(app.panels.settings.tab, tab);
-        let focused = place(&app).sections[app.panels.settings.section].title.clone();
-        assert_eq!(focused, title, "{route}");
+        assert_eq!(app.panels.settings.tab, tab, "{route}");
     }
-}
-
-#[test]
-fn studio_returns_to_layout() {
-    let mut app = test_app();
-    app.panels.settings.open = true;
-    let mut now = Instant::now();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    tick_frames(&mut app, &mut now, 40);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-    assert!(app.panels.settings.layout_studio);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::LeaveLayoutStudio));
-    assert!(!app.panels.settings.layout_studio);
-    assert_eq!(open_title(&app).as_deref(), Some("Style"));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-    let _ = update(&mut app, Message::ToggleSettings);
-    assert!(!app.panels.settings.open);
-    assert!(!app.panels.settings.layout_studio);
 }
 
 #[test]
 fn process_text_commits_directly() {
     let mut app = test_app();
     let path = skwd_config::keys::playback::PROCESSES;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("playback".into())));
+    let _ = update(
+        &mut app,
+        Message::Settings(SettingsMsg::SelectTab("wallpapers-automatic-pause".into())),
+    );
     app.config.save_key(path, json!("steam, obs"));
     app.init_settings_inputs();
     assert_eq!(app.panels.settings.inputs.get(path).unwrap(), "steam, obs");
@@ -243,7 +226,10 @@ fn pointer_edit_can_cancel() {
     let mut app = test_app();
     app.panels.settings.open = true;
     let path = skwd_config::keys::playback::PROCESSES;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("playback".into())));
+    let _ = update(
+        &mut app,
+        Message::Settings(SettingsMsg::SelectTab("wallpapers-automatic-pause".into())),
+    );
     let mut now = Instant::now();
     tick_frames(&mut app, &mut now, 40);
     app.config.save_key(path, json!("steam"));
@@ -304,36 +290,22 @@ fn pick_closes_menu() {
 }
 
 #[test]
-fn hand_opens_geometry() {
-    let mut app = test_app();
-    app.panels.settings.open = true;
-    let _ = update(
-        &mut app,
-        Message::Settings(SettingsMsg::Pick(
-            skwd_config::keys::selector::DISPLAY_MODE.into(),
-            "hand".into(),
-        )),
-    );
-    assert_eq!(open_title(&app).as_deref(), Some("Shape"));
-    assert_eq!(app.panels.settings.previous.as_ref().unwrap().place.key, "layout");
-}
-
-#[test]
 fn state_reports_visible_sections() {
     let mut app = test_app();
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
+    app.config.save_key(skwd_config::keys::general::RANDOM_ROTATE, json!(true));
     let count = place(&app).sections.len();
     let state: serde_json::Value =
         serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
     assert_eq!(state["settings"]["sections"].as_array().unwrap().len(), count);
-    assert_eq!(state["settings"]["sections"][0], json!("Style"));
+    assert_eq!(state["settings"]["sections"][0], json!("Changed from default"));
     assert_eq!(state["settings"]["transitioning"], json!(false));
     assert_eq!(state["settings"]["open_section"], json!(null));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(1)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
     let state: serde_json::Value =
         serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
-    assert_eq!(state["settings"]["open_section"], json!(1));
+    assert_eq!(state["settings"]["open_section"], json!(0));
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("library".into())));
     let state: serde_json::Value =
         serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
@@ -347,7 +319,7 @@ fn emblem_finishes_last_stroke() {
     app.panels.settings.entrance.snap(1.0);
     let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("library".into())));
     let mut now = Instant::now();
-    tick_frames(&mut app, &mut now, 27);
+    tick_frames(&mut app, &mut now, 29);
     assert!(app.panels.settings.section_anim.settled());
     assert!(!app.panels.settings.emblem_anim.settled());
     tick_frames(&mut app, &mut now, 10);
@@ -371,23 +343,15 @@ fn body_token(identity: &str) -> u64 {
     crate::frontend::settings::token_key(identity, 0, crate::frontend::settings::TokenSide::Body)
 }
 
-fn head_token(identity: &str) -> u64 {
-    crate::frontend::settings::token_key(
-        identity,
-        0,
-        crate::frontend::settings::TokenSide::Sentence,
-    )
-}
-
 #[test]
 fn arrows_leave_numbers() {
     let mut app = test_app();
     app.panels.settings.open = true;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("layout".into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("performance".into())));
     tick_frames(&mut app, &mut Instant::now(), 60);
-    let key = skwd_config::keys::general::UI_SCALE;
+    let key = skwd_config::keys::transition::PREVIEW_FPS;
     let before = app.config.num_path(key);
-    focus_row(&mut app, "Opening and motion", |control| matches!(control, Control::Number { .. }));
+    focus_row(&mut app, "Picker", |control| control.path() == Some(key));
     let row = app.panels.settings.focused_control;
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Up)));
     assert_eq!(app.panels.settings.focused_control, row - 1);
@@ -400,12 +364,12 @@ fn arrows_leave_numbers() {
 fn enter_engages_number() {
     let mut app = test_app();
     app.panels.settings.open = true;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("layout".into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("wallpapers".into())));
     tick_frames(&mut app, &mut Instant::now(), 60);
-    focus_row(&mut app, "Opening and motion", |control| matches!(control, Control::Number { .. }));
-    let key = skwd_config::keys::general::UI_SCALE;
+    focus_row(&mut app, "Volume", |control| matches!(control, Control::Number { .. }));
+    let key = skwd_config::keys::wallpaper::VOLUME;
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
-    assert_eq!(app.panels.settings.edit, Some(head_token(key)));
+    assert_eq!(app.panels.settings.edit, Some(body_token(key)));
     assert!(app.panels.settings.input_edit.is_some());
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Cancel)));
     assert_eq!(app.panels.settings.edit, None);
@@ -416,12 +380,11 @@ fn enter_engages_number() {
 fn keyboard_menu_picks() {
     let mut app = test_app();
     app.panels.settings.open = true;
-    let control = focus_row(&mut app, "Opening and motion", |control| {
-        matches!(control, Control::Dropdown { .. })
-    });
+    let control =
+        focus_row(&mut app, "Opening", |control| matches!(control, Control::Dropdown { .. }));
     let Control::Dropdown { path, options, current, .. } = control else { unreachable!() };
     let at = options.iter().position(|(value, _)| *value == current).unwrap();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::OpenPop(head_token(&path))));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::OpenPop(body_token(&path))));
     assert_eq!(app.panels.settings.focused_choice, Some(at));
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Down)));
     let next = (at + 1) % options.len();
@@ -429,7 +392,7 @@ fn keyboard_menu_picks() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
     assert_eq!(app.config.str_path(&path), options[next].0);
     assert_eq!(app.panels.settings.pop, None);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::OpenPop(head_token(&path))));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::OpenPop(body_token(&path))));
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Cancel)));
     assert_eq!((app.panels.settings.pop, app.panels.settings.focused_choice), (None, None));
     assert!(app.panels.settings.open);
@@ -502,8 +465,7 @@ fn queued_route_opens_section() {
     assert!(app.panels.settings.pending.is_some());
     assert_eq!(app.panels.settings.pop, None);
     tick_frames(&mut app, &mut now, 80);
-    assert_eq!(app.panels.settings.tab, "bar");
-    assert_eq!(open_title(&app).as_deref(), Some("Search"));
+    assert_eq!(app.panels.settings.tab, "picker-find-by-description");
 }
 
 #[test]
@@ -515,11 +477,10 @@ fn section_by_key() {
     let _ = update(&mut app, command("tab system"));
     tick_frames(&mut app, &mut now, 80);
     let _ = update(&mut app, command("section settings-performance-power-card"));
-    assert_eq!(open_title(&app).as_deref(), Some("Laptop & power"));
+    tick_frames(&mut app, &mut now, 80);
     let state: serde_json::Value =
         serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
-    assert_eq!(state["settings"]["open_section_key"], json!("settings-performance-power-card"));
-    assert_eq!(state["settings"]["tab"], json!("system"));
+    assert_eq!(state["settings"]["tab"], json!("system-battery"));
 }
 
 #[test]
@@ -535,7 +496,11 @@ fn keyboard_opens_sentence_menu() {
     let language = place(&app)
         .sections
         .iter()
-        .position(|section| section.id.key == "settings-language-choice-label")
+        .position(|section| {
+            section
+                .rows()
+                .any(|row| row.control.path() == Some(skwd_config::keys::general::LANGUAGE))
+        })
         .expect("language");
     app.panels.settings.section = language;
     app.panels.settings.focus = SettingsFocus::Sections;
@@ -543,7 +508,7 @@ fn keyboard_opens_sentence_menu() {
     assert_eq!(app.panels.settings.open_section, None);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
-    let sentence = token_key(skwd_config::keys::general::LANGUAGE, 0, TokenSide::Sentence);
+    let sentence = token_key(skwd_config::keys::general::LANGUAGE, 0, TokenSide::Body);
     assert_eq!(app.panels.settings.pop, Some(sentence));
 }
 
@@ -554,13 +519,19 @@ fn keyboard_keeps_custom_value() {
     app.config.set_key(skwd_config::keys::performance::GPU_PREFERENCE, json!("turbo"));
     let _ = update(
         &mut app,
-        Message::Daemon(crate::infrastructure::runtime::Wake::Command("tab system".into())),
+        Message::Daemon(crate::infrastructure::runtime::Wake::Command(
+            "tab system-graphics-card".into(),
+        )),
     );
     tick_frames(&mut app, &mut now, 80);
     app.panels.settings.section = place(&app)
         .sections
         .iter()
-        .position(|section| section.id.key == "settings-performance-gpu-label")
+        .position(|section| {
+            section.rows().any(|row| {
+                row.control.path() == Some(skwd_config::keys::performance::GPU_PREFERENCE)
+            })
+        })
         .expect("gpu");
     app.panels.settings.focus = SettingsFocus::Sections;
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Next)));
@@ -572,52 +543,29 @@ fn keyboard_keeps_custom_value() {
 }
 
 #[test]
-fn parked_rows_skipped() {
-    let mut app = test_app();
-    app.config.save_key(skwd_config::keys::features::WALLHAVEN, json!(false));
-    app.panels.settings.open = true;
-    app.panels.settings.entrance.snap(1.0);
-    let mut now = Instant::now();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("sources".into())));
-    tick_frames(&mut app, &mut now, 80);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    tick_frames(&mut app, &mut now, 40);
-    let wallhaven = place(&app).sections.remove(0);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::FocusControl(0)));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Down)));
-    assert_eq!(app.panels.settings.focused_control, wallhaven.header_rows());
-    assert!(!wallhaven.say.parked.is_empty());
-}
-
-#[test]
 fn parked_result_focused() {
     let mut app = test_app();
-    app.config.save_key(skwd_config::keys::semantic::ENABLED, json!(false));
+    app.config.save_key(skwd_config::keys::wallpaper::MUTE, json!(true));
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
     let _ = update(&mut app, Message::Settings(SettingsMsg::SearchOpen));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SearchInput("active model".into())));
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::SearchInput("wallpaper volume".into())));
     let result = app
         .panels
         .settings
         .search_results
         .iter()
-        .find(|result| result.tab == "bar" && result.title == "Active model")
+        .find(|result| result.tab == "wallpapers-sound" && result.title == "Wallpaper volume")
         .cloned()
-        .expect("model result");
+        .expect("volume result");
     let _ = update(
         &mut app,
         Message::Settings(SettingsMsg::OpenSearchResult(result.tab, result.section, result.row)),
     );
-    let bar = place(&app);
-    let target = &bar.sections[result.section];
-    let cause = target
-        .rows()
-        .position(|row| row.control.path() == Some(skwd_config::keys::semantic::ENABLED))
-        .expect("master");
-    assert_ne!(result.row, cause);
+    assert_eq!(app.panels.settings.tab, "wallpapers-sound");
+    assert_eq!(app.panels.settings.section, result.section);
     assert_eq!(app.panels.settings.focused_control, result.row);
-    assert_eq!(app.panels.settings.open_section, Some(target.id));
 }
 
 #[test]
@@ -628,7 +576,8 @@ fn checks_one_stop() {
     app.panels.settings.open = true;
     app.panels.settings.entrance.snap(1.0);
     let mut now = Instant::now();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab("sources".into())));
+    let page = String::from("sources-wallhaven-filters");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::SelectTab(page)));
     tick_frames(&mut app, &mut now, 80);
     let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
     tick_frames(&mut app, &mut now, 40);
@@ -637,14 +586,13 @@ fn checks_one_stop() {
     let key = |app: &mut App, key: SettingsKey| {
         let _ = update(app, Message::Settings(SettingsMsg::Key(key)));
     };
-    let _ = update(
-        &mut app,
-        Message::Settings(SettingsMsg::FocusControl(at(wallhaven::DEFAULT_GENERAL).unwrap())),
-    );
+    let lead = wallhaven.checked_by(at(wallhaven::DEFAULT_GENERAL).unwrap()).expect("checks");
+    let after = at(wallhaven::DEFAULT_PEOPLE).unwrap() + 1;
+    let _ = update(&mut app, Message::Settings(SettingsMsg::FocusControl(lead)));
     key(&mut app, SettingsKey::Down);
-    assert_eq!(Some(app.panels.settings.focused_control), at(wallhaven::DEFAULT_SFW));
+    assert_eq!(app.panels.settings.focused_control, after);
     key(&mut app, SettingsKey::Up);
-    assert_eq!(Some(app.panels.settings.focused_control), at(wallhaven::DEFAULT_GENERAL));
+    assert_eq!(app.panels.settings.focused_control, lead);
     let anime = app.config.flag(wallhaven::DEFAULT_ANIME);
     key(&mut app, SettingsKey::Activate);
     assert!(app.panels.settings.pop.is_some());

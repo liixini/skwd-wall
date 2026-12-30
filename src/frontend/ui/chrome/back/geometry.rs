@@ -4,11 +4,12 @@ use iced::{Point, Rectangle, Size, Vector, border};
 use crate::frontend::scene::BackPanel;
 use crate::frontend::scene::layout::CardCorners;
 
-use super::layout::BackLayout;
+use super::layout::{BackLayout, back_layout};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BackGeometry {
     rtl: bool,
+    scale: f32,
     m11: f32,
     m12: f32,
     m21: f32,
@@ -34,11 +35,15 @@ impl BackGeometry {
         let m22 = by / hh;
         let m31 = cx - cx * m11 - cy * m21;
         let m32 = cy - cx * m12 - cy * m22;
-        Self { rtl: layout.rtl, m11, m12, m21, m22, m31, m32 }
+        Self { rtl: layout.rtl, scale: layout.scale, m11, m12, m21, m22, m31, m32 }
     }
 
     pub(super) fn rtl(self) -> bool {
         self.rtl
+    }
+
+    pub(super) fn px(self, size: f32) -> f32 {
+        size * self.scale
     }
 
     pub(super) fn point(self, point: Point) -> Point {
@@ -139,7 +144,18 @@ pub fn back_contains(
     x: f32,
     y: f32,
 ) -> bool {
-    BackGeometry::new(panel, layout).contains(rectangle(target), Point::new(x, y))
+    let point = Point::new(x, y);
+    let revealed = panel.unfurled.is_none_or(|[cx, cy, hw, hh]| {
+        Rectangle::new(Point::new(cx - hw, cy - hh), Size::new(hw * 2.0, hh * 2.0)).contains(point)
+    });
+    revealed && BackGeometry::new(panel, layout).contains(rectangle(target), point)
+}
+
+pub fn back_covers(panel: &BackPanel, x: f32, y: f32) -> bool {
+    let layout = back_layout(panel);
+    [layout.card, layout.sheet, layout.action_deck]
+        .into_iter()
+        .any(|rect| back_contains(panel, &layout, rect, x, y))
 }
 
 pub fn back_bounds(

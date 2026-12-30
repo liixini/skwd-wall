@@ -52,6 +52,7 @@ impl SceneCore {
             return;
         }
         self.user_engaged = true;
+        self.start_held = false;
         let idx = idx.min(count - 1);
         if idx == self.current {
             return;
@@ -59,7 +60,7 @@ impl SceneCore {
         self.close_collection();
         self.hover = None;
         if self.card.flipped.is_some() {
-            if self.mode == Mode::Hand {
+            if self.mode == Mode::Hand || self.mode.fullscreen() {
                 self.close_flip();
             } else {
                 self.card.flipped = None;
@@ -100,6 +101,12 @@ impl SceneCore {
         }
         if self.mode == Mode::Hand {
             self.hand_select(idx, count);
+        }
+        if self.mode == Mode::Lighthouse {
+            self.lighthouse_select(idx, count);
+        }
+        if self.mode.nests() {
+            self.nest_select(idx, count);
         }
         self.camera_jump |= self.travel(self.current, idx, count).unsigned_abs()
             > self.step_span() as u64
@@ -244,23 +251,35 @@ impl SceneCore {
     }
 
     pub fn restore_selection(&mut self, idx: usize, count: usize, camera: Option<f32>) {
-        if self.user_engaged || count == 0 {
+        if (self.user_engaged && !self.start_held) || count == 0 {
             return;
         }
         self.user_engaged = true;
         self.reset_to_index(idx, count);
+        self.start_held = true;
         self.layout_camera_anchor = matches!(
             self.mode,
             Mode::Slices | Mode::Depth | Mode::Hex | Mode::Grid | Mode::Collection
         );
-        if let Some(camera) = camera.filter(|value| value.is_finite()) {
+        if let Some(camera) = camera.filter(|value| {
+            value.is_finite() && self.mode != Mode::Lighthouse && !self.mode.nests()
+        }) {
             self.camera.snap(camera);
             self.layout_camera_anchor = false;
             self.sandy.cam_free = self.mode == Mode::Sandy;
         }
     }
 
+    pub fn start_held(&self) -> bool {
+        self.start_held
+    }
+
+    pub fn start_over(&mut self) {
+        self.starting_over = self.mode.fullscreen() && !self.exiting();
+    }
+
     pub fn reset_to_index(&mut self, idx: usize, count: usize) {
+        self.start_held = false;
         self.collection_open.snap(0.0);
         self.collection_card = None;
         self.card.widths.clear();
@@ -269,12 +288,16 @@ impl SceneCore {
         self.current = idx.min(count.saturating_sub(1));
         self.hex_row = self.current % self.hp.rows.max(1);
         self.hover = None;
+        if self.exiting() {
+            return;
+        }
         if self.mode == Mode::Sandy {
             self.camera.snap(crate::frontend::scene::sandy::clamp_cam(self.current as f32, count));
         } else if self.mode == Mode::Hand {
             self.hand_reset(count);
         } else {
             self.camera.snap(self.start_camera());
+            self.lighthouse.glide = None;
             self.layout_camera_anchor =
                 matches!(self.mode, Mode::Slices | Mode::Depth | Mode::Hex | Mode::Collection);
         }
@@ -317,6 +340,8 @@ impl SceneCore {
     pub fn grid_scroll(&mut self, rows: f32) {
         let step = self.effective_grid_params().cell_h();
         self.camera.retarget(self.camera.target + rows * step);
+        self.start_held = false;
+        self.layout_camera_anchor = false;
         self.scroll_vel += rows.abs();
         self.motion.needs_frame = true;
     }

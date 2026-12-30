@@ -1,3 +1,4 @@
+#[cfg(not(feature = "obs-trace"))]
 pub fn init(debug: bool) {
     skwd_log::init_facade("skwd-wall", debug);
 }

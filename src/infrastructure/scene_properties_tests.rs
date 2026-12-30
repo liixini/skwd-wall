@@ -96,3 +96,59 @@ fn bare_colour_string() {
     }));
     assert_eq!(unparsable[0].value, ScenePropertyValue::Text("not a colour".into()));
 }
+
+#[test]
+fn input_rows_decode() {
+    let rows = decode(&serde_json::json!({"properties": [
+        {"name": "caption", "kind": "textinput", "value": "  spaced 1.50 ", "default": ""},
+        {"name": "photo", "kind": "scenetexture", "value": "/home/me/a b.png", "default": ""},
+        {"name": "app", "kind": "usershortcut", "value": "file:a1b2c3:/usr/bin/tool|--x", "default": ""},
+        {"name": "web", "kind": "usershortcut", "value": "", "default": ""},
+        {"name": "guide", "kind": "text", "label": "See the guide",
+         "links": [{"label": "the guide", "url": "https://example.com/"}]}
+    ]}));
+    assert_eq!(rows[0].value, ScenePropertyValue::Text("  spaced 1.50 ".into()));
+    assert_eq!(rows[1].value, ScenePropertyValue::Text("/home/me/a b.png".into()));
+    let app = SceneShortcut {
+        kind: ShortcutKind::File,
+        path: "/usr/bin/tool".into(),
+        arguments: "--x".into(),
+    };
+    assert_eq!(rows[2].value, ScenePropertyValue::Shortcut(app.clone()));
+    assert!(rows[2].file_set());
+    assert!(!rows[3].file_set());
+    assert_eq!(rows[4].links[0].url, "https://example.com/");
+    let wire = encode(&ScenePropertyValue::Shortcut(app));
+    assert_eq!(
+        wire,
+        serde_json::json!({"kind": "file", "path": "/usr/bin/tool", "arguments": "--x"})
+    );
+}
+
+#[test]
+fn share_skips_shortcuts() {
+    let rows = vec![
+        SceneProperty {
+            name: "rate".into(),
+            kind: ScenePropertyKind::Range,
+            value: ScenePropertyValue::Number(40.0),
+            ..SceneProperty::default()
+        },
+        SceneProperty {
+            name: "open".into(),
+            kind: ScenePropertyKind::Shortcut,
+            value: ScenePropertyValue::Text("web".into()),
+            ..SceneProperty::default()
+        },
+    ];
+    let shared = share(&rows);
+    assert_eq!(pasted(Some(shared.json.clone())), Pasted::Ready { text: shared.json, count: 1 });
+    assert!(matches!(pasted(Some(shared.base64)), Pasted::Ready { count: 1, .. }));
+}
+
+#[test]
+fn paste_reports_problems() {
+    assert_eq!(pasted(None), Pasted::Empty);
+    assert_eq!(pasted(Some("  ".into())), Pasted::Empty);
+    assert_eq!(pasted(Some("hello".into())), Pasted::Unreadable);
+}

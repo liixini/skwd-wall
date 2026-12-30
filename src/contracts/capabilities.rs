@@ -36,6 +36,14 @@ pub struct GraphicsCard {
     pub tier: GraphicsTier,
 }
 
+const UNKNOWN_CARD: &str = "unknown";
+
+impl GraphicsCard {
+    pub fn unknown() -> Self {
+        Self { name: String::from(UNKNOWN_CARD), tier: GraphicsTier::Other }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphicsDevice {
     pub id: String,
@@ -43,8 +51,11 @@ pub struct GraphicsDevice {
 }
 
 pub trait GraphicsProbe {
-    fn devices(&self) -> Vec<GraphicsDevice> {
-        Vec::new()
-    }
     fn probe(&self) -> GraphicsCard;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerGpu {
+    pub device: Option<String>,
+    pub pinned: bool,
 }

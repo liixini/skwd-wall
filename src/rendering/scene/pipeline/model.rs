@@ -1,22 +1,33 @@
 use std::sync::Arc;
 
-use crate::contracts::preview::{BufPool, UploadQueue};
-use crate::contracts::rendering::{InstanceRaw, RendererSnapshot};
+use super::cards::CardPipeline;
+use crate::contracts::preview::UploadQueue;
+use crate::contracts::rendering::{
+    FlipGate, InstanceRaw, RendererSnapshot, SharedCompiler, SharedFeed, Shutter,
+};
 
 #[derive(Debug)]
 pub struct ScenePrimitive {
     pub(crate) render: Arc<RendererSnapshot>,
     pub(crate) uploads: UploadQueue,
-    pub(crate) pool: Arc<BufPool>,
+    pub(crate) feed: Option<SharedFeed>,
+    pub(crate) flips: Option<FlipGate>,
+    pub(crate) shutter: Option<Shutter>,
     pub(crate) fade: f32,
+    pub(crate) stage: Option<[f32; 2]>,
+    pub(crate) compiler: SharedCompiler,
 }
 
 #[derive(Debug)]
 pub struct BrowserScenePrimitive {
     pub(crate) render: Arc<RendererSnapshot>,
     pub(crate) uploads: UploadQueue,
-    pub(crate) pool: Arc<BufPool>,
     pub(crate) origin: [f32; 2],
+    pub(crate) compiler: SharedCompiler,
+}
+
+pub(super) fn encoding(format: wgpu::TextureFormat) -> [f32; 4] {
+    [f32::from(u8::from(format.is_srgb())), 0.0, 0.0, 0.0]
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +43,9 @@ pub(super) struct Globals {
     pub(super) time: f32,
     pub(super) vis: f32,
     pub(super) clip: [f32; 4],
+    pub(super) encoding: [f32; 4],
+    pub(super) still: [f32; 4],
+    pub(super) blur_copies: [u32; 4],
 }
 
 #[repr(C)]
@@ -101,7 +115,9 @@ pub(super) struct TransitionTargets {
 }
 
 pub struct ScenePipeline {
-    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) cards: CardPipeline,
+    pub(super) flips: super::flips::Flips,
+    pub(super) flipping: bool,
     pub(super) globals: wgpu::Buffer,
     pub(super) bind_layout: wgpu::BindGroupLayout,
     pub(super) bind_group: wgpu::BindGroup,
@@ -109,7 +125,22 @@ pub struct ScenePipeline {
     pub(super) near_tex: wgpu::Texture,
     pub(super) far_tex: wgpu::Texture,
     pub(super) preview_tex: wgpu::Texture,
-    pub(super) preview_out_tex: wgpu::Texture,
+    pub(super) sharp_planes: [wgpu::Texture; 2],
+    pub(super) sharp_rgba: wgpu::Texture,
+    pub(super) sharp_blocks: super::still_arrays::StillArrays,
+    pub(super) sharp_extent: [u32; 2],
+    pub(super) sharp_slots: wgpu::Buffer,
+    pub(super) slots: super::textures::SlotsRaw,
+    pub(super) sharp_ids: Vec<Option<u64>>,
+    pub(super) sharp_missed: std::collections::HashSet<u64>,
+    pub(super) frames: Option<super::frame_resources::FramePass>,
+    pub(super) staging: Option<super::staging::Staging>,
+    pub(super) footage: wgpu::Buffer,
+    pub(super) showing: [Option<super::footage_resources::Showing>; 2],
+    pub(super) spare: Vec<super::frame_resources::PlaneTextures>,
+    pub(super) live: Option<u32>,
+    pub(super) fed: bool,
+    pub(super) blank: [wgpu::Texture; 2],
     pub(super) out_copy: bool,
     pub(super) near_format: wgpu::TextureFormat,
     pub(super) far_format: wgpu::TextureFormat,
@@ -117,6 +148,10 @@ pub struct ScenePipeline {
     pub(super) near_cap: u32,
     pub(super) near_grow_chunk: u32,
     pub(super) near_layers: u32,
+    pub(super) near_writes: Vec<u32>,
+    pub(super) blur: Option<super::blur_resources::BlurCopies>,
+    pub(super) blur_pipeline: Option<wgpu::RenderPipeline>,
+    pub(super) blur_mask: super::blur_resources::CopyMask,
     pub(super) far_layers: u32,
     pub(super) instances: wgpu::Buffer,
     pub(super) instance_capacity: u64,
@@ -134,13 +169,14 @@ pub struct ScenePipeline {
     pub(super) sandy_pipeline: Option<wgpu::RenderPipeline>,
     pub(super) sandy_bind: Option<wgpu::BindGroup>,
     pub(super) sandy_target: Option<SandyTarget>,
-    pub(super) sandy_blit_layout: wgpu::BindGroupLayout,
+    pub(super) blit_layout: wgpu::BindGroupLayout,
     pub(super) sandy_blit_pipeline: Option<wgpu::RenderPipeline>,
     pub(super) sandy_blit_bind: Option<wgpu::BindGroup>,
     pub(super) trans_bind: Option<wgpu::BindGroup>,
     pub(super) last_main: Option<(Arc<RendererSnapshot>, f32)>,
     pub(super) last_old: Option<(Arc<Vec<InstanceRaw>>, f32)>,
     pub(super) embedded_origin: [f32; 2],
+    pub(super) view: [f32; 4],
 }
 
 pub struct BrowserScenePipeline(pub(super) ScenePipeline);

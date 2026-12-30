@@ -1,42 +1,11 @@
 use serde_json::json;
-use skwd_config::corners::{CornerStyle, Corners};
 use skwd_config::keys::{filter_bar, selector};
 use skwd_config::picker_layout::{LayoutProfile, Layouts, Size};
 
 use crate::app::App;
 use crate::frontend::arrange::{LAYOUTS, Target};
-use crate::frontend::scene::layout::Mode;
 
-use super::{STEP_STYLE, changed, picker_rect, set_frame, spacing_key};
-use crate::contracts::settings::DEFAULT_CORNER;
-
-pub(super) const SPACING_STEPS: [f64; 3] = [0.0, 8.0, 20.0];
-const LARGE_CORNER: f64 = 28.0;
-pub(super) const CORNER_STEPS: [(CornerStyle, f64); 5] = [
-    (CornerStyle::Straight, 0.0),
-    (CornerStyle::Round, DEFAULT_CORNER),
-    (CornerStyle::Round, LARGE_CORNER),
-    (CornerStyle::Chamfered, DEFAULT_CORNER),
-    (CornerStyle::Chamfered, LARGE_CORNER),
-];
-
-pub(super) fn step(steps: &[f64; 3], value: f64) -> usize {
-    steps
-        .iter()
-        .enumerate()
-        .min_by(|one, other| (one.1 - value).abs().total_cmp(&(other.1 - value).abs()))
-        .map_or(0, |(index, _)| index)
-}
-
-pub(super) fn corner_step(corners: &Corners) -> usize {
-    let size = corners.shared();
-    CORNER_STEPS
-        .iter()
-        .enumerate()
-        .filter(|(_, (kind, _))| *kind == corners.style)
-        .min_by(|one, other| (one.1.1 - size).abs().total_cmp(&(other.1.1 - size).abs()))
-        .map_or(0, |(index, _)| index)
-}
+use super::{STEP_STYLE, changed, picker_rect, set_frame};
 
 pub(super) fn layout(app: &mut App, forward: bool) {
     let current = app.scene.mode.as_key();
@@ -46,33 +15,6 @@ pub(super) fn layout(app: &mut App, forward: bool) {
     let frame = picker_rect(app);
     set_frame(app, frame);
     app.config.set_key(selector::DISPLAY_MODE, json!(LAYOUTS[next]));
-    changed(app, STEP_STYLE);
-}
-
-pub(super) fn spacing(app: &mut App) {
-    let key = spacing_key(app.scene.mode);
-    let next =
-        SPACING_STEPS[(step(&SPACING_STEPS, app.config.num_path(key)) + 1) % SPACING_STEPS.len()];
-    let frame = picker_rect(app);
-    set_frame(app, frame);
-    app.config.set_key(key, json!(next));
-    if app.scene.mode == Mode::Grid {
-        app.config.set_key(selector::GRID_GAP_Y, json!(next));
-    }
-    changed(app, STEP_STYLE);
-}
-
-pub(super) fn corners(app: &mut App) {
-    let Some(keys) = app.scene.mode.corners() else { return };
-    let current = app.config.corners(keys);
-    let at = corner_step(&current);
-    let below = current.shared() < CORNER_STEPS[at].1;
-    let (style, next) = CORNER_STEPS[if below { at } else { (at + 1) % CORNER_STEPS.len() }];
-    let frame = picker_rect(app);
-    set_frame(app, frame);
-    app.config.set_key(keys.style, json!(style.key()));
-    app.config.set_key(keys.same, json!(true));
-    app.config.set_key(keys.all, json!(next));
     changed(app, STEP_STYLE);
 }
 

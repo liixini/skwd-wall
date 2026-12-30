@@ -2,7 +2,7 @@ use iced::{Point, Vector};
 use paper_widgets::Tones;
 
 use super::shapes::{PLAIN, PlateLook, bead, color, knot, plate, point, slit, tip};
-use crate::domain::strand::{BEAD, END, HOVER, Item, KINDS, Kind, Rect, thread_y};
+use crate::domain::strand::{BEAD, END, HOVER, Item, KINDS, Kind, Rect, slide, thread_y};
 use crate::frontend::animation::{EASE, eased, lerp, linear};
 use crate::frontend::components::{Pen, Words};
 use crate::frontend::strand::labels::{self, ARRANGING, RELEASE, plate_width};
@@ -284,7 +284,7 @@ pub fn tag(
     let shown = eased(look.now, start, TIMING.label);
     let [x, _] = spool.slot(look.now, bead);
     let width = plate_width(text);
-    let left = (x - width / 2.0).clamp(FRAME.edge, spool.output[0] - FRAME.edge - width);
+    let left = slide(x - width / 2.0, width, spool.output[0], FRAME.edge);
     let thread = spool.thread_at(x);
     let y = thread - FRAME.bead_label_gap - PLATE.height - FRAME.bead_label_rise * (1.0 - shown);
     pen.faded(shown, |pen| {

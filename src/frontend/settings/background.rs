@@ -1,10 +1,10 @@
-use iced::widget::{button, column, container};
+use iced::widget::button;
 use iced::{Element, Length};
 
 use crate::app::Message;
 use crate::contracts::settings::{SettingsSource, keys};
 use crate::frontend::theme::Palette;
-use crate::frontend::ui::{label, row};
+use crate::frontend::ui::{column, container, label, row};
 use crate::i18n::tr;
 
 use super::SettingsMsg;
@@ -38,14 +38,22 @@ impl BackgroundControl {
         let color = if color.is_empty() { cfg.text(keys::display::FILL_COLOR) } else { color };
         let color =
             super::colour::normalized(&color).unwrap_or_else(|| super::colour::BLACK.to_string());
-        let placement = if output.is_empty() {
-            cfg.text(keys::display::FILL_MODE)
-        } else {
-            let local = cfg.text(&format!("{}.{output}", keys::display::FILL_MODES));
-            if local.is_empty() { cfg.text(keys::display::FILL_MODE) } else { local }
-        };
+        let placement = Self::placement(cfg, &Self::fill_path(output));
         let placement_visible = matches!(placement.as_str(), "center" | "fit");
         Self { output: output.to_string(), mode, color, inherited, placement_visible }
+    }
+
+    pub fn fill_path(output: &str) -> String {
+        if output.is_empty() {
+            keys::display::FILL_MODE.to_string()
+        } else {
+            format!("{}.{output}", keys::display::FILL_MODES)
+        }
+    }
+
+    pub fn placement(cfg: &dyn SettingsSource, path: &str) -> String {
+        let local = cfg.text(path);
+        if local.is_empty() { cfg.text(keys::display::FILL_MODE) } else { local }
     }
 
     pub fn button_width(scale: f32) -> f32 {
@@ -80,29 +88,35 @@ impl BackgroundControl {
     ) -> Element<'a, Message> {
         let solid = self.mode != "blur";
         let width = Self::button_width(scale);
-        let color = button(
-            container(
-                row![
-                    super::colour::swatch(&self.color, super::colour::SWATCH_SIDE * scale, palette),
-                    label(
-                        tr("settings-background-color"),
-                        10.0,
-                        scale,
-                        if solid { palette.primary_text } else { palette.surface_text }
-                    ),
-                ]
-                .spacing(8.0 * scale)
-                .align_y(iced::Alignment::Center),
+        let color = crate::frontend::ui::probe::pressing(
+            button(
+                container(
+                    row![
+                        super::colour::swatch(
+                            &self.color,
+                            super::colour::SWATCH_SIDE * scale,
+                            palette
+                        ),
+                        label(
+                            tr("settings-background-color"),
+                            10.0,
+                            scale,
+                            if solid { palette.primary_text } else { palette.surface_text }
+                        ),
+                    ]
+                    .spacing(8.0 * scale)
+                    .align_y(iced::Alignment::Center),
+                )
+                .center(Length::Fill),
             )
-            .center(Length::Fill),
-        )
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(crate::frontend::ui::FOLIO_BUTTON_HEIGHT * scale.max(1.0)))
-        .padding([0.0, 8.0 * scale])
-        .on_press(Message::Settings(SettingsMsg::BackgroundPicker(self.output.clone())))
-        .style(move |_, status| {
-            crate::frontend::ui::folio_button_style(solid, false, palette, status)
-        });
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(crate::frontend::ui::FOLIO_BUTTON_HEIGHT * scale.max(1.0)))
+            .padding([0.0, 8.0 * scale])
+            .style(move |_, status| {
+                crate::frontend::ui::folio_button_style(solid, false, palette, status)
+            }),
+            Some(Message::Settings(SettingsMsg::BackgroundPicker(self.output.clone()))),
+        );
         let mut choices = row![
             label(tr("settings-background-label"), 9.0, scale, palette.surface_text)
                 .width(Length::Fixed(72.0 * scale)),

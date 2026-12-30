@@ -74,7 +74,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = この検索に一致するプレイリストはありません。
 playlists-picker-hint = 閲覧する壁紙を選んでください。再生はそのままです。
-playlists-filter-help = Filter reference
+playlists-filter-help = フィルターのリファレンス
 playlists-help-combine = フィルターは空白で区切ります。フォルダールール以外はすべてのフィルターに一致する必要があります。フォルダールールは列挙したどれかのフォルダーにあれば一致します。空白を含むパスは引用符で囲んでください。
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

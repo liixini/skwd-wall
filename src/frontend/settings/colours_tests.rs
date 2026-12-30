@@ -3,7 +3,7 @@ use crate::contracts::daemon::{AppThemeStatus, AppThemesResult};
 use crate::frontend::settings::Slot;
 use crate::frontend::settings::places::drawn;
 use crate::frontend::settings::test_source::{FakeSettingsSource, place_source as source, plain};
-use crate::frontend::settings::{RuntimeStatus, place, search_settings};
+use crate::frontend::settings::{RuntimeStatus, place};
 
 fn sections(cfg: &dyn SettingsSource) -> Vec<Section> {
     crate::i18n::with_language("en-US", || source(cfg).place(place::COLOURS).sections)
@@ -60,6 +60,10 @@ fn app(id: &str, enabled: bool, state: &str) -> AppThemeStatus {
         can_enable: true,
         can_disable: enabled,
         can_adopt: false,
+        confirmation: None,
+        conflicting_output: None,
+        review_matches: Vec::new(),
+        review_scheme: None,
         template_path: String::new(),
         customized: false,
         can_disconnect: enabled,
@@ -348,24 +352,6 @@ fn plasma_stays_wallpapers() {
         .collect();
     assert!(!paths.iter().any(|path| path == keys::plasma::LOCK_SCREEN_MODE));
     assert!(!paths.iter().any(|path| path == keys::effects::AUTO_RECOLOR));
-}
-
-#[test]
-fn asleep_lands_on_cause() {
-    for (cfg, query, cause) in [
-        (off(), "Source colour index", theme::POLICY),
-        (wallpaper(), "Source colour index", theme::ENGINE),
-        (shell(NOCTALIA), "Generator", theme::AUTHORITY),
-        (wallpaper(), "Theme", theme::POLICY),
-        (default(), "Static image", keys::lock_screens::MODE),
-    ] {
-        let hits = crate::i18n::with_language("en-US", || search_settings(query, source(&cfg)));
-        let hit = hits.iter().find(|hit| hit.title == query).expect(query);
-        assert_eq!(hit.tab, place::COLOURS, "{query}");
-        let found = sections(&cfg);
-        let row = found[hit.section].row(hit.row).and_then(|row| row.control.path());
-        assert_eq!(row, Some(cause), "{query}");
-    }
 }
 
 #[test]

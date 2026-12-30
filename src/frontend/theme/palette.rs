@@ -14,6 +14,7 @@ pub struct Palette {
     pub surface_variant: Color,
     pub surface_container: Color,
     pub background: Color,
+    pub background_text: Color,
     pub outline: Color,
     pub tertiary: Color,
     pub secondary: Color,
@@ -64,6 +65,7 @@ impl Default for Palette {
             surface_variant: variant,
             surface_container: hex("#271815").unwrap(),
             background: dark,
+            background_text: text,
             outline: hex("#a08c89").unwrap(),
             tertiary,
             secondary: tertiary,
@@ -96,6 +98,7 @@ impl Palette {
             surface_variant: lerp_color(self.surface_variant, other.surface_variant, t),
             surface_container: lerp_color(self.surface_container, other.surface_container, t),
             background: lerp_color(self.background, other.background, t),
+            background_text: lerp_color(self.background_text, other.background_text, t),
             outline: lerp_color(self.outline, other.outline, t),
             tertiary: lerp_color(self.tertiary, other.tertiary, t),
             secondary: lerp_color(self.secondary, other.secondary, t),
@@ -150,6 +153,8 @@ impl Palette {
             spec.tertiary_text.as_deref().and_then(hex).unwrap_or(palette.primary_text);
         palette.error = spec.error.as_deref().and_then(hex).unwrap_or(palette.tertiary);
         palette.error_text = spec.error_text.as_deref().and_then(hex).unwrap_or(palette.background);
+        palette.background_text =
+            spec.background_text.as_deref().and_then(hex).unwrap_or(palette.surface_text);
         palette.surface_variant_text =
             spec.surface_variant_text.as_deref().and_then(hex).unwrap_or(palette.surface_text);
         palette.shadow = spec.shadow.as_deref().and_then(hex).unwrap_or(Color::BLACK);
@@ -202,6 +207,8 @@ impl Palette {
             named(palette_keys::TERTIARY_TEXT[1]).unwrap_or(palette.primary_text);
         palette.error = named(palette_keys::ERROR[0]).unwrap_or(palette.tertiary);
         palette.error_text = named(palette_keys::ERROR_TEXT[1]).unwrap_or(palette.background);
+        palette.background_text =
+            named(palette_keys::BACKGROUND_TEXT[1]).unwrap_or(palette.surface_text);
         palette.surface_variant_text =
             named(palette_keys::SURFACE_VARIANT_TEXT[1]).unwrap_or(palette.surface_text);
         palette.shadow = named(palette_keys::SHADOW[0]).unwrap_or(Color::BLACK);
@@ -229,6 +236,7 @@ impl Palette {
             surface_variant: rgb_color(studio.raised),
             surface_container: rgb_color(studio.panel),
             background: rgb_color(studio.base),
+            background_text: rgb_color(studio.text),
             outline: rgb_color(studio.quiet),
             tertiary: rgb_color(studio.third),
             secondary: rgb_color(studio.second),

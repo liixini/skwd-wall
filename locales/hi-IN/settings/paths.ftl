@@ -23,3 +23,6 @@ settings-paths-removed-excluded = बहिष्कृत फ़ोल्डर
 settings-paths-watch-polling = पोलिंग
 settings-paths-watch-error = पढ़ा नहीं जा सकता
 settings-paths-watch-error-note = जाँचें कि यह माउंट है और पढ़ा जा सकता है। पोलिंग फिर से कोशिश करती रहती है।
+
+settings-paths-smb-share = SMB शेयर
+settings-paths-smb-share-desc = पहले से माउंट किए गए SMB शेयर को उसकी सबफ़ोल्डरों सहित स्कैन करने के लिए चिह्नित करें। बाहर रखे फ़ोल्डर लाइब्रेरी में नहीं आएँगे।

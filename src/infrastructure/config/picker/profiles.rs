@@ -1,8 +1,7 @@
 use serde_json::Value;
-use skwd_config::picker_layout::{self, Component, LayoutProfile, Layouts, Position, Size};
+use skwd_config::picker_layout::{self, Component, LayoutProfile, Layouts, Position, Size, Target};
 
 use super::Config;
-use crate::contracts::settings::OverviewMemo;
 
 const OUTPUTS: &str = "outputs";
 const VERSION: &str = "version";
@@ -18,41 +17,12 @@ const MISSING_OUTPUTS: &str = "layout outputs missing";
 const MISSING_PROFILE: &str = "layout profile missing";
 const MISSING_VALUES: &str = "layout values missing";
 
-pub(super) struct LayoutTarget {
-    pub output: String,
-    pub legacy: Option<String>,
-    pub viewport: Size,
-}
-
 impl Config {
-    pub(crate) fn project_layout(
-        &self,
-        output: &str,
-        profile: &LayoutProfile,
-    ) -> Result<Self, String> {
-        let mut config = Self {
-            data: self.data.clone(),
-            layout: None,
-            effective: std::sync::OnceLock::new(),
-            layout_cache: std::sync::OnceLock::new(),
-            palette_previews: std::sync::OnceLock::new(),
-            overview: OverviewMemo::default(),
-            config_path: self.config_path.clone(),
-            small: self.small,
-            transient: true,
-            writes: super::document::Writes::default(),
-            on_battery: self.on_battery,
-        };
-        config.set_screen_width(profile.viewport.width);
-        config.set_layout_profile(output, profile)?;
-        config.select_layout_output(Some(output.to_owned()), profile.viewport);
-        Ok(config)
-    }
-
     pub(crate) fn document(&self) -> &Value {
         &self.data
     }
 
+    #[cfg(test)]
     pub(crate) fn select_layout_output(&mut self, output: Option<String>, viewport: Size) {
         self.select_layout_monitor(output, None, viewport);
     }
@@ -64,8 +34,8 @@ impl Config {
         viewport: Size,
     ) {
         self.layout = output.filter(|output| !output.trim().is_empty()).map(|output| {
-            let legacy = connector.filter(|connector| *connector != output);
-            LayoutTarget { output, legacy, viewport }
+            let connector = connector.filter(|connector| *connector != output);
+            Target { output, connector, viewport }
         });
         self.effective.take();
         self.palette_previews.take();
@@ -74,16 +44,7 @@ impl Config {
 
     fn resolved(&self) -> Option<(String, &LayoutProfile)> {
         let target = self.layout.as_ref()?;
-        let layouts = self.layouts().ok()?;
-        if let Some(profile) = layouts.outputs.get(&target.output) {
-            return Some((target.output.clone(), profile));
-        }
-        if let Some((legacy, profile)) =
-            target.legacy.as_ref().and_then(|legacy| layouts.outputs.get_key_value(legacy))
-        {
-            return Some((legacy.clone(), profile));
-        }
-        similar(layouts, target.viewport).map(|(key, profile)| (key.clone(), profile))
+        self.layouts().ok()?.resolve(target).map(|(key, profile)| (key.clone(), profile))
     }
 
     pub(crate) fn remove_layout_profile(&mut self, output: &str) -> bool {
@@ -94,12 +55,17 @@ impl Config {
             .and_then(Value::as_object_mut)
             .is_some_and(|outputs| outputs.remove(output).is_some());
         if removed {
+            picker_layout::settle(&mut self.data);
             self.layout_cache.take();
             self.effective.take();
             self.palette_previews.take();
             self.overview.take();
         }
         removed
+    }
+
+    pub(crate) fn layout_target(&self) -> Option<&Target> {
+        self.layout.as_ref()
     }
 
     pub(crate) fn layout_output(&self) -> Option<&str> {
@@ -117,7 +83,7 @@ impl Config {
         viewport: Size,
     ) -> Result<LayoutProfile, String> {
         let layouts = self.layouts()?;
-        let mut document = layout_base(&self.data);
+        let mut document = picker_layout::base(&self.data);
         let current = self.layout_output() == Some(output);
         let stored = layouts
             .outputs
@@ -163,15 +129,12 @@ impl Config {
     }
 
     pub(super) fn effective_document(&self) -> &Value {
-        let Some(target) = &self.layout else { return &self.data };
-        self.effective.get_or_init(|| {
-            let mut effective = layout_base(&self.data);
-            if let Some((_, profile)) = self.resolved() {
-                let mut profile = profile.clone();
-                profile.viewport = target.viewport;
-                profile.apply(&mut effective);
-            }
-            effective
+        if self.layout.is_none() {
+            return &self.data;
+        }
+        self.effective.get_or_init(|| match self.resolved() {
+            Some((_, profile)) => picker_layout::project(&self.data, profile),
+            None => picker_layout::base(&self.data),
         })
     }
 
@@ -192,6 +155,7 @@ impl Config {
             .and_then(Value::as_object_mut)
             .ok_or_else(|| MISSING_OUTPUTS.to_owned())?
             .insert(output.to_owned(), value);
+        picker_layout::settle(&mut self.data);
         self.effective.take();
         self.palette_previews.take();
         self.overview.take();
@@ -249,7 +213,7 @@ impl Config {
         }
         let seed = self.resolved().map(|(key, profile)| (key, profile.clone()));
         let legacy = target
-            .legacy
+            .connector
             .clone()
             .filter(|legacy| seed.as_ref().is_some_and(|(key, _)| key == legacy));
         let mut layouts = self.layout_cache.take().unwrap_or_else(|| Layouts::read(&self.data))?;
@@ -307,35 +271,6 @@ impl Config {
         let _ = self.layout_cache.set(Ok(layouts));
         Ok(())
     }
-}
-
-fn similar(layouts: &Layouts, viewport: Size) -> Option<(&String, &LayoutProfile)> {
-    let aspect = |size: Size| size.width / size.height.max(1.0);
-    let portrait = |size: Size| size.height > size.width;
-    layouts
-        .outputs
-        .iter()
-        .filter(|(_, profile)| portrait(profile.viewport) == portrait(viewport))
-        .min_by(|(_, one), (_, other)| {
-            let gap = |profile: &LayoutProfile| {
-                let exact = profile.viewport == viewport;
-                (!exact, (aspect(profile.viewport) - aspect(viewport)).abs())
-            };
-            let (one, other) = (gap(one), gap(other));
-            one.0.cmp(&other.0).then(one.1.total_cmp(&other.1))
-        })
-}
-
-fn layout_base(document: &Value) -> Value {
-    Value::Object(
-        document
-            .as_object()
-            .expect("configuration object")
-            .iter()
-            .filter(|(key, _)| key.as_str() != picker_layout::ROOT)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    )
 }
 
 enum ProfileEdit<'a> {

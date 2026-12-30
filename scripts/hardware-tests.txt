@@ -1,0 +1,11 @@
+hardware_pool_estimate
+no_picker_skips_vulkan
+busy_frame_draws vulkan-video-decode
+decoded_routes_match vulkan-video-decode
+demoted_skips_vulkan vulkan-video-decode
+h264_wrap_matches vulkan-video-decode
+held_frames_grow_pool vulkan-video-decode
+shared_direct_matches vulkan-video-decode
+shared_matches_copy vulkan-video-decode
+stalled_frame_skips vulkan-video-decode
+ten_bit_on_picker vulkan-video-decode

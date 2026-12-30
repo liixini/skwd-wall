@@ -1,3 +1,5 @@
+pub use wall_proto::{CROP_MAX_ZOOM, ImageCrop, TRANSFORM_CATEGORY};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MediaKind {
     Static,

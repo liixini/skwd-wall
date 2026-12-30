@@ -6,16 +6,19 @@ use crate::contracts::settings::{SettingsSource, keys};
 use crate::i18n::{SYSTEM_LANGUAGE, text, tr, tr_args};
 
 use super::category::APP;
-use super::places::{Bind, Choice, PlaceSource, bind, lead, legacy, lone, rows, spoken, switched};
+use super::places::{
+    Bind, Choice, PlaceSource, bind, lead, legacy, lone, pointed, rows, spoken, switched,
+};
 use super::tabs::{take_card, take_control_paths};
-use super::{Card, Control, Group, GroupKind, Row, Section, SectionId};
+use super::{Card, Control, Group, GroupKind, Look, Note, Row, Section, SectionId};
 
 pub(super) const POWER: &str = "settings-performance-power-card";
-const GPU: &str = "settings-performance-gpu-label";
+pub(super) const GPU: &str = "settings-performance-gpu-label";
 pub(super) const LANGUAGE: &str = "settings-language-choice-label";
-const BUG_REPORT: &str = "settings-system-bug-title";
-const TRANSFER: &str = "settings-configuration-transfer-card";
-const EFFICIENCY: &str = "settings-section-wallpaper-efficiency";
+pub(super) const WALLPAPER: &str = "settings-system-wallpaper-title";
+pub(super) const BUG_REPORT: &str = "settings-system-bug-title";
+pub(super) const TRANSFER: &str = "settings-configuration-transfer-card";
+pub(super) const EFFICIENCY: &str = "settings-section-wallpaper-efficiency";
 const POOLED: [&str; 3] =
     ["settings-section-power", "settings-section-picker-rendering", EFFICIENCY];
 const LANGUAGE_CARD: &str = "settings-language-card";
@@ -25,10 +28,12 @@ const POWER_SAY: &str = "settings-system-power-say";
 const POWER_OFF: &str = "settings-system-power-off";
 const GPU_SAY: &str = "settings-system-gpu-say";
 const LANGUAGE_SAY: &str = "settings-system-language-say";
+const WALLPAPER_SAY: &str = "settings-system-wallpaper-say";
 const EFFECTIVE: &str = "settings-performance-effective-label";
 const EFFECTIVE_LIMITS: &str = "settings-performance-effective";
 const EFFECTIVE_NO_IDLE: &str = "settings-performance-effective-no-idle";
 pub(super) const CONTROLS: &str = "settings-section-controls";
+const STUDIO_HINT: &str = "studio-card-previews-hint";
 
 const ALWAYS: [(&str, Option<&str>); 3] = [
     (keys::general::MAX_FPS, Some("settings-system-max-fps-hint")),
@@ -53,6 +58,7 @@ const BATTERY_DETAIL: Choice = Choice { arg: "detail", values: ["full", "perform
 const LANGUAGE_FOLLOWS: Choice = Choice { arg: "follow", values: ["chosen", "desktop"] };
 const GPU_SLOT: Bind<'_> = Bind::new("gpu", keys::performance::GPU_PREFERENCE);
 const LANGUAGE_SLOT: Bind<'_> = Bind::new("language", keys::general::LANGUAGE);
+const WALLPAPER_SLOT: Bind<'_> = Bind::new("wallpaper", keys::general::SETTINGS_WALLPAPER);
 const GPU_MODE: &str = "mode";
 const CUSTOM_GPU: &str = "custom";
 const POWER_SOURCES: [&str; 3] = [
@@ -77,6 +83,14 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
         power(cfg, &mut pool),
         gpu(take_control_paths(&mut pool, &[keys::performance::GPU_PREFERENCE])),
         language(take_card(&mut cards, text(LANGUAGE_CARD))),
+        spoken(
+            lone(
+                SectionId::new(APP, WALLPAPER),
+                tr("settings-system-wallpaper-desc"),
+                take_card(&mut cards, text(WALLPAPER)),
+            ),
+            |section| bind(section, WALLPAPER_SAY, &[WALLPAPER_SLOT], &[]),
+        ),
         said(
             lone(
                 SectionId::new(APP, BUG_REPORT),
@@ -93,6 +107,10 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
     take_control_paths(&mut pool, &super::wallpapers::BORROWED);
     take_card(&mut cards, text(CONTROLS));
     take_card(&mut cards, text(super::layout_place::GENERAL_CARD));
+    pool.push(Row {
+        look: Look { note: Note::Own(tr(STUDIO_HINT).to_string()), ..Look::default() },
+        ..pointed(keys::selector::LIVE_PREVIEW)
+    });
     sections.push(legacy(
         SectionId::new(APP, EFFICIENCY),
         &Card::new(text(EFFICIENCY), tr("settings-paper-performance-card-desc")),

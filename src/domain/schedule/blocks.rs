@@ -1,3 +1,6 @@
+pub use wall_rules::schedule::Appearance;
+use wall_rules::schedule::{APPEARANCE_CONDITION, APPEARANCE_VERSION};
+
 pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const WEATHER: [&str; 8] =
     ["clear", "sunny", "cloudy", "rainy", "snowy", "stormy", "foggy", "windy"];
@@ -15,6 +18,7 @@ pub enum Block {
     Battery(String, String),
     Output(String),
     OutputCount(String, String),
+    Appearance(Appearance),
     Raw(String),
 }
 
@@ -176,12 +180,15 @@ pub fn parse_block_version(token: &str, version: u64) -> Block {
                 raw()
             }
         }
+        APPEARANCE_CONDITION if version >= APPEARANCE_VERSION => {
+            Appearance::parse(payload).map_or_else(raw, Block::Appearance)
+        }
         _ => raw(),
     }
 }
 
 pub fn parse_block(token: &str) -> Block {
-    parse_block_version(token, 2)
+    parse_block_version(token, APPEARANCE_VERSION)
 }
 
 pub fn format_block(block: &Block) -> String {
@@ -196,16 +203,20 @@ pub fn format_block(block: &Block) -> String {
         Block::Battery(op, percent) => format!("battery:{op}{percent}"),
         Block::Output(name) => format!("output:{name}"),
         Block::OutputCount(op, count) => format!("outputs:{op}{count}"),
+        Block::Appearance(appearance) => format!("{APPEARANCE_CONDITION}:{}", appearance.name()),
         Block::Raw(raw) => raw.clone(),
     }
 }
 
-pub fn block_requires_v2(block: &Block) -> bool {
+pub fn block_version(block: &Block) -> u64 {
     match block {
-        Block::TimeWindow(from, to) => offset_solar_endpoint(from) || offset_solar_endpoint(to),
-        Block::TimeCmp(_, at) => offset_solar_endpoint(at),
-        Block::Power(_) | Block::Battery(..) | Block::Output(_) | Block::OutputCount(..) => true,
-        _ => false,
+        Block::Appearance(_) => APPEARANCE_VERSION,
+        Block::TimeWindow(from, to) if offset_solar_endpoint(from) || offset_solar_endpoint(to) => {
+            2
+        }
+        Block::TimeCmp(_, at) if offset_solar_endpoint(at) => 2,
+        Block::Power(_) | Block::Battery(..) | Block::Output(_) | Block::OutputCount(..) => 2,
+        _ => 1,
     }
 }
 

@@ -3,9 +3,9 @@
 #[test]
 fn initial_surface_overlay() {
     let shell = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell/shell.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell/launch.rs"),
     )
-    .expect("read shell.rs");
+    .expect("read launch.rs");
     assert!(!shell.contains("StartMode::Background"));
     assert!(
         shell.contains("exclusive_zone: -1")
@@ -52,7 +52,7 @@ fn wake_channel_via_app_state() {
         let source = std::fs::read_to_string(root.join(file)).expect("read wake consumer");
         assert!(!source.contains("wake_sender"), "{file}");
     }
-    let shell = std::fs::read_to_string(root.join("src/shell/shell.rs")).expect("read shell.rs");
+    let shell = std::fs::read_to_string(root.join("src/shell/launch.rs")).expect("read launch.rs");
     assert!(shell.contains("wake_sender"));
 }
 
@@ -113,4 +113,13 @@ fn draft_output_stays_bound() {
     assert_eq!(app.config.layout_output(), Some("HEADLESS-1"));
     assert_eq!(app.runtime_state.picker_output.as_deref(), Some("HEADLESS-1"));
     assert_eq!(app.config.document(), &before);
+}
+
+#[test]
+fn carried_panel_opens() {
+    let mut app = crate::app::tests::test_app();
+    app.runtime_state.start_command = Some("open tags".into());
+    let _ = super::adopt_first_window(&mut app, iced::window::Id::unique(), 1920.0, 1080.0);
+    assert!(app.tags.cloud_open, "tags open");
+    assert_eq!(app.runtime_state.start_command, None);
 }

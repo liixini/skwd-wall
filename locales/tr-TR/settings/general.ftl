@@ -52,6 +52,8 @@ settings-general-include-we-label = Wallpaper Engine'i dahil et
 settings-general-include-we-desc = Rastgele seçim havuzuna Wallpaper Engine öğelerini dahil edin.
 settings-general-favourites-only-label = Yalnızca favoriler
 settings-general-favourites-only-desc = Rastgele seçim havuzunu favori duvar kâğıtlarıyla sınırlayın.
+settings-general-no-repeat-label = Tekrar yok
+settings-general-no-repeat-desc = Rastgele seçimler, bir duvar kâğıdı yeniden gelmeden önce tüm havuzu dolaşır.
 
 settings-general-apply-picker-monitor-label = Yalnızca seçicinin bulunduğu monitöre uygula
 settings-general-apply-picker-monitor-desc = Duvar kâğıtlarını bu seçicinin açıldığı monitöre uygulayın. Ekranları seç ile diğer monitörler de hedeflenebilir.

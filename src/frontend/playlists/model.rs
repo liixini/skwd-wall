@@ -32,6 +32,7 @@ pub enum PlMsg {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Playlists {
     pub demo: bool,
     pub picker: bool,
@@ -89,6 +90,7 @@ impl Playlists {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug))]
 pub struct CardPicker {
     pub key: String,
     pub name: String,

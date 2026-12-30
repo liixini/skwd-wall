@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam Client
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = Needs skwd-deck-steamworks and running Steam
 settings-sources-method-steamcmd-hint = Needs steamcmd and a one-time login
+settings-sources-we-assets-missing = Not found, so scenes play without effects
 settings-sources-unsplash-hint = Free from unsplash.com/developers
 settings-sources-pexels-hint = Free from pexels.com/api
 settings-sources-bing-hint = The last 8 homepage images

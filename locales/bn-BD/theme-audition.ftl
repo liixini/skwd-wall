@@ -48,12 +48,12 @@ settings-playback-paused-process = বিরতিতে: { $names } চলছ�
 settings-playback-paused-fullscreen = বিরতিতে: ফুলস্ক্রিন উইন্ডো
 settings-playback-paused-focused = বিরতিতে: ফোকাস করা উইন্ডো
 settings-playback-resuming = পুনরায় চালুর অপেক্ষায়
-settings-playback-no-rule = কোনো স্বয়ংক্রিয় বিরতি নিয়ম সক্রিয় নেই
+settings-playback-no-rule = এখন কিছুই ওয়ালপেপার থামাচ্ছে না
 
 settings-paper-layer-label = ওয়ালপেপার স্তর
 settings-paper-layer-desc = ভিডিও ও দৃশ্যের জন্য Wayland স্তর। ওভারভিউয়ের পেছনে সক্রিয় ওয়ালপেপার দেখাতে Niri-এর place-within-backdrop নিয়মের সাথে পটভূমি ব্যবহার করুন।
-settings-paper-layer-bottom = নিচের স্তর (ডিফল্ট)
-settings-paper-layer-background = পটভূমি
+settings-paper-layer-bottom = নিচের স্তর
+settings-paper-layer-background = পটভূমি (ডিফল্ট)
 settings-paper-layer-top = উপরের স্তর
 settings-paper-layer-overlay = ওভারলে
 settings-paper-overview-only-label = শুধু Niri ওভারভিউতে অ্যানিমেট করুন

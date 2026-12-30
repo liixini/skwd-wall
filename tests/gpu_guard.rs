@@ -5,6 +5,23 @@ use std::path::{Path, PathBuf};
 const GPU_MARKS: [&str; 3] = ["headless::", "Instance::new(", "Engine::new("];
 const HEADLESS: &str = "headless.rs";
 const RICH_CALL: &str = "rich_text(";
+const OPEN_CALL: &str = ".request_device(";
+const OPENERS: [&str; 2] = ["frontend/headless.rs", "rendering/warm.rs"];
+const WORKFLOW: &str = ".forgejo/workflows/verify.yml";
+const FULL_WORKFLOW: &str = ".forgejo/workflows/sweeps.yml";
+const HARDWARE_LIST: &str = "scripts/hardware-tests.txt";
+const BIN_FLAG: &str = "--bin skwd-wall ";
+const GATE_LISTS: [&str; 6] = [
+    "scripts/sweeps-pull-request.txt",
+    "scripts/sweeps-nightly-settings.txt",
+    "scripts/sweeps-nightly-locales.txt",
+    "scripts/render-tests.txt",
+    "scripts/allocation-tests.txt",
+    HARDWARE_LIST,
+];
+const IGNORE_ATTRIBUTE: &str = "#[ignore";
+const TESTS_SUITE: &str = "--suite wall.tests ";
+const EXPECTED_SKIPS: &str = "--expect-skips ";
 
 struct Func {
     file: String,
@@ -88,17 +105,71 @@ fn calls(body: &str, name: &str) -> bool {
     })
 }
 
-#[test]
-fn gpu_tests_stay_ignored() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+fn scanned(folder: &str) -> Vec<Func> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     let mut files = Vec::new();
     rust_files(&root, &mut files);
     let mut all = Vec::new();
     for path in &files {
         let source = fs::read_to_string(path).expect("read source");
         let name = path.strip_prefix(&root).unwrap_or(path).display().to_string();
-        all.extend(functions(&name, &source));
+        let found = functions(&name, &source);
+        let marked =
+            source.lines().filter(|line| line.trim_start().starts_with(IGNORE_ATTRIBUTE)).count();
+        assert_eq!(found.iter().filter(|func| func.ignored).count(), marked, "{name}");
+        all.extend(found);
     }
+    all
+}
+
+fn after<'a>(line: &'a str, flag: &str) -> Option<&'a str> {
+    line.split_once(flag).map(|(_, rest)| rest)
+}
+
+fn listed(list: &str) -> Vec<String> {
+    list.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect()
+}
+
+fn builds(commands: &str, list: &str, flag: &str) -> bool {
+    if list == HARDWARE_LIST {
+        return flag == BIN_FLAG;
+    }
+    let mut runs = commands.lines().filter(|line| line.contains(list)).peekable();
+    runs.peek().is_some() && runs.all(|line| line.contains(flag))
+}
+
+#[test]
+fn ignored_tests_gated() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path| fs::read_to_string(root.join(path)).expect("gate list");
+    let gates = GATE_LISTS.map(|gate| (gate, listed(&read(gate))));
+    let workflow = read(WORKFLOW);
+    let commands = workflow.clone() + &read(FULL_WORKFLOW);
+    let unit = scanned("src").into_iter().map(|func| (func, BIN_FLAG.to_owned()));
+    let integration = scanned("tests").into_iter().map(|func| {
+        let flag = format!("--test {} ", func.file.trim_end_matches(".rs"));
+        (func, flag)
+    });
+    let all: Vec<_> = unit.chain(integration).filter(|(func, _)| func.ignored).collect();
+    let strays: Vec<_> = all
+        .iter()
+        .filter_map(|(func, flag)| {
+            let runs = |names: &Vec<String>| names.iter().any(|name| func.name.contains(name));
+            let running: Vec<_> =
+                gates.iter().filter(|(_, names)| runs(names)).map(|(gate, _)| *gate).collect();
+            let gated = matches!(running[..], [list] if builds(&commands, list, flag));
+            (!gated).then(|| format!("{}::{} {running:?}", func.file, func.name))
+        })
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
+    let step = workflow.lines().find(|line| line.contains(TESTS_SUITE)).expect("tests step");
+    let skips = after(step, EXPECTED_SKIPS).and_then(|rest| rest.split_whitespace().next());
+    assert_eq!(skips, Some(all.len().to_string().as_str()), "expected skips");
+}
+
+#[test]
+fn gpu_tests_stay_ignored() {
+    let all = scanned("src");
     let mut reaching: BTreeSet<(String, String)> = all
         .iter()
         .filter(|func| !func.file.ends_with(HEADLESS))
@@ -138,4 +209,18 @@ fn no_rich_text() {
         .filter(|path| fs::read_to_string(path).expect("source").contains(RICH_CALL))
         .collect();
     assert!(strays.is_empty(), "{strays:?}");
+}
+
+#[test]
+fn tests_share_device() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    let mut openers: Vec<_> = files
+        .iter()
+        .filter(|path| fs::read_to_string(path).expect("source").contains(OPEN_CALL))
+        .map(|path| path.strip_prefix(&root).expect("inside src").display().to_string())
+        .collect();
+    openers.sort();
+    assert_eq!(openers, OPENERS);
 }

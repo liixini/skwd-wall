@@ -11,9 +11,11 @@ mod update;
 mod view;
 
 #[cfg(test)]
-pub use controls::Phase;
-pub use controls::{Edit, Row, StudioMsg};
+pub use controls::Hit;
+pub use controls::{Edit, Knob, Phase, Row, StudioMsg};
 pub use decode::decode;
+#[cfg(test)]
+pub use program::Input;
 pub use state::{ColourStudio, Decoded, Load, Schemes, Wallpaper};
 pub use update::Effect;
 

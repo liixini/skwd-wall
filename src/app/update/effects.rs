@@ -2,10 +2,9 @@ use iced::Task;
 use log::info;
 use serde_json::{Value, json};
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, Pending};
 
-use crate::frontend::effects::EffectsMsg;
+use crate::frontend::effects::{CropAction, EffectsMsg};
 
 pub(super) fn update(app: &mut App, msg: EffectsMsg) -> Task<Message> {
     match msg {
@@ -56,12 +55,25 @@ pub(super) fn update(app: &mut App, msg: EffectsMsg) -> Task<Message> {
             Task::none()
         }
         EffectsMsg::Apply => {
+            if app.panels.effects.as_ref().is_some_and(crate::frontend::effects::Effects::cropping)
+            {
+                return Task::none();
+            }
             effects_do_commit(app);
             if let Some(eff) = app.panels.effects.as_mut()
                 && eff.is_busy()
             {
                 eff.begin_apply();
             }
+            Task::none()
+        }
+        EffectsMsg::Crop(CropAction::Save) => {
+            save_crop(app);
+            Task::none()
+        }
+        EffectsMsg::Crop(action) => {
+            effects_edit(app, |effects| effects.edit_crop(action));
+            app.retick();
             Task::none()
         }
         EffectsMsg::MonitorToggle(output) => {
@@ -88,7 +100,6 @@ pub(super) fn update(app: &mut App, msg: EffectsMsg) -> Task<Message> {
             let path = format!("{}.{}", skwd_config::keys::display::OUTPUT_LOCKS, connector);
             super::settings_policy::save_value(app, &path, &json!(locked));
             effects_edit(app, |effects| effects.set_mon_locked(&output, locked));
-            app.invalidate_settings();
             app.retick();
             Task::none()
         }
@@ -117,14 +128,13 @@ pub(super) fn update(app: &mut App, msg: EffectsMsg) -> Task<Message> {
             if pinned {
                 app.show_toast(crate::i18n::tr("effects-colours-unpinned"));
             } else {
-                app.daemon.client.call("wall.retheme", json!({"output": connector}));
+                app.send("wall.retheme", json!({"output": connector}));
                 app.theme.cache.clear();
                 app.invalidate_swatch();
                 app.show_toast(
                     crate::i18n::tr_args!("effects-colours-pinned", output => connector),
                 );
             }
-            app.invalidate_settings();
             app.retick();
             Task::none()
         }
@@ -281,7 +291,7 @@ pub(super) fn mon_fill(app: &mut App, output: &str, mode: &str) -> Task<Message>
             _ => None,
         };
         if let Some(params) = params {
-            app.daemon.client.call("wall.apply", params);
+            app.call_apply(params);
         }
     }
     app.call_tracked("wall.outputs", json!({}), Pending::Outputs);
@@ -314,9 +324,9 @@ pub(super) fn audio_mon_mute(app: &mut App, output: &str, mute: bool) -> Task<Me
     }
     sync_audio_controls(app);
     if output == "*" {
-        app.daemon.client.call("wall.set_audio", json!({ "mute": mute }));
+        app.send("wall.set_audio", json!({ "mute": mute }));
     } else {
-        app.daemon.client.call("wall.set_audio", json!({ "mute": mute, "outputs": &targets }));
+        app.send("wall.set_audio", json!({ "mute": mute, "outputs": &targets }));
     }
     let pend = if app.panels.effects.is_some() { Pending::Outputs } else { Pending::AudioOutputs };
     app.call_tracked("wall.outputs", json!({}), pend);
@@ -383,11 +393,9 @@ pub(super) fn audio_mon_volume_release(app: &mut App, output: &str) -> Task<Mess
         .retain(|target, _| !targets.iter().any(|item| item == "*" || item == target));
     let mute = vol == 0;
     if output == "*" {
-        app.daemon.client.call("wall.set_audio", json!({ "volume": vol, "mute": mute }));
+        app.send("wall.set_audio", json!({ "volume": vol, "mute": mute }));
     } else {
-        app.daemon
-            .client
-            .call("wall.set_audio", json!({ "volume": vol, "mute": mute, "outputs": &targets }));
+        app.send("wall.set_audio", json!({ "volume": vol, "mute": mute, "outputs": &targets }));
     }
     let connectors = audio_panel_targets(app, &targets);
     if let Some(panel) = app.panels.audio.as_mut() {
@@ -488,7 +496,6 @@ fn sync_audio_controls(app: &mut App) {
         })
     };
     app.chrome.bar.cache.clear();
-    app.invalidate_settings();
     app.retick();
 }
 
@@ -510,7 +517,7 @@ pub(super) fn discard_effect_previews(app: &mut App, eff: crate::frontend::effec
 pub(super) fn open_effects_for_current(app: &mut App) {
     crate::app::helpers::open_effects(
         app,
-        app.scene.current,
+        app.acting(),
         crate::frontend::effects::EffectsMode::Studio,
     );
 }
@@ -585,6 +592,7 @@ pub(super) fn monitor_apply_selected(app: &mut App) -> Task<Message> {
                     pending: targets.len(),
                     failed: false,
                     visible: true,
+                    lacks_assets: false,
                 },
             );
             batch
@@ -610,7 +618,7 @@ pub(super) fn monitor_apply_selected(app: &mut App) -> Task<Message> {
             if let Some(batch) = batch {
                 app.call_activity_apply(batch, output, params);
             } else {
-                app.daemon.client.call("wall.apply", params);
+                app.call_apply(params);
             }
         }
     } else {
@@ -631,6 +639,11 @@ pub(super) fn effects_shader_live(app: &App) -> bool {
 
 pub(super) fn effects_nav(app: &mut App, dx: i32, dy: i32) -> Option<Task<Message>> {
     let eff = app.panels.effects.as_ref()?;
+    if eff.cropping() {
+        const CROP_KEY_STEP: f64 = 0.02;
+        let delta = [f64::from(dx) * CROP_KEY_STEP, f64::from(dy) * CROP_KEY_STEP];
+        return Some(super::update_inner(app, CropAction::Pan(delta).into()));
+    }
     if eff.mode() != crate::frontend::effects::EffectsMode::Studio || !eff.has_effects_page() {
         return None;
     }
@@ -694,6 +707,23 @@ pub(crate) fn effects_do_preview(app: &mut App) {
     );
 }
 
+fn save_crop(app: &mut App) {
+    let Some(effects) = app.panels.effects.as_mut() else { return };
+    let Some((crop, editor)) = effects.crop_copy() else { return };
+    let source = effects.source_path().to_owned();
+    let effects = crate::infrastructure::effects::encode_crop(crop);
+    let pending = Pending::CropCopy { editor };
+    let id = commit_effects(app, &source, &effects, "", pending);
+    if let Some(effects) = app.panels.effects.as_mut() {
+        if id > 0 {
+            effects.begin_request();
+        } else {
+            effects.finish_crop(editor, Err(crate::i18n::tr("status-daemon-lost").to_string()));
+        }
+    }
+    app.retick();
+}
+
 pub(super) fn effects_do_commit(app: &mut App) {
     let (input, effects, preview) = match app.panels.effects.as_ref() {
         Some(eff) if !eff.is_busy() && eff.has_saved_effects() && !eff.source_path().is_empty() => {
@@ -708,9 +738,19 @@ pub(super) fn effects_do_commit(app: &mut App) {
     if let Some(eff) = app.panels.effects.as_mut() {
         eff.begin_request();
     }
+    commit_effects(app, &input, &effects, &preview, Pending::EffectsCommit { apply: true });
+}
+
+fn commit_effects(
+    app: &mut App,
+    input: &str,
+    effects: &Value,
+    preview: &str,
+    pending: Pending,
+) -> u64 {
     app.call_tracked(
-        "effects.commit",
+        wall_proto::rpc::EFFECTS_COMMIT,
         json!({ "input": input, "effects": effects, "preview": preview }),
-        Pending::EffectsCommit { apply: true },
-    );
+        pending,
+    )
 }

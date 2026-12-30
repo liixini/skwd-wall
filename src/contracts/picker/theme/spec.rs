@@ -9,6 +9,7 @@ pub struct PaletteSpec {
     pub surface_variant: Option<String>,
     pub surface_container: Option<String>,
     pub background: Option<String>,
+    pub background_text: Option<String>,
     pub outline: Option<String>,
     pub tertiary: Option<String>,
     pub secondary: Option<String>,

@@ -47,6 +47,8 @@ settings-general-include-we-label = Inclure Wallpaper Engine
 settings-general-include-we-desc = Autorise les éléments Wallpaper Engine dans le lot aléatoire.
 settings-general-favourites-only-label = Favoris uniquement
 settings-general-favourites-only-desc = Limite le lot aléatoire aux fonds d’écran favoris.
+settings-general-no-repeat-label = Sans répétition
+settings-general-no-repeat-desc = Les tirages aléatoires parcourent tout le lot avant qu’un fond d’écran revienne.
 
 settings-general-apply-picker-monitor-label = Appliquer uniquement sur le moniteur du sélecteur
 settings-general-apply-picker-monitor-desc = Applique les fonds d’écran sur le moniteur où ce sélecteur s’est ouvert. Choisir les écrans peut toujours cibler d’autres moniteurs.

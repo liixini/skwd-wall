@@ -1,5 +1,5 @@
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{ActionId, Builder, Control, POST_TYPES, Row, keys};
+use crate::contracts::settings::{SettingsWallpaper, StillSize};
 use crate::i18n::{settings_keybind_conflict, tr, tr_args};
 
 const SECONDS_PER_MINUTE: u64 = 60;
@@ -61,6 +61,17 @@ const WEATHER_SUNNY_LABEL: &str = "schedule-weather-sunny";
 const WEATHER_COUNT_VALUE: &str = "settings-weather-count-value";
 const WEATHER_FETCHED_AGO: &str = "settings-weather-fetched-ago";
 const OUTPUT_SEPARATOR: &str = ", ";
+
+pub(in crate::frontend::settings) const WEATHER_STATUS: &str = "settings-weather-status-label";
+pub(in crate::frontend::settings) const WEATHER_SPOT: &str = "settings-outdoors-location-label";
+const PLACE_KEYS: [&str; 3] =
+    [keys::general::LOCALE, keys::schedule::LATITUDE, keys::schedule::LONGITUDE];
+
+pub(in crate::frontend::settings) fn placeless(
+    cfg: &dyn crate::contracts::settings::SettingsSource,
+) -> bool {
+    PLACE_KEYS.iter().all(|path| cfg.text(path).trim().is_empty())
+}
 
 pub(crate) fn following_outdoors(
     cfg: &dyn crate::contracts::settings::SettingsSource,
@@ -268,6 +279,25 @@ pub(super) fn tab_general(
         tr("settings-general-favourites-only-desc"),
         keys::general::RANDOM_INCLUDE_FAVOURITES,
     );
+    builder.toggle(
+        tr("settings-general-no-repeat-label"),
+        tr("settings-general-no-repeat-desc"),
+        keys::general::RANDOM_NO_REPEAT,
+    );
+    let backdrop = crate::frontend::settings::system::WALLPAPER;
+    builder.card(crate::i18n::text(backdrop), "");
+    let current = SettingsWallpaper::from_key(&builder.cfg.text(keys::general::SETTINGS_WALLPAPER))
+        .unwrap_or_default();
+    builder.dropdown_cur(
+        tr(backdrop),
+        tr("settings-system-wallpaper-desc"),
+        keys::general::SETTINGS_WALLPAPER,
+        &[
+            (SettingsWallpaper::Selected.key(), tr("settings-system-wallpaper-selected")),
+            (SettingsWallpaper::Applied.key(), tr("settings-system-wallpaper-applied")),
+        ],
+        current.key().to_string(),
+    );
 }
 
 pub(super) fn tab_schedule(builder: &mut Builder<'_>) {
@@ -345,7 +375,11 @@ pub(super) fn tab_weather(
         keys::weather::OUTDOORS_TRANSITION_SHADER,
         super::super::tables::SHADERS
             .iter()
-            .map(|shader| (shader.to_string(), super::transition_tab::pretty(shader)))
+            .filter(|shader| {
+                crate::contracts::settings::transitions::needs_of(shader)
+                    == crate::contracts::settings::transitions::Needs::Nothing
+            })
+            .map(|shader| (shader.to_string(), super::super::tables::transition_name(shader)))
             .collect(),
     );
     builder.toggle(
@@ -353,18 +387,15 @@ pub(super) fn tab_weather(
         tr("settings-outdoors-retheme-desc"),
         keys::weather::OUTDOORS_RETHEME,
     );
-    if builder.cfg.text(keys::general::LOCALE).trim().is_empty()
-        && builder.cfg.text(keys::schedule::LATITUDE).trim().is_empty()
-        && builder.cfg.text(keys::schedule::LONGITUDE).trim().is_empty()
-    {
-        builder.info(tr("settings-outdoors-location-label"), tr("settings-outdoors-add-city"));
+    if placeless(builder.cfg) {
+        builder.info(tr(WEATHER_SPOT), tr("settings-outdoors-add-city"));
     }
     if let Some(status) =
         weather.filter(|status| status.source == crate::contracts::daemon::WeatherSource::Outdoors)
     {
         outdoor_status(builder, status, pending);
     } else if active {
-        builder.info(tr("settings-weather-status-label"), tr("settings-weather-state-loading"));
+        builder.info(tr(WEATHER_STATUS), tr("settings-weather-state-loading"));
     }
     builder.details(
         tr("settings-outdoors-advanced-label"),
@@ -384,7 +415,7 @@ fn outdoor_status(
 
     let Some(outdoors) = status.outdoors.as_ref() else {
         builder.info(
-            tr("settings-weather-status-label"),
+            tr(WEATHER_STATUS),
             tr(weather_status_key(status.status, status.source, status.selection)),
         );
         return;
@@ -418,7 +449,7 @@ fn outdoor_status(
         &tr_args!(OUTDOOR_CONTEXT_VALUE, season => season, weather => condition, light => light),
     );
     builder.info(
-        tr("settings-weather-status-label"),
+        tr(WEATHER_STATUS),
         tr(match status.status {
             WeatherState::NoLocation => "settings-outdoors-no-location",
             WeatherState::Loading if outdoors.stale => "settings-outdoors-loading-held",
@@ -431,7 +462,7 @@ fn outdoor_status(
         }),
     );
     if !outdoors.location.is_empty() {
-        builder.info(tr("settings-outdoors-location-label"), &outdoors.location);
+        builder.info(tr(WEATHER_SPOT), &outdoors.location);
     }
     for output in &outdoors.outputs {
         outdoor_output(builder, output, outdoors, pending);
@@ -602,7 +633,7 @@ fn weather_advanced_status(
         );
     }
     builder.info(
-        tr("settings-weather-status-label"),
+        tr(WEATHER_STATUS),
         tr(weather_status_key(weather.status, weather.source, weather.selection)),
     );
     if !weather.weather.is_empty() {
@@ -668,6 +699,15 @@ fn weather_advanced_status(
             ActionId::ResumeWeather,
             tr("settings-weather-resume-action"),
         );
+    }
+}
+
+fn still_size(size: StillSize) -> &'static str {
+    match size {
+        StillSize::Native => tr("settings-performance-still-size-original"),
+        StillSize::Uhd => tr("settings-performance-still-size-2160"),
+        StillSize::Qhd => tr("settings-performance-still-size-1440"),
+        StillSize::Fhd => tr("settings-performance-still-size-1080"),
     }
 }
 
@@ -815,11 +855,40 @@ pub(super) fn tab_performance(builder: &mut Builder<'_>) {
         keys::performance::MAX_THUMB_JOBS,
         "",
     );
+    builder.toggle(
+        tr("settings-performance-still-blocks-label"),
+        tr("settings-performance-still-blocks-desc"),
+        keys::performance::STILL_BLOCKS,
+    );
+    builder.dropdown(
+        tr("settings-performance-still-size-label"),
+        tr("settings-performance-still-size-desc"),
+        keys::performance::STILL_SIZE,
+        &StillSize::ALL.map(|size| (size.label(), still_size(size))),
+    );
+    if !clip_thumbs(builder.cfg) {
+        builder.action(
+            tr("settings-performance-capture-we-label"),
+            tr("settings-performance-capture-we-desc"),
+            ActionId::CaptureWeThumbnails,
+            tr("settings-performance-capture-we-action"),
+        );
+    }
     builder.action(
-        tr("settings-performance-capture-we-label"),
-        tr("settings-performance-capture-we-desc"),
-        ActionId::CaptureWeThumbnails,
-        tr("settings-performance-capture-we-action"),
+        tr("settings-performance-live-previews-label"),
+        tr("settings-performance-live-previews-desc"),
+        ActionId::GenerateLivePreviews,
+        tr("settings-performance-live-previews-action"),
+    );
+    builder.toggle(
+        tr("settings-performance-live-previews-keep-label"),
+        tr("settings-performance-live-previews-keep-desc"),
+        keys::we_render::SCENE_CLIPS,
+    );
+    builder.toggle(
+        tr("settings-performance-clip-thumbnails-label"),
+        tr("settings-performance-clip-thumbnails-desc"),
+        keys::we_render::CLIP_THUMBNAILS,
     );
     builder.action(
         tr("settings-performance-clear-cache-label"),
@@ -1002,4 +1071,8 @@ pub(super) fn tab_language(builder: &mut Builder<'_>) {
         &options,
         current.to_string(),
     );
+}
+
+fn clip_thumbs(cfg: &dyn crate::contracts::settings::SettingsSource) -> bool {
+    cfg.flag(keys::we_render::SCENE_CLIPS) && cfg.flag(keys::we_render::CLIP_THUMBNAILS)
 }

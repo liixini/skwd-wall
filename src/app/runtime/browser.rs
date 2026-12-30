@@ -1,5 +1,4 @@
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending, apply_browser_defaults};
 
 impl App {
     pub(in crate::app) fn clear_browser_previews(&mut self) {

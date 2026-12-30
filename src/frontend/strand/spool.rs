@@ -7,8 +7,8 @@ use super::tokens::{
     SLOT_MOVE, THREAD, TIMING,
 };
 use crate::domain::strand::{
-    BEAD, HOVER, Item, KindSpec, Placed, Plan, Rect, Route, StrandSpec, plan, shut, thread_y,
-    zone_of,
+    BEAD, HOVER, Item, KindSpec, Placed, Plan, Rect, Route, StrandSpec, plan, shut, slide,
+    thread_y, zone_of,
 };
 use crate::frontend::animation::{eased, lerp, linear};
 use crate::i18n::tr;
@@ -185,11 +185,6 @@ impl Spool {
         zone_of(self.lane.target())
     }
 
-    pub fn in_zone(&self, y: f32) -> bool {
-        let [top, floor] = self.zone();
-        y > top && y <= floor
-    }
-
     pub fn plate_y(&self, now: f32, item: Item, x: f32, width: f32) -> f32 {
         let thread = self.thread_at(x + width / 2.0) - PLATE.height / 2.0;
         let Some(rise) = self.rises.get(&item) else { return thread };
@@ -206,30 +201,6 @@ impl Spool {
                 placed.top.map(|top| Rect::new(placed.x, top, placed.reach[1], PLATE.height))
             })
             .collect()
-    }
-
-    pub fn held(&self) -> Vec<Rect> {
-        let Some(laid) = self.laid.as_ref() else { return Vec::new() };
-        let lane = self.lane.target();
-        let visible = laid.plan.items.iter().filter(|placed| !placed.off && placed.top.is_none());
-        let row = visible.flat_map(|placed| {
-            let [from, to] = placed.reach;
-            let width = to - from;
-            match placed.item {
-                Item::Group(_) => {
-                    let top = lane - HOVER - GROUP.stem - GROUP.height;
-                    vec![
-                        Rect::new(placed.x + from, top, width, GROUP.height),
-                        Rect::centred([placed.x, lane], [2.0 * HOVER; 2]),
-                    ]
-                }
-                Item::Bead(..) => vec![Rect::centred([placed.x, lane], [2.0 * HOVER; 2])],
-                _ => {
-                    vec![Rect::new(placed.x + from, lane - PLATE.height / 2.0, width, PLATE.height)]
-                }
-            }
-        });
-        row.chain(self.docked()).collect()
     }
 
     pub fn item_x(&self, now: f32, item: Item) -> f32 {
@@ -391,29 +362,40 @@ impl Spool {
         }
     }
 
+    pub fn items(&self, now: f32) -> Vec<(Item, Rect)> {
+        let Some(laid) = self.laid.as_ref() else {
+            return Vec::new();
+        };
+        laid.plan
+            .items
+            .iter()
+            .filter(|placed| !placed.off)
+            .filter_map(|placed| {
+                let x = self.item_x(now, placed.item);
+                let rect = match placed.item {
+                    Item::Bead(..) => Rect::centred([x, self.thread_at(x)], [2.0 * HIT_BEAD; 2]),
+                    Item::Group(kind) => {
+                        let y = self.thread_at(x);
+                        let plate = group_width(self.beads[kind].len());
+                        let top = y - HOVER - GROUP.stem - GROUP.height;
+                        let left = (x - HIT_BEAD).min(x - plate / 2.0);
+                        Rect::new(left, top, (2.0 * HIT_BEAD).max(plate), y + HIT_BEAD - top)
+                    }
+                    Item::Kind(kind) if !(self.folded(kind) || self.open == Some(kind)) => {
+                        return None;
+                    }
+                    Item::Kind(_) | Item::Extra(_) | Item::Cancel | Item::Done => {
+                        let width = placed.reach[1];
+                        Rect::new(x, self.plate_y(now, placed.item, x, width), width, PLATE.height)
+                    }
+                };
+                Some((placed.item, rect))
+            })
+            .collect()
+    }
+
     pub fn hit(&self, now: f32, at: [f32; 2]) -> Option<Item> {
-        let laid = self.laid.as_ref()?;
-        laid.plan.items.iter().filter(|placed| !placed.off).find_map(|placed| {
-            let x = self.item_x(now, placed.item);
-            let rect = match placed.item {
-                Item::Bead(..) => Rect::centred([x, self.thread_at(x)], [2.0 * HIT_BEAD; 2]),
-                Item::Group(kind) => {
-                    let y = self.thread_at(x);
-                    let plate = group_width(self.beads[kind].len());
-                    let top = y - HOVER - GROUP.stem - GROUP.height;
-                    let left = (x - HIT_BEAD).min(x - plate / 2.0);
-                    Rect::new(left, top, (2.0 * HIT_BEAD).max(plate), y + HIT_BEAD - top)
-                }
-                Item::Kind(kind) if !(self.folded(kind) || self.open == Some(kind)) => {
-                    return None;
-                }
-                Item::Kind(_) | Item::Extra(_) | Item::Cancel | Item::Done => {
-                    let width = placed.reach[1];
-                    Rect::new(x, self.plate_y(now, placed.item, x, width), width, PLATE.height)
-                }
-            };
-            rect.contains(at).then_some(placed.item)
-        })
+        self.items(now).into_iter().find(|(_, rect)| rect.contains(at)).map(|(item, _)| item)
     }
 
     pub fn size_beads(
@@ -564,7 +546,7 @@ impl Spool {
         let label_width = plate_width(&label);
         let undo_width = plate_width(tr(labels::UNDO));
         let total = label_width + PLATE.gap + undo_width;
-        let x = (slot[0] - total / 2.0).clamp(FRAME.edge, self.output[0] - FRAME.edge - total);
+        let x = slide(slot[0] - total / 2.0, total, self.output[0], FRAME.edge);
         let raised = if capped { GROUP.stem + GROUP.height } else { 0.0 };
         let foot = slot[1] - HOVER - FOOT_GAP - raised;
         let capped_rise = if capped { GROUP.height } else { 0.0 };

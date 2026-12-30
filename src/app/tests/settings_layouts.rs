@@ -3,13 +3,11 @@ use skwd_config::keys::selector as sel;
 use crate::contracts::settings::DEFAULT_CORNER;
 
 use super::*;
+use crate::frontend::arrange::ArrangeMsg;
+use crate::frontend::components::modal::Choice;
 use crate::frontend::settings::{
-    ActionId, LayoutMsg, LayoutPending, NudgeSpec, PREMADE_KEY, SettingsFocus, SettingsKey,
-    SettingsMsg, strip_key,
+    ActionId, LAYOUT_NAME_KEY, PREMADE_KEY, SAVED_KEY, SettingsKey, SettingsMsg,
 };
-
-static PAD: NudgeSpec =
-    NudgeSpec { x: sel::TAG_CLOUD_OFFSET_X, y: sel::TAG_CLOUD_OFFSET_Y, coarse: 10.0, fine: 1.0 };
 
 fn opened() -> App {
     let mut app = test_app();
@@ -17,16 +15,16 @@ fn opened() -> App {
     app
 }
 
-fn layout(app: &mut App, msg: LayoutMsg) {
-    let _ = update(app, Message::Settings(SettingsMsg::Layout(msg)));
-}
-
-fn key(app: &mut App, key: SettingsKey) {
-    let _ = update(app, Message::Settings(SettingsMsg::Key(key)));
-}
-
 fn run(app: &mut App, id: ActionId) {
     let _ = update(app, Message::Settings(SettingsMsg::Run(id)));
+}
+
+fn pick(app: &mut App, path: &str, at: usize) {
+    let _ = update(app, Message::Settings(SettingsMsg::Pick(path.into(), at.to_string())));
+}
+
+fn toast(app: &App) -> Option<&str> {
+    app.runtime_state.toast.as_ref().map(|(text, _)| text.as_str())
 }
 
 #[test]
@@ -37,115 +35,213 @@ fn opening_seeds_layout() {
     assert!(!view.dirty());
 }
 
+fn dirtied() -> App {
+    let mut app = opened();
+    run(&mut app, ActionId::SaveLayoutAs);
+    app.config.set_key(sel::VISIBLE_COUNT, json!(9));
+    app
+}
+
 #[test]
 fn dirty_switch_asks() {
-    let mut app = opened();
-    layout(&mut app, LayoutMsg::SaveNew);
-    app.config.set_key(sel::VISIBLE_COUNT, json!(9));
-    layout(&mut app, LayoutMsg::Pick(0));
-    assert_eq!(app.panels.settings.layouts.confirm, Some(LayoutPending::Switch(0)));
-    assert_eq!(app.panels.settings.pop, Some(strip_key()));
+    let mut app = dirtied();
+    pick(&mut app, SAVED_KEY, 0);
+    assert!(asked(&app).is_some());
     assert_eq!(app.config.saved_layouts_view().active, Some(1));
-    layout(&mut app, LayoutMsg::ConfirmCancel);
-    assert_eq!(app.panels.settings.layouts.confirm, None);
-    layout(&mut app, LayoutMsg::Pick(0));
-    layout(&mut app, LayoutMsg::ConfirmDiscard);
+    answer(&mut app, Choice::Dismiss);
+    assert_eq!(asked(&app), None);
+    assert_eq!(app.config.saved_layouts_view().active, Some(1));
+    assert!(app.config.saved_layouts_view().dirty());
+}
+
+#[test]
+fn discard_drops_changes() {
+    let mut app = dirtied();
+    pick(&mut app, SAVED_KEY, 0);
+    answer(&mut app, Choice::Alternative);
     assert_eq!(app.config.saved_layouts_view().active, Some(0));
-    assert_eq!(app.panels.settings.pop, None);
+    pick(&mut app, SAVED_KEY, 1);
+    assert_eq!(asked(&app), None);
+    assert_ne!(app.config.num_path(sel::VISIBLE_COUNT), 9.0);
 }
 
 #[test]
 fn save_first_keeps_changes() {
+    let mut app = dirtied();
+    pick(&mut app, SAVED_KEY, 0);
+    answer(&mut app, Choice::Confirm);
+    assert_eq!(app.config.saved_layouts_view().active, Some(0));
+    pick(&mut app, SAVED_KEY, 1);
+    assert_eq!(app.config.num_path(sel::VISIBLE_COUNT), 9.0);
+}
+
+fn escape(app: &mut App) {
+    let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+    let _ = update(app, Message::KeyPressed(key, iced::keyboard::Modifiers::empty(), None));
+    let mut now = app.runtime_state.clock.now();
+    tick_frames(app, &mut now, CLOSE_FRAMES);
+}
+
+#[test]
+fn escape_cancels() {
+    let mut app = dirtied();
+    pick(&mut app, SAVED_KEY, 0);
+    escape(&mut app);
+    assert_eq!(asked(&app), None);
+    assert!(app.panels.settings.open);
+    assert_eq!(app.config.saved_layouts_view().active, Some(1));
+}
+
+#[test]
+fn keep_modal_copy() {
+    crate::i18n::with_language("en-US", || {
+        let mut app = dirtied();
+        pick(&mut app, SAVED_KEY, 0);
+        let ask = crate::app::helpers::modal::shown(&app).expect("modal");
+        assert_eq!(ask.title, "Keep your 1 change?");
+        assert!(ask.prose().contains("My layout 2"), "{}", ask.prose());
+        let labels = [&ask.dismiss.as_ref().expect("dismiss").label, &ask.confirm.label];
+        assert_eq!(labels, ["Cancel", "Save first"]);
+        assert_eq!(ask.alternative.as_ref().map(|answer| answer.label.as_str()), Some("Discard"));
+    });
+}
+
+#[test]
+fn studio_answers_modal() {
+    let mut app = dirtied();
+    let _ = update(&mut app, Message::Arrange(ArrangeMsg::Begin));
+    assert!(app.panels.arrange.is_some());
+    pick(&mut app, SAVED_KEY, 0);
+    escape(&mut app);
+    assert!(app.panels.arrange.is_some());
+    assert_eq!(app.config.saved_layouts_view().active, Some(1));
+    pick(&mut app, SAVED_KEY, 0);
+    answer(&mut app, Choice::Confirm);
+    assert!(app.panels.arrange.is_some());
+    assert_eq!(app.config.saved_layouts_view().active, Some(0));
+}
+
+#[test]
+fn save_keeps_changes() {
     let mut app = opened();
-    layout(&mut app, LayoutMsg::SaveNew);
+    run(&mut app, ActionId::SaveLayoutAs);
     app.config.set_key(sel::VISIBLE_COUNT, json!(9));
-    layout(&mut app, LayoutMsg::Pick(0));
-    layout(&mut app, LayoutMsg::ConfirmSave);
-    layout(&mut app, LayoutMsg::Pick(1));
+    run(&mut app, ActionId::SaveLayout);
+    assert!(!app.config.saved_layouts_view().dirty());
+    pick(&mut app, SAVED_KEY, 0);
+    pick(&mut app, SAVED_KEY, 1);
     assert_eq!(app.config.num_path(sel::VISIBLE_COUNT), 9.0);
 }
 
 #[test]
 fn premade_stays_unsaved() {
     let mut app = opened();
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(PREMADE_KEY.into(), "1".into())));
+    pick(&mut app, PREMADE_KEY, 1);
     assert_eq!(app.config.str_path(sel::DISPLAY_MODE), "hex");
-    assert_eq!(app.panels.settings.layouts.premade, Some(1));
+    assert_eq!(app.panels.settings.premade, Some(1));
     assert!(app.config.saved_layouts_view().dirty());
-    layout(&mut app, LayoutMsg::SaveNew);
+    run(&mut app, ActionId::SaveLayoutAs);
     let view = app.config.saved_layouts_view();
     assert_eq!(view.current(), Some(crate::i18n::tr("settings-layout-premade-compact")));
     assert!(!view.dirty());
 }
 
 #[test]
+fn premade_asks_when_dirty() {
+    let mut app = opened();
+    app.config.set_key(sel::VISIBLE_COUNT, json!(9));
+    pick(&mut app, PREMADE_KEY, 1);
+    assert!(asked(&app).is_some());
+    answer(&mut app, Choice::Dismiss);
+    assert_ne!(app.config.str_path(sel::DISPLAY_MODE), "hex");
+    pick(&mut app, PREMADE_KEY, 1);
+    answer(&mut app, Choice::Alternative);
+    assert_eq!(app.config.str_path(sel::DISPLAY_MODE), "hex");
+}
+
+#[test]
+fn dirty_delete_asks() {
+    let mut app = dirtied();
+    run(&mut app, ActionId::DeleteLayout);
+    run(&mut app, ActionId::DeleteLayout);
+    assert!(asked(&app).is_some());
+    answer(&mut app, Choice::Alternative);
+    assert_eq!(app.config.saved_layouts_view().names.len(), 1);
+}
+
+#[test]
 fn delete_needs_arming() {
     let mut app = opened();
-    layout(&mut app, LayoutMsg::Duplicate);
-    layout(&mut app, LayoutMsg::Delete);
-    assert!(app.panels.settings.layouts.armed);
+    run(&mut app, ActionId::SaveLayoutAs);
+    run(&mut app, ActionId::DeleteLayout);
+    assert_eq!(app.panels.settings.armed, Some(ActionId::DeleteLayout));
     assert_eq!(app.config.saved_layouts_view().names.len(), 2);
-    layout(&mut app, LayoutMsg::Delete);
+    run(&mut app, ActionId::DeleteLayout);
+    assert_eq!(app.config.saved_layouts_view().names.len(), 1);
+    run(&mut app, ActionId::DeleteLayout);
+    run(&mut app, ActionId::DeleteLayout);
     assert_eq!(app.config.saved_layouts_view().names.len(), 1);
 }
 
 #[test]
 fn rename_commits_cancels() {
     let mut app = opened();
-    layout(&mut app, LayoutMsg::Rename);
-    layout(&mut app, LayoutMsg::RenameInput("Desk".into()));
-    layout(&mut app, LayoutMsg::RenameCommit);
+    let edit = |app: &mut App, name: &str| {
+        let _ =
+            update(app, Message::Settings(SettingsMsg::Input(LAYOUT_NAME_KEY.into(), name.into())));
+    };
+    edit(&mut app, "Desk");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
     assert_eq!(app.config.saved_layouts_view().current(), Some("Desk"));
-    layout(&mut app, LayoutMsg::Rename);
-    layout(&mut app, LayoutMsg::RenameInput("Other".into()));
-    key(&mut app, SettingsKey::Cancel);
-    assert!(!app.panels.settings.layouts.renaming);
-    assert!(app.panels.settings.open);
+    edit(&mut app, "Other");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Cancel)));
     assert_eq!(app.config.saved_layouts_view().current(), Some("Desk"));
+    assert_eq!(app.config.str_path(LAYOUT_NAME_KEY), "");
 }
 
 #[test]
-fn tab_reaches_strip() {
+fn many_layouts_switch() {
     let mut app = opened();
-    app.panels.settings.focus = SettingsFocus::Index;
-    key(&mut app, SettingsKey::FocusNext { backwards: false });
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Strip);
-    key(&mut app, SettingsKey::Activate);
-    assert_eq!(app.panels.settings.pop, Some(strip_key()));
-    assert_eq!(app.panels.settings.focused_choice, Some(0));
-    key(&mut app, SettingsKey::Down);
-    assert_eq!(app.panels.settings.focused_choice, Some(1));
-    key(&mut app, SettingsKey::Activate);
+    for number in 0..300 {
+        app.config.add_layout(&format!("Layout {number}"));
+    }
+    pick(&mut app, SAVED_KEY, 260);
+    assert_eq!(app.config.saved_layouts_view().active, Some(260));
+    pick(&mut app, PREMADE_KEY, 0);
+    assert_eq!(app.panels.settings.premade, Some(0));
+}
+
+#[test]
+fn rejected_batch_toasts() {
+    let mut app = opened();
+    run(&mut app, ActionId::SaveLayoutAs);
+    let mut entries = app.config.array_values(crate::contracts::settings::SAVED_LAYOUTS);
+    entries[0]["values"][sel::FRAME_X] = json!(25);
+    app.config.set_key(crate::contracts::settings::SAVED_LAYOUTS, json!(entries));
+    app.config.set_key(skwd_config::picker_layout::ROOT, json!({"version": 2, "outputs": {}}));
+    app.config.select_layout_output(
+        Some(String::from("DP-1")),
+        skwd_config::picker_layout::Size { width: 1280.0, height: 720.0 },
+    );
+    let before = app.config.document().clone();
+    pick(&mut app, SAVED_KEY, 0);
+    assert_eq!(toast(&app), Some(crate::i18n::tr("settings-layout-rejected")));
+    assert_eq!(app.config.document(), &before);
+    assert_eq!(app.config.saved_layouts_view().active, Some(1));
+}
+
+#[test]
+fn corrupt_name_save_new() {
+    let mut app = opened();
+    app.config.set_key(crate::contracts::settings::ACTIVE_LAYOUT, json!("Gone"));
+    let before = app.config.document().clone();
+    for id in [ActionId::RevertLayout, ActionId::DeleteLayout, ActionId::DeleteLayout] {
+        run(&mut app, id);
+    }
+    assert_eq!(app.config.document(), &before);
+    run(&mut app, ActionId::SaveLayout);
     assert_eq!(app.config.saved_layouts_view().names.len(), 2);
-    assert_eq!(app.panels.settings.pop, None);
-}
-
-#[test]
-fn enter_runs_strip_buttons() {
-    let mut app = opened();
-    app.config.set_key(sel::VISIBLE_COUNT, json!(9));
-    app.panels.settings.focus = SettingsFocus::Strip;
-    app.panels.settings.focused_control = 0;
-    key(&mut app, SettingsKey::Next);
-    assert_eq!(app.panels.settings.focused_control, 1);
-    key(&mut app, SettingsKey::Activate);
-    assert!(!app.config.saved_layouts_view().dirty());
-    app.config.set_key(sel::VISIBLE_COUNT, json!(8));
-    key(&mut app, SettingsKey::Next);
-    key(&mut app, SettingsKey::Activate);
-    assert_eq!(app.config.num_path(sel::VISIBLE_COUNT), 9.0);
-}
-
-#[test]
-fn nudge_steps_shift_fine() {
-    let mut app = opened();
-    run(&mut app, ActionId::Nudge(&PAD, 1, 0));
-    assert_eq!(app.config.num_path(PAD.x), 10.0);
-    app.input.mods.shift = true;
-    run(&mut app, ActionId::Nudge(&PAD, 0, -1));
-    assert_eq!(app.config.num_path(PAD.y), -1.0);
-    run(&mut app, ActionId::CentreNudge(&PAD));
-    assert_eq!((app.config.num_path(PAD.x), app.config.num_path(PAD.y)), (0.0, 0.0));
+    assert!(app.config.saved_layouts_view().current().is_some());
 }
 
 fn setting(app: &mut App, msg: SettingsMsg) {
@@ -247,64 +343,42 @@ fn leaving_straight_waits() {
 }
 
 #[test]
-fn premade_asks_when_dirty() {
-    let mut app = opened();
-    app.config.set_key(sel::VISIBLE_COUNT, json!(9));
-    layout(&mut app, LayoutMsg::Premade(1));
-    assert_eq!(app.panels.settings.layouts.confirm, Some(LayoutPending::Premade(1)));
-    assert_ne!(app.config.str_path(sel::DISPLAY_MODE), "hex");
-    layout(&mut app, LayoutMsg::ConfirmCancel);
-    layout(&mut app, LayoutMsg::Revert);
-    layout(&mut app, LayoutMsg::Premade(1));
-    assert_eq!(app.panels.settings.layouts.confirm, None);
-    assert_eq!(app.config.str_path(sel::DISPLAY_MODE), "hex");
-}
-
-#[test]
-fn many_layouts_switch() {
-    let mut app = opened();
-    for number in 0..300 {
-        app.config.add_layout(&format!("Layout {number}"));
-    }
-    layout(&mut app, LayoutMsg::Pick(260));
-    assert_eq!(app.config.saved_layouts_view().active, Some(260));
-    layout(&mut app, LayoutMsg::Premade(0));
-    layout(&mut app, LayoutMsg::ConfirmDiscard);
-    assert_eq!(app.panels.settings.layouts.premade, Some(0));
-}
-
-#[test]
-fn rejected_batch_shows() {
-    let mut app = opened();
-    layout(&mut app, LayoutMsg::SaveNew);
-    let mut entries = app.config.array_values(crate::contracts::settings::SAVED_LAYOUTS);
-    entries[0]["values"][sel::FRAME_X] = json!(25);
-    app.config.set_key(crate::contracts::settings::SAVED_LAYOUTS, json!(entries));
-    app.config.set_key(skwd_config::picker_layout::ROOT, json!({"version": 2, "outputs": {}}));
-    app.config.select_layout_output(
-        Some(String::from("DP-1")),
-        skwd_config::picker_layout::Size { width: 1280.0, height: 720.0 },
-    );
-    let before = app.config.document().clone();
-    layout(&mut app, LayoutMsg::Pick(0));
-    assert!(app.panels.settings.layouts.rejected);
-    assert_eq!(app.config.document(), &before);
-    assert_eq!(app.config.saved_layouts_view().active, Some(1));
-    layout(&mut app, LayoutMsg::Menu);
-    assert!(!app.panels.settings.layouts.rejected);
-}
-
-#[test]
-fn corrupt_name_save_new() {
-    let mut app = opened();
-    app.config.set_key(crate::contracts::settings::ACTIVE_LAYOUT, json!("Gone"));
-    let before = app.config.document().clone();
-    for msg in [LayoutMsg::Save, LayoutMsg::Revert, LayoutMsg::Rename, LayoutMsg::Delete] {
-        layout(&mut app, msg);
-    }
-    assert_eq!(app.config.document(), &before);
-    assert!(!app.panels.settings.layouts.renaming);
-    layout(&mut app, LayoutMsg::SaveNew);
-    assert_eq!(app.config.saved_layouts_view().names.len(), 2);
-    assert!(app.config.saved_layouts_view().current().is_some());
+fn lighthouse_edge_applies() {
+    use crate::contracts::picker::LighthouseEdge;
+    let mut app =
+        app_from(json!({"components":{"wallpaperSelector":{"displayMode":"lighthouse"}}}));
+    app.scene.viewport = (1280.0, 720.0);
+    app.apply_layout();
+    let _ = update(&mut app, Message::ToggleSettings);
+    let mut now = Instant::now();
+    tick_frames(&mut app, &mut now, 120);
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_EDGE.into(), String::from("left"));
+    setting(&mut app, pick);
+    assert_eq!(app.config.lighthouse_edge(), LighthouseEdge::Left);
+    tick_frames(&mut app, &mut now, 2);
+    assert_eq!(app.scene.xp.lighthouse.edge, LighthouseEdge::Left);
+    let context = crate::app::view::layout::LayoutContext::current(&app, app.scene.viewport);
+    assert!(crate::app::view::dial_layout(&app, &context).unwrap().vertical);
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_SLICES.into(), String::from("even"));
+    setting(&mut app, pick);
+    assert_eq!(app.config.str_path(sel::LIGHTHOUSE_SLICES), "even");
+    tick_frames(&mut app, &mut now, 2);
+    assert_eq!(app.scene.xp.lighthouse.slices, crate::contracts::picker::LighthouseSlices::Even);
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_SCROLL.into(), String::from("steps"));
+    setting(&mut app, pick);
+    assert_eq!(app.config.str_path(sel::LIGHTHOUSE_SCROLL), "steps");
+    tick_frames(&mut app, &mut now, 2);
+    assert_eq!(app.scene.xp.lighthouse.scroll, crate::contracts::picker::LighthouseScroll::Steps);
+    assert!(!app.scene.lighthouse_glides());
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_LOOK.into(), String::from("whip-cascade"));
+    setting(&mut app, pick);
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_SWAP.into(), String::from("grow"));
+    setting(&mut app, pick);
+    let pick = SettingsMsg::Pick(sel::LIGHTHOUSE_PREVIEW.into(), String::from("everything"));
+    setting(&mut app, pick);
+    tick_frames(&mut app, &mut now, 2);
+    let lighthouse = app.scene.xp.lighthouse;
+    assert_eq!(lighthouse.look, crate::contracts::picker::LighthouseLook::WhipCascade);
+    assert_eq!(lighthouse.swap, crate::contracts::picker::LighthouseSwap::Grow);
+    assert_eq!(lighthouse.preview, crate::contracts::picker::LighthousePreview::Everything);
 }

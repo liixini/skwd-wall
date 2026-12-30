@@ -1,11 +1,15 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use crate::contracts::settings::FLIP_EFFECTS;
 use crate::domain::library::catalog::{Wallpaper, WallpaperKind};
 use crate::frontend::scene::layout::{CardCorners, Mode};
 use crate::frontend::scene::{
-    BackPanel, DrawingCardState, InstanceRaw, card_flip_phases, card_flip_shader_payload,
+    BackPanel, CardPrepare, CardText, CardTransition, InstanceRaw, card_flip_phases,
+    card_flip_shader_payload,
 };
 
+use super::layout_helpers::{SCRIM, linear4};
 use super::model::{RebuildCtx, SceneCore};
 
 fn human_size(bytes: i64) -> String {
@@ -36,12 +40,7 @@ fn civil_date(unix: i64) -> String {
     format!("{yy:04}-{m:02}-{d:02}")
 }
 
-fn back_title(item: &Wallpaper) -> String {
-    let base = item.name.rsplit('/').next().unwrap_or(&item.name);
-    base.rsplit_once('.').map_or(base, |(stem, _)| stem).to_string()
-}
-
-fn type_label(item: &Wallpaper) -> &'static str {
+pub(super) fn type_label(item: &Wallpaper) -> &'static str {
     match item.effective_kind() {
         WallpaperKind::Video => crate::i18n::tr("card-back-type-video"),
         WallpaperKind::We => crate::i18n::tr("card-back-type-we"),
@@ -76,6 +75,56 @@ fn build_item_fields(item: &Wallpaper) -> Vec<(String, String)> {
     fields
 }
 
+#[derive(Default)]
+pub(super) struct BackContent {
+    item: Wallpaper,
+    locale: &'static str,
+    title: Arc<str>,
+    fields: Arc<[(String, String)]>,
+    tags: Arc<[String]>,
+    text: Option<Arc<CardText>>,
+}
+
+impl BackContent {
+    fn refresh(&mut self, item: &Wallpaper, tags: &[String], text: Option<(Option<&str>, bool)>) {
+        let locale = crate::i18n::active_tag();
+        if self.item != *item || self.locale != locale {
+            *self = Self {
+                item: item.clone(),
+                locale,
+                title: item.title().into(),
+                fields: build_item_fields(item).into(),
+                ..Self::default()
+            };
+        }
+        if *self.tags != *tags {
+            self.tags = tags.into();
+        }
+        if self.text.as_deref().map(|text| (text.saved.as_deref(), text.editing)) != text {
+            self.text = text.map(|(saved, editing)| {
+                Arc::new(CardText {
+                    saved: saved.map(str::to_owned),
+                    default: item.title().to_owned(),
+                    editing,
+                })
+            });
+        }
+    }
+}
+
+fn saved_text<'a>(text: Option<&'a (String, Option<String>)>, key: &str) -> Option<&'a str> {
+    text.filter(|(text_key, _)| text_key == key)?.1.as_deref()
+}
+
+fn keyed<T: PartialEq>(slot: &mut Option<(String, T)>, key: &str, state: T) -> bool {
+    let next = Some((key.to_string(), state));
+    if *slot == next {
+        return false;
+    }
+    *slot = next;
+    true
+}
+
 impl SceneCore {
     pub(in crate::app) fn drawing_key(item: &Wallpaper) -> Option<&str> {
         if let Some(id) = item.key.strip_prefix(wall_proto::drawing::WE_KEY_PREFIX) {
@@ -91,18 +140,38 @@ impl SceneCore {
         .then_some(item.key.as_str())
     }
 
-    pub fn set_card_drawing(&mut self, key: &str, state: DrawingCardState) -> bool {
-        let next = Some((key.to_string(), state));
-        if self.card.drawing != next {
-            self.card.drawing = next;
-            self.motion.needs_frame = true;
-            return true;
-        }
-        false
+    pub fn set_card_transition(&mut self, key: &str, state: CardTransition) -> bool {
+        let changed = keyed(&mut self.card.transition, key, state);
+        self.motion.needs_frame |= changed;
+        changed
     }
 
-    pub fn clear_card_drawing(&mut self) {
-        if self.card.drawing.take().is_some() {
+    pub fn set_card_prepare(&mut self, key: &str, state: CardPrepare) -> bool {
+        let changed = keyed(&mut self.card.prepare, key, state);
+        self.motion.needs_frame |= changed;
+        changed
+    }
+
+    pub fn set_card_text(&mut self, key: &str, saved: Option<String>) -> bool {
+        let changed = keyed(&mut self.card.text, key, saved);
+        self.motion.needs_frame |= changed;
+        changed
+    }
+
+    pub fn card_text(&self, key: &str) -> Option<&str> {
+        saved_text(self.card.text.as_ref(), key)
+    }
+
+    pub fn set_text_editing(&mut self, key: Option<&str>) {
+        let editing = key.map(str::to_owned);
+        self.motion.needs_frame |= self.card.text_editing != editing;
+        self.card.text_editing = editing;
+    }
+
+    pub fn clear_card_transition(&mut self) {
+        let transition = self.card.transition.take().is_some();
+        let text = self.card.text.take().is_some();
+        if self.card.prepare.take().is_some() || transition || text {
             self.motion.needs_frame = true;
         }
     }
@@ -118,6 +187,14 @@ impl SceneCore {
         self.card.flipped
     }
 
+    pub fn shows_back(&self, idx: usize) -> bool {
+        self.card.turned == Some(idx)
+    }
+
+    pub(super) fn still_turned(&self, shader: f32) -> bool {
+        shader > FLIP_EFFECTS[self.card.flip_effect as usize].turned_above
+    }
+
     #[cfg(test)]
     pub(crate) fn set_flipped_for_test(&mut self, flipped: Option<usize>) {
         self.card.flipped = flipped;
@@ -127,14 +204,25 @@ impl SceneCore {
         self.card.flipped.is_some() && (self.card.flip.target > 0.5 || self.card.det_target > 0.5)
     }
 
+    pub fn flip_clocked(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Slices
+                | Mode::Depth
+                | Mode::Sandy
+                | Mode::Hand
+                | Mode::Lighthouse
+                | Mode::Crescents
+                | Mode::Bias
+        )
+    }
+
     pub fn close_flip(&mut self) {
         if self.card.flipped.is_some() {
             if self.mode == Mode::Hand {
                 self.hand_flip_begin(true);
             }
-            if matches!(self.mode, Mode::Slices | Mode::Depth | Mode::Sandy | Mode::Hand)
-                && !self.card.flip_shader_enabled
-                && !self.card.flip_back_enabled
+            if self.flip_clocked() && !self.card.flip_shader_enabled && !self.card.flip_back_enabled
             {
                 self.card.flip.snap(0.0);
                 self.card.flipped = None;
@@ -159,12 +247,14 @@ impl SceneCore {
         self.motion.needs_frame = true;
     }
 
-    pub fn open_detail(&mut self, idx: usize, src: [f32; 4]) {
+    pub fn open_detail(&mut self, idx: usize, src: Option<[f32; 4]>) {
         if self.card.flipped != Some(idx) {
             self.card.det_p = 0.0;
         }
         self.card.flipped = Some(idx);
-        self.card.det_src = self.unplace_card(src);
+        if let Some(src) = src {
+            self.card.det_src = self.unplace_card(src);
+        }
         self.card.det_target = 1.0;
         self.card.fav_snap = true;
         self.motion.needs_frame = true;
@@ -193,9 +283,16 @@ impl SceneCore {
         progress: f32,
     ) -> BackPanel {
         let item = &ctx.catalog.items[store_idx];
-        let fields = build_item_fields(item);
         let is_fav = ctx.catalog.is_favourite(item);
         let fav_fill = self.drive_fav(is_fav);
+        let text = Self::drawing_key(item).map(|key| {
+            (
+                saved_text(self.card.text.as_ref(), key),
+                self.card.text_editing.as_deref() == Some(key),
+            )
+        });
+        self.card.back_content.refresh(item, ctx.catalog.tags_for(item), text);
+        let content = &self.card.back_content;
         BackPanel {
             cx,
             cy,
@@ -205,17 +302,27 @@ impl SceneCore {
             edge_tilt,
             corners,
             progress,
+            unfurled: None,
+            layout: None,
             coordinated_flip: matches!(
                 self.mode,
                 Mode::Slices | Mode::Depth | Mode::Sandy | Mode::Hand
             ),
-            embedded: matches!(self.mode, Mode::Slices | Mode::Depth | Mode::Hand),
+            embedded: matches!(
+                self.mode,
+                Mode::Slices
+                    | Mode::Depth
+                    | Mode::Hand
+                    | Mode::Lighthouse
+                    | Mode::Crescents
+                    | Mode::Bias
+            ),
             animate_flip_shader: self.card.flip_shader_enabled,
             animate_flip_back: self.card.flip_back_enabled,
-            title: back_title(item),
-            kind_label: type_label(item).to_string(),
-            fields,
-            tags: ctx.catalog.tags_for(item).to_vec(),
+            title: content.title.clone(),
+            kind_label: type_label(item),
+            fields: content.fields.clone(),
+            tags: content.tags.clone(),
             favourite: is_fav,
             fav_fill,
             hidden: ctx.catalog.hidden.contains(&item.key),
@@ -223,12 +330,20 @@ impl SceneCore {
             chip_pop: self.card.chip_pop.x.clamp(0.0, 1.0),
             pop_idx: self.card.pop_idx,
             static_img: item.kind == WallpaperKind::Static,
-            drawing: Self::drawing_key(item).map(|_| {
+            transition: Self::drawing_key(item).map(|_| {
                 self.card
-                    .drawing
+                    .transition
                     .as_ref()
                     .filter(|(key, _)| key == &item.key)
-                    .map_or(DrawingCardState::Checking, |(_, state)| *state)
+                    .map_or(CardTransition::Checking, |(_, state)| state.clone())
+            }),
+            text: content.text.clone(),
+            prepare: Self::drawing_key(item).map(|_| {
+                self.card
+                    .prepare
+                    .as_ref()
+                    .filter(|(key, _)| key == &item.key)
+                    .map_or(CardPrepare::Checking, |(_, state)| *state)
             }),
             overview_available: crate::infrastructure::runtime::is_niri(),
             scene_properties: item.effective_kind() == WallpaperKind::We && !item.we_id.is_empty(),
@@ -236,6 +351,7 @@ impl SceneCore {
             revealable: !item.path.is_empty(),
             picture_behind: self.mode == Mode::Hand,
             removal: self.card.removal,
+            locale: content.locale,
         }
     }
 
@@ -271,7 +387,7 @@ impl SceneCore {
         instances: &mut Vec<InstanceRaw>,
         wanted: &mut HashSet<usize>,
     ) {
-        if matches!(self.mode, Mode::Slices | Mode::Depth) {
+        if matches!(self.mode, Mode::Slices | Mode::Depth) || self.mode.fullscreen() {
             return;
         }
         let Some(fi) = self.card.flipped else { return };
@@ -294,7 +410,7 @@ impl SceneCore {
         let corners = CardCorners::default();
         instances.push(InstanceRaw {
             rect: [vw * 0.5, vh * 0.5, vw * 0.5, vh * 0.5],
-            fill: [0.0, 0.0, 0.0, 0.72 * ease],
+            fill: linear4(SCRIM, 0.72 * ease),
             params: [0.0, 0.0, 1.0, 0.0],
             misc: [0, 0, 0, 4],
             ..Default::default()
@@ -330,3 +446,7 @@ impl SceneCore {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "detail_tests.rs"]
+mod tests;

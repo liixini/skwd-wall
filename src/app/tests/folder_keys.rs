@@ -3,7 +3,8 @@ use crate::domain::input::{InputAction, InputMap};
 use iced::keyboard::key::Named;
 
 fn press(app: &mut App, key: keyboard::Key) {
-    let _ = update(app, Message::KeyPressed(key, keyboard::Modifiers::CTRL));
+    let _ = update(app, Message::KeyPressed(key.clone(), keyboard::Modifiers::CTRL, None));
+    let _ = update(app, Message::KeyReleased(key));
 }
 
 fn fixtures(app: &mut App) {
@@ -129,10 +130,10 @@ fn reveal_never_persists() {
     fixtures(&mut app);
     press(&mut app, keyboard::Key::Character("h".into()));
     assert!(app.library_session.filters.reveal);
-    let data: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
-    assert!(data["filterBar"]["last"].get("showHiddenFolders").is_none());
-    assert!(!startup_filters(&Config::from_data(data)).reveal);
+    let mut config = Config::from_data(json!({"filterBar": {"sticky": true}}));
+    config.state = crate::infrastructure::config::PickerState::load(app.config.state.path.clone());
+    assert!(config.state.root()["filterBar"]["last"].get("showHiddenFolders").is_none());
+    assert!(!startup_filters(&config).reveal);
     app.conceal();
     assert!(!app.library_session.filters.reveal);
     assert_eq!(app.library_session.filtered.len(), 3);

@@ -48,12 +48,12 @@ settings-playback-paused-process = رکا ہوا: { $names } چل رہا ہے
 settings-playback-paused-fullscreen = رکا ہوا: فل اسکرین ونڈو
 settings-playback-paused-focused = رکا ہوا: فوکس شدہ ونڈو
 settings-playback-resuming = دوبارہ چلانے کا انتظار
-settings-playback-no-rule = کوئی خودکار وقفے کا اصول فعال نہیں
+settings-playback-no-rule = اس وقت کوئی چیز وال پیپرز کو نہیں روک رہی
 
 settings-paper-layer-label = وال پیپر لیئر
 settings-paper-layer-desc = ویڈیوز اور سینز کے لیے Wayland لیئر۔ اوور ویو کے پیچھے فعال وال پیپر دکھانے کے لیے Niri کے place-within-backdrop اصول کے ساتھ پس منظر استعمال کریں۔
-settings-paper-layer-bottom = نچلی (طے شدہ)
-settings-paper-layer-background = پس منظر
+settings-paper-layer-bottom = نچلی
+settings-paper-layer-background = پس منظر (طے شدہ)
 settings-paper-layer-top = اوپری
 settings-paper-layer-overlay = اوورلے
 settings-paper-overview-only-label = صرف Niri اوور ویو میں متحرک

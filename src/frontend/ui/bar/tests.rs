@@ -1,73 +1,44 @@
 #![cfg(test)]
 
+use super::dial::TIP_OUTLINE;
+use super::plate::{Outline, outline_rect};
 use super::{
-    BarAction, BarModel, BarShow, ThemeBar, build_bar_with_tasks, edit_id, mirror_model,
+    BarAction, BarAudio, BarInput, BarModel, BarShow, MenuKind, build_bar, edit_id, mirror_model,
     next_orient, next_resolution, orient_label, resolution_label,
 };
 use crate::domain::library::filter::{Filters, ResolutionPreset};
+use iced::{Point, Rectangle, Size};
 
-#[allow(clippy::fn_params_excessive_bools)]
-fn build_bar(
-    filters: &Filters,
-    folder_options: &[String],
-    folder_menu_open: bool,
-    filtered: usize,
-    total: usize,
-    scale: f32,
-    downloads_enabled: bool,
-    audio_visible: bool,
-    audio_muted: bool,
-    _tagging_visible: bool,
-    _analysis_running: bool,
-    _analysis_progress: Option<(usize, usize)>,
-    _analysis_eta: &str,
-    show: &BarShow,
-    max_width: f32,
-    menu_up: bool,
-    random_on: bool,
-    theme: Option<&ThemeBar>,
-) -> BarModel {
-    build_bar_with_tasks(
+const MENU_MARGIN: f32 = 40.0;
+const MENU_INSET: f32 = 4.0;
+const BACKING_INSET: f32 = 14.0;
+const FAINTEST_LIFT: u8 = 24;
+
+fn input<'a>(filters: &'a Filters, show: &'a BarShow) -> BarInput<'a> {
+    BarInput {
         filters,
-        folder_options,
-        folder_menu_open,
-        filtered,
-        total,
-        scale,
-        downloads_enabled,
-        audio_visible,
-        audio_muted,
+        folders: &[],
         show,
-        max_width,
-        menu_up,
-        random_on,
-        theme,
-        &[],
-    )
+        theme: None,
+        tasks: &[],
+        menu: None,
+        audio: BarAudio::Hidden,
+        downloads: false,
+        random_on: false,
+        menu_up: false,
+        scale: 1.0,
+        max_width: 0.0,
+        facets: None,
+    }
 }
 
 fn has_download(downloads_enabled: bool) -> bool {
     let filters = Filters::default();
-    let model = build_bar(
-        &filters,
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        downloads_enabled,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
+    let model = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        downloads: downloads_enabled,
+        ..input(&filters, &BarShow::all())
+    });
     model.items.iter().any(|item| matches!(item.action, Some(BarAction::Download)))
 }
 
@@ -79,26 +50,7 @@ fn download_hidden() {
 #[test]
 fn analysis_progress_off_bar() {
     let filters = Filters::default();
-    let model = build_bar(
-        &filters,
-        &[],
-        false,
-        0,
-        42,
-        1.0,
-        false,
-        false,
-        false,
-        true,
-        true,
-        Some((0, 42)),
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
+    let model = build_bar(input(&filters, &BarShow::all()));
     assert!(!model.items.iter().any(|item| item.label.contains("estimating ETA")));
 }
 
@@ -111,23 +63,8 @@ fn task_notice_progress() {
     task.capabilities.pause = true;
     task.capabilities.stop = true;
     let tasks = [&task];
-    let model = build_bar_with_tasks(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-        &tasks,
-    );
+    let model =
+        build_bar(BarInput { tasks: &tasks, ..input(&Filters::default(), &BarShow::all()) });
     let notice = model.items.iter().find(|item| item.notice.is_some()).expect("task notice");
     assert_eq!(notice.label, "Index · Running · 270/43576");
     let progress =
@@ -151,70 +88,55 @@ fn finished_task_no_progress() {
     task.progress = 42;
     task.total = 42;
     let tasks = [&task];
-    let model = build_bar_with_tasks(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-        &tasks,
-    );
+    let model =
+        build_bar(BarInput { tasks: &tasks, ..input(&Filters::default(), &BarShow::all()) });
     let notice = model.items.iter().find_map(|item| item.notice.as_ref()).expect("task notice");
     assert!(notice.progress.is_none());
 }
 
 #[test]
+fn task_names_localised() {
+    let cases = [
+        ("recolour", "settings-library-recolour"),
+        (wall_proto::scene_clip::TASK, "settings-library-live-previews"),
+    ];
+    for (id, key) in cases {
+        let task = crate::contracts::daemon::TaskStatus::running(id, id, "raw");
+        let model =
+            build_bar(BarInput { tasks: &[&task], ..input(&Filters::default(), &BarShow::all()) });
+        let item = model.items.iter().find(|item| item.notice.is_some()).expect("task notice");
+        assert!(item.label.starts_with(crate::i18n::tr(key)), "{}", item.label);
+    }
+}
+
+#[test]
+fn failed_clips_counted() {
+    let wire = serde_json::json!({
+        "id": wall_proto::scene_clip::TASK, "kind": "scene-clips", "label": "raw",
+        "state": "failed", "progress": 3, "total": 3, "ready": 2, "failed": 1
+    });
+    let task = crate::infrastructure::rpc_results::decode_task_status(&wire).unwrap();
+    let model =
+        build_bar(BarInput { tasks: &[&task], ..input(&Filters::default(), &BarShow::all()) });
+    let item = model.items.iter().find(|item| item.notice.is_some()).expect("task notice");
+    let failed = crate::i18n::tr_args!("status-task-failed", count => 1);
+    assert!(item.label.contains(&failed), "{}", item.label);
+}
+
+#[test]
 fn bar_wraps() {
     let filters = Filters::default();
-    let wide = build_bar(
-        &filters,
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        true,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
-    let narrow = build_bar(
-        &filters,
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        true,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        300.0,
-        false,
-        false,
-        None,
-    );
+    let wide = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        downloads: true,
+        ..input(&filters, &BarShow::all())
+    });
+    let narrow = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        downloads: true,
+        max_width: 300.0,
+        ..input(&filters, &BarShow::all())
+    });
     assert!(wide.width > 300.0);
     assert!(narrow.width <= 300.0 + 0.01);
     assert!(narrow.height > wide.height);
@@ -239,26 +161,13 @@ fn split_icon_label() {
 fn folder_menu_up() {
     let folders = ["", "*", "anime", "cars"].map(String::from);
     let make = |menu_up| {
-        build_bar(
-            &Filters::default(),
-            &folders,
-            true,
-            0,
-            0,
-            1.0,
-            false,
-            false,
-            false,
-            false,
-            false,
-            None,
-            "",
-            &BarShow::all(),
-            9999.0,
+        build_bar(BarInput {
+            folders: &folders,
+            menu: Some(MenuKind::Folders),
+            max_width: 9999.0,
             menu_up,
-            false,
-            None,
-        )
+            ..input(&Filters::default(), &BarShow::all())
+        })
     };
     let down = make(false);
     let up = make(true);
@@ -276,26 +185,7 @@ fn folder_menu_up() {
 
 #[test]
 fn random_chip_state() {
-    let on = build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        true,
-        None,
-    );
+    let on = build_bar(BarInput { random_on: true, ..input(&Filters::default(), &BarShow::all()) });
     let chip = on
         .items
         .iter()
@@ -347,55 +237,17 @@ fn download_shown() {
     assert!(has_download(true));
 }
 
-fn bar(filtered: usize, total: usize) -> super::BarModel {
-    build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        filtered,
-        total,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    )
+fn bar() -> super::BarModel {
+    build_bar(BarInput { audio: BarAudio::Playing, ..input(&Filters::default(), &BarShow::all()) })
 }
 
 fn bar_with(show: &BarShow) -> super::BarModel {
-    build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        show,
-        0.0,
-        false,
-        false,
-        None,
-    )
+    build_bar(BarInput { audio: BarAudio::Playing, ..input(&Filters::default(), show) })
 }
 
 #[test]
 fn edit_titles_explain_buttons() {
-    let model = bar(0, 0);
+    let model = bar();
     let title = |id: &str| {
         model.items.iter().find(|item| item.edit_id().as_deref() == Some(id)).unwrap().edit_title()
     };
@@ -404,9 +256,7 @@ fn edit_titles_explain_buttons() {
     assert_eq!(title(edit_id::AUDIO_PANEL), crate::i18n::tr("audio-mixer-heading"));
     assert_eq!(
         title(edit_id::COLOR_CLEAR),
-        crate::frontend::ui::color_bucket_name(crate::frontend::ui::strip_bucket(
-            edit_id::COLOR_CLEAR_INDEX
-        ))
+        crate::frontend::ui::swatch_title(edit_id::COLOR_CLEAR_INDEX)
     );
     assert!(model.items.iter().filter(|item| item.hideable()).all(|item| {
         let title = item.edit_title();
@@ -417,11 +267,27 @@ fn edit_titles_explain_buttons() {
 
 #[test]
 fn vertical_bar_columns() {
-    let mut model = bar(0, 0);
+    let mut model = bar();
     super::verticalize_bar(&mut model, 140.0, 1.0);
     assert!(model.height <= 140.0);
     assert!(model.items.windows(2).any(|pair| pair[1].x > pair[0].x));
     assert!(model.items.iter().all(|item| item.y + item.h <= model.height + 0.01));
+}
+
+#[test]
+fn rail_holds_slant() {
+    for rtl in [false, true] {
+        let mut model = ltr_model(bar());
+        if rtl {
+            let extent = model.width;
+            mirror_model(&mut model, true, extent, 1.0);
+        }
+        super::verticalize_bar(&mut model, 140.0, 1.0);
+        for item in &model.items {
+            assert!(item.x >= -0.01, "{rtl} left {}", item.x);
+            assert!(item.x + item.w <= model.width + 0.01, "{rtl} right {}", item.x + item.w);
+        }
+    }
 }
 
 #[test]
@@ -472,8 +338,9 @@ fn sort_gating() {
 
 #[test]
 fn no_wallpaper_count() {
-    assert!(!bar(2978, 3033).items.iter().any(|item| item.label == "2978/3033"));
-    assert!(!bar(3033, 3033).items.iter().any(|item| item.label == "3033"));
+    let counted =
+        |label: &str| !label.is_empty() && label.chars().all(|ch| ch.is_ascii_digit() || ch == '/');
+    assert!(!bar().items.iter().any(|item| counted(&item.label)));
 }
 
 #[test]
@@ -502,6 +369,7 @@ fn theme_mode_buttons() {
 #[test]
 fn item_contains_skew() {
     let item = super::BarItem {
+        enabled: true,
         x: 100.0,
         y: 0.0,
         w: 50.0,
@@ -535,46 +403,17 @@ fn theme_sub_bar() {
         color_index: 2,
         ..Default::default()
     };
-    let base = build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        1600.0,
-        false,
-        false,
-        None,
-    );
-    let with_theme = build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        1600.0,
-        false,
-        false,
-        Some(&theme),
-    );
+    let base = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        max_width: 1600.0,
+        ..input(&Filters::default(), &BarShow::all())
+    });
+    let with_theme = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        max_width: 1600.0,
+        theme: Some(&theme),
+        ..input(&Filters::default(), &BarShow::all())
+    });
     assert!(with_theme.height > base.height);
     assert!(with_theme.width > base.width);
     let primary_offset = (with_theme.width - base.width) * 0.5;
@@ -652,26 +491,12 @@ fn theme_sub_bar() {
 }
 
 fn theme_bar_model(theme: &super::ThemeBar) -> super::BarModel {
-    build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        1600.0,
-        false,
-        false,
-        Some(theme),
-    )
+    build_bar(BarInput {
+        audio: BarAudio::Playing,
+        max_width: 1600.0,
+        theme: Some(theme),
+        ..input(&Filters::default(), &BarShow::all())
+    })
 }
 
 #[test]
@@ -743,26 +568,10 @@ fn touchpad_audio_accumulates() {
     use iced::widget::canvas::Program;
     use iced::{Event, Point, Rectangle, Size, mouse};
     let _wheel = crate::frontend::components::wheel_test_guard();
-    let model = build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
+    let model = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        ..input(&Filters::default(), &BarShow::all())
+    });
     let audio = model
         .items
         .iter()
@@ -792,6 +601,7 @@ fn touchpad_audio_accumulates() {
         scale: 1.0,
         fade: 1.0,
         visual_style: super::BarVisualStyle::Slices,
+        dial: None,
     };
     let pixels = |y: f32| {
         Event::Mouse(mouse::Event::WheelScrolled {
@@ -828,26 +638,13 @@ fn touchpad_audio_accumulates() {
 #[test]
 fn menu_index_upward() {
     let folders: Vec<String> = (0..16).map(|i| format!("folder{i}")).collect();
-    let model = build_bar(
-        &Filters::default(),
-        &folders,
-        true,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        9999.0,
-        true,
-        false,
-        None,
-    );
+    let model = build_bar(BarInput {
+        folders: &folders,
+        menu: Some(MenuKind::Folders),
+        max_width: 9999.0,
+        menu_up: true,
+        ..input(&Filters::default(), &BarShow::all())
+    });
     let pal = crate::frontend::theme::Palette::default();
     let cache = iced::widget::canvas::Cache::new();
     let mut bar = super::FilterBar {
@@ -869,6 +666,7 @@ fn menu_index_upward() {
         scale: 1.0,
         fade: 1.0,
         visual_style: super::BarVisualStyle::Slices,
+        dial: None,
     };
     let rect = bar.menu_rect().expect("menu open");
     assert!(rect.y.abs() < 0.01);
@@ -883,31 +681,106 @@ fn menu_index_upward() {
     assert!(bar.menu_rect().unwrap().width > needed);
 }
 
+struct MenuShot {
+    pixels: Vec<u8>,
+    width: usize,
+    panel: Rectangle,
+    row: f32,
+}
+
+impl MenuShot {
+    fn take(
+        style: super::BarVisualStyle,
+        folders: &[String],
+        selected: &str,
+        hover: Option<usize>,
+    ) -> Self {
+        let model = build_bar(BarInput {
+            folders,
+            menu: Some(MenuKind::Folders),
+            max_width: 9999.0,
+            ..input(&Filters::default(), &BarShow::all())
+        });
+        let screen = Size::new(model.width.ceil(), (model.height + MENU_MARGIN).ceil());
+        let pal = crate::frontend::theme::Palette::default();
+        let cache = iced::widget::canvas::Cache::new();
+        let mut bar = filter_bar(model, style, &pal, &cache);
+        bar.menu_open = true;
+        bar.menu_hover = hover;
+        bar.folder_options = folders;
+        bar.selected_folder = selected;
+        bar.menu_scroll = bar.menu_row_h() * 0.5;
+        let pixels = crate::frontend::headless::render(
+            screen,
+            crate::frontend::ui::UI_FONT,
+            (1, iced::mouse::Cursor::Unavailable),
+            iced::Color::BLACK,
+            || iced::widget::canvas(&bar).width(screen.width).height(screen.height).into(),
+        );
+        let panel = bar.menu_rect().expect("menu open");
+        Self { pixels, width: screen.width as usize, panel, row: bar.menu_row_h() }
+    }
+
+    fn backing(&self, row: usize) -> &[u8] {
+        let top = self.panel.y + MENU_INSET + row as f32 * self.row - self.row * 0.5;
+        let y = (top + self.row * 0.5).max(self.panel.y + MENU_INSET);
+        let x = self.panel.x + self.panel.width - BACKING_INSET;
+        let at = (y as usize * self.width + x as usize) * 4;
+        &self.pixels[at..at + 4]
+    }
+
+    fn unbacked(&self, other: &Self) -> usize {
+        self.pixels
+            .chunks(4)
+            .zip(other.pixels.chunks(4))
+            .filter(|(before, after)| before != after && before[..3] == [0; 3])
+            .count()
+    }
+
+    fn spilled(&self, other: &Self) -> usize {
+        self.pixels
+            .chunks(4)
+            .zip(other.pixels.chunks(4))
+            .enumerate()
+            .filter(|(idx, (before, after))| {
+                let at = Point::new((idx % self.width) as f32, (idx / self.width) as f32);
+                before != after && !self.panel.contains(Point::new(at.x + 0.5, at.y + 0.5))
+            })
+            .count()
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan adapter"]
+fn menu_highlights_show() {
+    let _held = crate::frontend::headless::share(crate::frontend::ui::UI_FONT);
+    let folders: Vec<String> = (0..16).map(|idx| format!("folder{idx}")).collect();
+    for style in [super::BarVisualStyle::Slices, super::BarVisualStyle::Hex] {
+        let plain = MenuShot::take(style, &folders, "", None);
+        for (name, row, selected, hover) in [
+            ("selected", 2, folders[2].as_str(), None),
+            ("hovered", 3, "", Some(3)),
+            ("partial row", 0, folders[0].as_str(), None),
+        ] {
+            let marked = MenuShot::take(style, &folders, selected, hover);
+            let lift = plain.backing(row).iter().zip(marked.backing(row));
+            let lift = lift.map(|(before, after)| before.abs_diff(*after)).max();
+            assert!(lift > Some(FAINTEST_LIFT), "{style:?} {name} hidden: {lift:?}");
+            assert_eq!(plain.spilled(&marked), 0, "{style:?} {name} spills");
+            assert_eq!(plain.unbacked(&marked), 0, "{style:?} {name} unbacked");
+        }
+    }
+}
+
 #[test]
 fn audio_residue_resets() {
     use iced::widget::canvas::Program;
     use iced::{Event, Point, Rectangle, Size, mouse};
     let _wheel = crate::frontend::components::wheel_test_guard();
-    let model = build_bar(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        true,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
+    let model = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        ..input(&Filters::default(), &BarShow::all())
+    });
     let center = |want: BarAction| {
         let chip = model
             .items
@@ -944,6 +817,7 @@ fn audio_residue_resets() {
         scale: 1.0,
         fade: 1.0,
         visual_style: super::BarVisualStyle::Slices,
+        dial: None,
     };
     let px = |y: f32| {
         Event::Mouse(mouse::Event::WheelScrolled {
@@ -1090,26 +964,13 @@ fn dropdown_chip_glyph_budget() {
     let glyph = super::super::misc::glyph_width(10.0 * scale);
     let folders = ["", "*", "anime"].map(String::from);
     let filters = Filters { folder: String::from("anime"), ..Default::default() };
-    let model = build_bar(
-        &filters,
-        &folders,
-        false,
-        0,
-        0,
+    let model = build_bar(BarInput {
+        folders: &folders,
         scale,
-        false,
-        false,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        9999.0,
-        false,
-        false,
-        Some(&Bar::default()),
-    );
+        max_width: 9999.0,
+        theme: Some(&Bar::default()),
+        ..input(&filters, &BarShow::all())
+    });
     let expected = |current: &str| {
         super::super::misc::text_width(current, 10.0 * scale, false) + 2.0 * glyph + 44.0 * scale
     };
@@ -1134,23 +995,13 @@ fn dropdown_chip_glyph_budget() {
 fn skewed_bar_canvas_contains_every_item_tip() {
     for scale in [0.5, 1.0, 1.65, 2.0] {
         for max_width in [0.0, 320.0 * scale, 1600.0 * scale] {
-            let model = build_bar_with_tasks(
-                &Filters::default(),
-                &[],
-                false,
-                0,
-                0,
+            let model = build_bar(BarInput {
+                audio: BarAudio::Playing,
                 scale,
-                true,
-                true,
-                false,
-                &BarShow::all(),
+                downloads: true,
                 max_width,
-                false,
-                false,
-                None,
-                &[],
-            );
+                ..input(&Filters::default(), &BarShow::all())
+            });
             for item in &model.items {
                 assert!(
                     item.x + item.w <= model.width + 0.01,
@@ -1171,6 +1022,7 @@ fn skewed_bar_canvas_contains_every_item_tip() {
 
 fn slat(x: f32, w: f32, skew: f32, z: i32) -> super::BarItem {
     super::BarItem {
+        enabled: true,
         x,
         y: 0.0,
         w,
@@ -1194,8 +1046,11 @@ fn two_slats() -> BarModel {
         height: 24.0,
         menu_up: false,
         menu_visible_rows: 0,
+        menu_slot: None,
         swatch_at: Some((20.0, 30.0)),
         rtl: false,
+        ring: None,
+        facets: None,
     }
 }
 
@@ -1253,26 +1108,7 @@ fn hides_individual_buttons() {
 #[test]
 fn type_id_survives_selection() {
     let filters = Filters { kind: String::from("video"), ..Filters::default() };
-    let model = build_bar(
-        &filters,
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        0.0,
-        false,
-        false,
-        None,
-    );
+    let model = build_bar(input(&filters, &BarShow::all()));
     let selected = model
         .items
         .iter()
@@ -1286,23 +1122,11 @@ fn tasks_follow_ordered_buttons() {
     let mut show = BarShow::all();
     show.order = vec![String::from("stash"), String::from("settings")];
     let task = crate::contracts::daemon::TaskStatus::running("scan", "scan", "Scanning");
-    let model = build_bar_with_tasks(
-        &Filters::default(),
-        &[],
-        false,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        &show,
-        180.0,
-        false,
-        false,
-        None,
-        &[&task],
-    );
+    let model = build_bar(BarInput {
+        max_width: 180.0,
+        tasks: &[&task],
+        ..input(&Filters::default(), &show)
+    });
     let ids: Vec<_> = model.items.iter().filter_map(super::BarItem::edit_id).collect();
     assert_eq!(&ids[..2], show.order);
     assert!(model.items.last().unwrap().notice.is_some());
@@ -1319,7 +1143,7 @@ fn ltr_model(mut model: BarModel) -> BarModel {
     model
 }
 
-fn filter_bar<'a>(
+pub(super) fn filter_bar<'a>(
     model: BarModel,
     style: super::BarVisualStyle,
     pal: &'a crate::frontend::theme::Palette,
@@ -1344,6 +1168,7 @@ fn filter_bar<'a>(
         scale: 1.0,
         fade: 1.0,
         visual_style: style,
+        dial: None,
     }
 }
 
@@ -1421,26 +1246,12 @@ fn mirrored_slat_corners() {
 #[test]
 fn mirrored_menu_anchors_right_edge() {
     let folders: Vec<String> = (0..3).map(|i| format!("folder{i}")).collect();
-    let mut model = ltr_model(build_bar(
-        &Filters::default(),
-        &folders,
-        true,
-        0,
-        0,
-        1.0,
-        false,
-        false,
-        false,
-        false,
-        false,
-        None,
-        "",
-        &BarShow::all(),
-        9999.0,
-        false,
-        false,
-        None,
-    ));
+    let mut model = ltr_model(build_bar(BarInput {
+        folders: &folders,
+        menu: Some(MenuKind::Folders),
+        max_width: 9999.0,
+        ..input(&Filters::default(), &BarShow::all())
+    }));
     let extent = model.width;
     mirror_model(&mut model, true, extent, 1.0);
     let anchor = model
@@ -1461,9 +1272,9 @@ fn mirrored_menu_anchors_right_edge() {
 
 #[test]
 fn vertical_bar_mirrors_columns() {
-    let mut ltr = ltr_model(bar(0, 0));
+    let mut ltr = ltr_model(bar());
     super::verticalize_bar(&mut ltr, 140.0, 1.0);
-    let mut rtl = ltr_model(bar(0, 0));
+    let mut rtl = ltr_model(bar());
     let extent = rtl.width;
     mirror_model(&mut rtl, true, extent, 1.0);
     super::verticalize_bar(&mut rtl, 140.0, 1.0);
@@ -1506,26 +1317,11 @@ fn hidden_toggle_after_folder() {
     let folders = [String::from("*"), String::from("/wp/anime")];
     for hidden in [None, Some(false), Some(true)] {
         let show = BarShow { hidden, ..BarShow::all() };
-        let model = build_bar(
-            &Filters::default(),
-            &folders,
-            false,
-            0,
-            0,
-            1.0,
-            false,
-            true,
-            false,
-            false,
-            false,
-            None,
-            "",
-            &show,
-            0.0,
-            false,
-            false,
-            None,
-        );
+        let model = build_bar(BarInput {
+            folders: &folders,
+            audio: BarAudio::Playing,
+            ..input(&Filters::default(), &show)
+        });
         let folder = model
             .items
             .iter()
@@ -1536,5 +1332,166 @@ fn hidden_toggle_after_folder() {
             .get(folder + 1)
             .filter(|item| matches!(item.action, Some(BarAction::ShowHidden)));
         assert_eq!(toggle.map(|item| item.active), hidden);
+    }
+}
+
+#[test]
+fn disabled_press_captured() {
+    use iced::widget::canvas::Program;
+    use iced::{Event, Point, Rectangle, Size, mouse};
+    let mut model = bar();
+    let index = model
+        .items
+        .iter()
+        .position(|item| matches!(item.action, Some(BarAction::Settings)))
+        .expect("settings chip");
+    model.items[index].enabled = false;
+    let chip = &model.items[index];
+    let on_chip =
+        mouse::Cursor::Available(Point::new(chip.x + chip.w / 2.0, chip.y + chip.h / 2.0));
+    let background = mouse::Cursor::Available(Point::new(model.width + 50.0, 0.0));
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(model.width, model.height));
+    let pal = crate::frontend::theme::Palette::default();
+    let cache = iced::widget::canvas::Cache::new();
+    let bar = super::FilterBar {
+        model,
+        hover: None,
+        menu_open: false,
+        backend_menu_open: false,
+        backend: String::new(),
+        backend_options: Vec::new(),
+        menu_hover: None,
+        folder_options: &[],
+        folder_hidden: &[],
+        folder_roots: &[],
+        selected_folder: "",
+        menu_scroll: 0.0,
+        theme_swatch: &[],
+        pal: &pal,
+        cache: &cache,
+        scale: 1.0,
+        fade: 1.0,
+        visual_style: super::BarVisualStyle::Slices,
+        dial: None,
+    };
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let mut state = super::BarState::default();
+    let (msg, _, status) =
+        bar.update(&mut state, &press, bounds, on_chip).expect("captured").into_inner();
+    assert!(msg.is_none());
+    assert!(matches!(status, iced::event::Status::Captured));
+    assert!(bar.update(&mut state, &press, bounds, background).is_none());
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
+    assert!(bar.update(&mut state, &moved, bounds, on_chip).is_none());
+    assert_eq!(bar.mouse_interaction(&state, bounds, on_chip), mouse::Interaction::default());
+}
+
+#[test]
+fn audio_states() {
+    assert_eq!(BarAudio::new(false, true), BarAudio::Hidden);
+    assert_eq!(BarAudio::new(false, false), BarAudio::Hidden);
+    assert_eq!(BarAudio::new(true, true), BarAudio::Playing);
+    assert_eq!(BarAudio::new(true, false), BarAudio::Muted);
+}
+
+const PLATE: Rectangle = Rectangle { x: 10.0, y: 20.0, width: 80.0, height: 30.0 };
+const HAIRLINE: f32 = 1.0;
+
+#[test]
+fn tip_outline_flush() {
+    assert_eq!(outline_rect(PLATE, TIP_OUTLINE), PLATE);
+}
+
+#[test]
+fn plate_outline_inset() {
+    let inset = HAIRLINE * 0.5;
+    let expected = Rectangle::new(
+        Point::new(PLATE.x + inset, PLATE.y + inset),
+        Size::new(PLATE.width - HAIRLINE, PLATE.height - HAIRLINE),
+    );
+    assert_eq!(outline_rect(PLATE, Outline::Inset), expected);
+}
+
+fn tip_bar() -> BarModel {
+    let folders = ["", "*", "anime", "cars"].map(String::from);
+    build_bar(BarInput { folders: &folders, ..input(&Filters::default(), &BarShow::all()) })
+}
+
+fn tip_of(model: &BarModel, wanted: impl Fn(&BarAction) -> bool) -> Option<String> {
+    let item = model.items.iter().find(|item| item.action.as_ref().is_some_and(&wanted));
+    item.expect("item").tip()
+}
+
+#[test]
+fn tips_name_icons() {
+    let model = tip_bar();
+    let favourites = tip_of(&model, |action| matches!(action, BarAction::Favs));
+    assert_eq!(
+        favourites.as_deref(),
+        Some(crate::i18n::tr("settings-filter-show-favourites-label"))
+    );
+    assert!(tip_of(&model, |action| matches!(action, BarAction::Settings)).is_some());
+    assert!(tip_of(&model, |action| matches!(action, BarAction::FolderToggle)).is_none());
+    assert!(tip_of(&model, |action| matches!(action, BarAction::SetType { .. })).is_none());
+    let swatch = model.items.iter().find(|item| item.swatch == Some(0)).expect("swatch");
+    assert_eq!(swatch.tip(), Some(swatch.edit_title()));
+}
+
+#[test]
+fn every_icon_tipped() {
+    let model = build_bar(BarInput {
+        audio: BarAudio::Playing,
+        downloads: true,
+        ..input(&Filters::default(), &BarShow::all())
+    });
+    let icons: Vec<_> =
+        model.items.iter().filter(|item| item.nerd && !item.label.contains(' ')).collect();
+    assert!(icons.len() > super::SORTS.len());
+    for item in icons {
+        let tip = item.tip().unwrap_or_default();
+        let glyph =
+            tip.chars().any(|ch| ('\u{e000}'..='\u{f8ff}').contains(&ch) || ch > '\u{effff}');
+        assert!(!tip.is_empty() && !glyph, "{}", item.label);
+    }
+}
+
+#[test]
+fn tip_follows_hover() {
+    let pal = crate::frontend::theme::Palette::default();
+    let cache = iced::widget::canvas::Cache::new();
+    let mut bar = filter_bar(tip_bar(), super::BarVisualStyle::Wall, &pal, &cache);
+    assert!(bar.tip().is_none());
+    let index =
+        bar.model.items.iter().position(|item| matches!(item.action, Some(BarAction::Favs)));
+    bar.hover = index;
+    let control = bar.controls().into_iter().find(|control| control.name == edit_id::FAVOURITES);
+    let (anchor, _, _) = bar.tip().expect("tip");
+    assert_eq!(Some(anchor), control.map(|control| control.bounds));
+    bar.menu_open = true;
+    assert!(bar.tip().is_none());
+    bar.menu_open = false;
+    bar.fade = 0.0;
+    assert!(bar.tip().is_none());
+}
+
+#[test]
+fn leaving_clears_hover() {
+    use iced::widget::canvas::Program;
+    use iced::{Event, mouse};
+
+    let pal = crate::frontend::theme::Palette::default();
+    let cache = iced::widget::canvas::Cache::new();
+    let mut bar = filter_bar(tip_bar(), super::BarVisualStyle::Wall, &pal, &cache);
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(bar.model.width, bar.model.height));
+    let outside = mouse::Cursor::Available(Point::new(bar.model.width + 50.0, 0.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
+    let left = Event::Mouse(mouse::Event::CursorLeft);
+    let mut state = super::BarState::default();
+    assert!(bar.update(&mut state, &moved, bounds, outside).is_none());
+    bar.hover = Some(0);
+    for event in [&moved, &left] {
+        let (intent, _, _) =
+            bar.update(&mut state, event, bounds, outside).expect("leave").into_inner();
+        assert!(matches!(intent, Some(super::BarIntent::Hover(None, None))));
     }
 }

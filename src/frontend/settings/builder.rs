@@ -36,12 +36,13 @@ impl Builder<'_> {
         self.row(title, desc, Control::Toggle { path: path.to_string(), value });
     }
 
-    pub(super) fn colour(&mut self, title: &str, desc: &str, path: &str) {
+    pub(super) fn colour(&mut self, title: &str, desc: &str, path: &str, unset: Option<String>) {
         let hex = super::colour::normalized(&self.cfg.text(path))
             .or_else(|| {
                 crate::contracts::settings::schema::text_default(path)
                     .and_then(super::colour::normalized)
             })
+            .or(unset)
             .expect("colour default");
         self.row(title, desc, Control::Colour { path: path.to_string(), hex });
     }

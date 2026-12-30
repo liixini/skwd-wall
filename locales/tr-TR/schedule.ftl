@@ -182,3 +182,7 @@ schedule-weather-snowy = karlı
 schedule-weather-stormy = fırtınalı
 schedule-weather-foggy = sisli
 schedule-weather-windy = rüzgârlı
+
+schedule-kind-appearance = Sistem görünümü
+schedule-sentence-appearance = Sistem görünümü { $appearance }
+schedule-appearance-none = Tercih yok

@@ -23,3 +23,6 @@ settings-paths-removed-excluded = 除外フォルダーを削除しました: { 
 settings-paths-watch-polling = ポーリング
 settings-paths-watch-error = 読み取れません
 settings-paths-watch-error-note = マウントされ読み取れるか確認してください。ポーリングは再試行を続けます。
+
+settings-paths-smb-share = SMB 共有
+settings-paths-smb-share-desc = マウント済みの SMB 共有を再帰的にスキャンする対象として指定します。除外したフォルダーはライブラリに入りません。

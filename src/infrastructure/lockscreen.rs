@@ -28,7 +28,7 @@ fn sibling_helm() -> Result<PathBuf, String> {
 }
 
 fn output(command: &mut Command) -> Result<String, String> {
-    let result = command.output().map_err(|error| error.to_string())?;
+    let result = super::own_env::restore(command).output().map_err(|error| error.to_string())?;
     if !result.status.success() {
         let reason = String::from_utf8_lossy(&result.stderr).trim().to_owned();
         return Err(if reason.is_empty() { SDDM_FAILURE.into() } else { reason });
@@ -37,12 +37,18 @@ fn output(command: &mut Command) -> Result<String, String> {
 }
 
 pub fn sddm_choices() -> Result<SddmChoices, String> {
+    if super::handoff::intercepted(super::handoff::Handoff::SddmChoices) {
+        return Err(super::handoff::INTERCEPTED.to_owned());
+    }
     let mut command = Command::new(sibling_helm()?);
     command.args([wall_proto::helm::LOCKSCREEN_SYSTEM, wall_proto::helm::LOCKSCREEN_CHOICES]);
     serde_json::from_str(&output(&mut command)?).map_err(|error| error.to_string())
 }
 
 pub fn set_sddm(enabled: bool, theme: Option<&str>) -> Result<String, String> {
+    if super::handoff::intercepted(super::handoff::Handoff::SddmSetup) {
+        return Err(super::handoff::INTERCEPTED.to_owned());
+    }
     if !super::executable::is_executable(std::path::Path::new(PKEXEC_PATH)) {
         return Err("pkexec is not installed".into());
     }

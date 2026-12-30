@@ -1,5 +1,6 @@
 use crate::domain::theme::{Candidate, THEME_ROLE_COUNT, hex_to_hsv, hsv_to_hex};
 
+#[cfg_attr(test, derive(Debug))]
 pub struct ThemeDesigner {
     pub wallpaper: Option<crate::contracts::daemon::CurrentTheme>,
     pub profile_enabled: bool,

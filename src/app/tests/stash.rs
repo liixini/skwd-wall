@@ -67,6 +67,26 @@ fn show_and_open_restore_stashed_overlay() {
 }
 
 #[test]
+fn chooser_blocks_reopen() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+
+    let mut app = shown_app();
+    let _ = update(&mut app, Message::ToggleSettings);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ExportConfiguration)));
+    let _ = update(&mut app, Message::Daemon(Wake::Toggle));
+    assert!(app.runtime_state.stashed);
+
+    for command in ["show", "stash", "open mixer", "widgets", "profile temporary"] {
+        cmd(&mut app, command);
+        assert!(app.runtime_state.stashed);
+    }
+    assert!(app.panels.settings.open);
+    assert!(app.panels.audio.is_none());
+    assert!(app.panels.strand.is_none());
+    assert!(app.library_session.profile_override.is_none());
+}
+
+#[test]
 fn stash_needs_a_surface() {
     let mut app = test_app();
     cmd(&mut app, "stash");

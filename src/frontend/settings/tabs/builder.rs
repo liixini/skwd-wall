@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
+use crate::contracts::daemon::OutputStatus;
 use crate::contracts::media::MediaKind;
 use crate::contracts::picker::Mode;
 use crate::contracts::settings::wallpaper_kind::{STATIC, VIDEO, WE};
-use crate::contracts::settings::{LockScreenTarget, SettingsSource, keys};
+use crate::contracts::settings::{LockScreenTarget, ModelTask, ModelWork, SettingsSource, keys};
+use crate::frontend::display_control::DisplayControl;
 use crate::frontend::settings::tables::category;
-use crate::i18n::tr;
+use crate::i18n::{is_rtl, tr};
 
 use super::folders_tab::tab_paths;
 use super::launch_tab::tab_launch;
@@ -23,9 +27,29 @@ use super::theme_tabs::{
     tab_theme_asleep,
 };
 use super::transition_tab::{tab_drawing, tab_transitions, tab_transitions_asleep};
-use super::{ActionId, Builder, Card, Control, Row};
+use super::{ActionId, Builder, Card, Control, Row, Screen};
 
-pub(super) fn type_chip_label(kind: &str) -> &'static str {
+const DISPLAY_COLOURS: &str = "effects-colours-from";
+const DISPLAY_COLOURS_DESC: &str = "effects-colours-from-desc";
+const WATCH_ACTIVE: &str = "settings-page-watch-active";
+const WATCH_POLLING: &str = "settings-page-watch-polling";
+const WATCH_CHECKING: &str = "settings-page-watch-unknown";
+const WATCH_UNAVAILABLE: &str = "settings-page-watch-unavailable";
+
+const DISPLAY_FORGET: &str = "settings-displays-forget";
+const DISPLAY_LAST: &str = "settings-displays-monitor-last";
+const DISPLAY_RETURNS: &str = "settings-displays-returns";
+const DISPLAY_WORKSHOP: &str = "settings-displays-workshop";
+const FRAME_NAME: &str = "settings-displays-frame-name";
+const FRAME_SHOWS: &str = "settings-displays-frame-shows";
+const FRAME_GONE: &str = "settings-displays-frame-gone";
+const FRAME_FROM: &str = "settings-displays-frame-from";
+const NO_VALUE: &str = "settings-control-none";
+const LTR_OPEN: char = '\u{2066}';
+const LTR_CLOSE: char = '\u{2069}';
+const SIZE_TIMES: char = '×';
+
+pub(in crate::frontend::settings) fn type_chip_label(kind: &str) -> &'static str {
     match kind {
         STATIC => tr("settings-filter-type-images"),
         VIDEO => tr("settings-filter-type-videos"),
@@ -47,15 +71,30 @@ pub(super) fn folder_dropdown_options(folders: &[String]) -> Vec<(String, String
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DrawingJob {
-    pub(crate) library: bool,
     pub(crate) running: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Counted {
+    Known(crate::contracts::settings::drawing::Coverage),
+    Unavailable,
+}
+
+pub(crate) type Pictures = HashMap<String, Option<iced::advanced::image::Handle>>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Art {
+    pub(crate) image: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) folder: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RuntimeStatus<'a> {
     pub(crate) outputs: &'a [String],
     pub(crate) statuses: &'a [crate::contracts::daemon::OutputStatus],
-    pub(crate) previews: Option<&'a std::collections::HashMap<String, String>>,
+    pub(crate) previews: Option<&'a HashMap<String, Art>>,
+    pub(crate) pictures: Option<&'a Pictures>,
     pub(crate) library_watch: Option<&'a crate::contracts::daemon::LibraryWatchStatus>,
     pub(crate) playback: Option<&'a crate::contracts::daemon::PlaybackStatus>,
     pub(crate) app_themes: Option<&'a crate::contracts::daemon::AppThemesResult>,
@@ -64,11 +103,16 @@ pub(crate) struct RuntimeStatus<'a> {
     pub(crate) playlists: &'a [crate::contracts::playlists::Playlist],
     pub(crate) sddm_themes: &'a [String],
     pub(crate) drawing: Option<&'a crate::contracts::settings::drawing::Status>,
-    pub(crate) drawing_selection: Option<&'a str>,
+    pub(crate) drawing_selection: Option<&'a crate::domain::library::catalog::Wallpaper>,
     pub(crate) drawing_view_count: usize,
     pub(crate) drawing_job: DrawingJob,
+    pub(crate) coverage: Option<&'a Counted>,
+    pub(crate) plan: Option<&'a crate::contracts::settings::transitions::Plan>,
     pub(crate) connected: bool,
-    pub(crate) layout_premade: Option<usize>,
+    pub(crate) we_assets_missing: bool,
+    pub(crate) palette: Option<&'a crate::contracts::settings::ThemeColours>,
+    pub(crate) bar_buttons: &'a [(String, String)],
+    pub(crate) display: Option<u8>,
 }
 
 #[cfg(test)]
@@ -77,7 +121,6 @@ pub fn build_tab(
     cfg: &dyn SettingsSource,
     themes: &[String],
     folders: &[String],
-    analysis: &str,
     backends: &[String],
 ) -> Vec<(Card, Vec<Row>)> {
     build_tab_with_runtime_status(
@@ -85,7 +128,7 @@ pub fn build_tab(
         cfg,
         themes,
         folders,
-        analysis,
+        &ModelTask::Idle,
         backends,
         RuntimeStatus::default(),
     )
@@ -96,20 +139,16 @@ pub(crate) fn build_tab_with_runtime_status(
     cfg: &dyn SettingsSource,
     themes: &[String],
     folders: &[String],
-    analysis: &str,
+    model_task: &ModelTask,
     backends: &[String],
     runtime: RuntimeStatus<'_>,
 ) -> Vec<(Card, Vec<Row>)> {
     match tab {
-        category::PICKER => compose_picker(cfg, themes, folders, runtime.outputs, analysis),
-        category::DISPLAYS => compose_displays(
-            cfg,
-            runtime.statuses,
-            runtime.previews.unwrap_or(&std::collections::HashMap::new()),
-        ),
+        category::PICKER => compose_picker(cfg, themes, folders, runtime.outputs, model_task),
+        category::DISPLAYS => compose_displays(cfg, runtime),
         category::TRANSITIONS => compose_transitions(cfg, runtime),
         category::PLAYBACK => compose_playback(cfg, themes, runtime.outputs, runtime.playback),
-        category::LIBRARY => compose_library(cfg, themes, runtime.outputs, runtime.library_watch),
+        category::LIBRARY => compose_library(cfg, themes, runtime),
         category::SOURCES => compose_sources(cfg, themes, runtime.outputs),
         category::AUTOMATION => compose_automation(
             cfg,
@@ -126,11 +165,7 @@ pub(crate) fn build_tab_with_runtime_status(
     }
 }
 
-fn compose_displays(
-    cfg: &dyn SettingsSource,
-    statuses: &[crate::contracts::daemon::OutputStatus],
-    previews: &std::collections::HashMap<String, String>,
-) -> Vec<(Card, Vec<Row>)> {
+fn compose_displays(cfg: &dyn SettingsSource, runtime: RuntimeStatus<'_>) -> Vec<(Card, Vec<Row>)> {
     let mut paper = collect(cfg, tab_paper);
     let mut rows = take_control_paths(
         &mut take_card(&mut paper, crate::i18n::text("settings-paper-engine-card")),
@@ -140,100 +175,35 @@ fn compose_displays(
         global.title = tr("settings-displays-default-placement-label").to_string();
         global.desc = tr("settings-displays-default-placement-desc").to_string();
     }
-    let global_fill = cfg.text(keys::display::FILL_MODE);
-    let global_fill_label = fill_mode_label(&global_fill);
-    for output in statuses {
-        let current = if output.kind == MediaKind::WallpaperEngine {
-            output.we_id.as_str()
-        } else if !output.current.is_empty() {
-            output.current.as_str()
-        } else {
-            output.path.as_str()
+    for output in runtime.statuses {
+        let art = runtime.previews.and_then(|previews| previews.get(output.target()));
+        let screen = screen(output, art, runtime.pictures);
+        let summary = screen.title.clone();
+        let mut controls = match output.record() {
+            Some(record) => vec![Row::of(
+                tr(DISPLAY_FORGET).to_string(),
+                String::new(),
+                Control::ActionBtn {
+                    id: ActionId::ForgetMonitor(record.to_string()),
+                    label: tr(DISPLAY_FORGET).to_string(),
+                },
+            )],
+            None => display_controls(cfg, output),
         };
-        let current = std::path::Path::new(current)
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or(current);
-        let (width, height) = output.logical_size();
-        let metadata = if output.is_connected() {
-            crate::i18n::tr_args!(
-                "settings-displays-monitor-desc",
-                width => width,
-                height => height,
-                kind => output.kind.as_key()
-            )
-        } else {
-            crate::i18n::tr_args!(
-                "settings-displays-monitor-offline-desc",
-                width => width,
-                height => height
-            )
-        };
-        let fill_path = format!("{}.{name}", keys::display::FILL_MODES, name = output.name);
-        let mut fill_modes = vec![(
-            String::new(),
-            crate::i18n::tr_args!("settings-displays-use-global", mode => global_fill_label),
-        )];
-        fill_modes.extend(
-            super::super::tables::FILL_MODES
-                .map(|key| (key.to_string(), fill_mode_label(key).to_string())),
-        );
-        let placement = Row::of(
-            tr("settings-displays-placement-label").to_string(),
-            tr("settings-displays-placement-desc").to_string(),
-            Control::Chips {
-                path: fill_path,
-                options: fill_modes,
-                current: output.fill.clone(),
-                disabled: Vec::new(),
-                background: Some(crate::frontend::settings::background::BackgroundControl::new(
-                    cfg,
-                    &output.name,
-                )),
-            },
-        );
-        let lock_path = format!("{}.{name}", keys::display::OUTPUT_LOCKS, name = output.name);
-        let lock = Row::of(
-            tr("settings-displays-lock-label").to_string(),
-            tr("settings-displays-lock-desc").to_string(),
-            Control::Toggle { value: cfg.flag(&lock_path), path: lock_path },
-        );
-        let mut controls = vec![placement, lock];
-        if output.is_connected() {
-            use crate::frontend::display_control::DisplayControl;
-            let mut live = vec![DisplayControl::Colours {
-                target: output.target().to_string(),
-                active: cfg.text(keys::display::THEME_OUTPUT) == output.name,
-            }];
-            if output.kind.has_audio_controls() {
-                live.push(DisplayControl::Audio {
-                    target: output.target().to_string(),
-                    muted: output.mute,
-                    volume: output.volume,
-                    source_preview: false,
-                });
-                live.push(DisplayControl::Playback {
-                    target: output.target().to_string(),
-                    paused: output.paused,
-                    manual: output.manual_paused,
-                });
-            }
-            controls.extend(live.into_iter().map(|control| {
-                Row::of(control.label().to_string(), String::new(), Control::Display(control))
-            }));
-        }
+        let (name, metadata) = (output.shown_name().to_string(), screen_meta(output));
+        controls.push(Row::of(name.clone(), metadata.clone(), Control::Screen(Box::new(screen))));
         rows.push(Row::of(
-            output.name.clone(),
+            name,
             metadata,
             Control::StackBar {
                 id: format!("display:{}", output.target()),
-                summary: current.to_string(),
-                preview: previews.get(&output.name).cloned(),
+                summary,
+                preview: art.and_then(|art| art.image.clone()),
                 rows: controls,
             },
         ));
     }
-    if statuses.is_empty() {
+    if runtime.statuses.is_empty() {
         rows.push(Row::of(
             tr("settings-displays-empty-label").to_string(),
             tr("settings-displays-empty-desc").to_string(),
@@ -244,6 +214,140 @@ fn compose_displays(
         Card::new(crate::i18n::text("settings-displays-card"), tr("settings-displays-card-desc")),
         rows,
     )]
+}
+
+fn display_controls(cfg: &dyn SettingsSource, output: &OutputStatus) -> Vec<Row> {
+    let global_fill_label = fill_mode_label(&cfg.text(keys::display::FILL_MODE));
+    let fill_path = format!("{}.{name}", keys::display::FILL_MODES, name = output.name);
+    let mut fill_modes = vec![(
+        String::new(),
+        crate::i18n::tr_args!("settings-displays-use-global", mode => global_fill_label),
+    )];
+    fill_modes.extend(
+        super::super::tables::FILL_MODES
+            .map(|key| (key.to_string(), fill_mode_label(key).to_string())),
+    );
+    let placement = Row::of(
+        tr("settings-displays-placement-label").to_string(),
+        tr("settings-displays-placement-desc").to_string(),
+        Control::Chips {
+            path: fill_path,
+            options: fill_modes,
+            current: output.fill.clone(),
+            disabled: Vec::new(),
+            background: Some(crate::frontend::settings::background::BackgroundControl::new(
+                cfg,
+                &output.name,
+            )),
+        },
+    );
+    let lock_path = format!("{}.{name}", keys::display::OUTPUT_LOCKS, name = output.name);
+    let lock = Row::of(
+        tr("settings-displays-lock-label").to_string(),
+        tr("settings-displays-lock-desc").to_string(),
+        Control::Toggle { value: cfg.flag(&lock_path), path: lock_path },
+    );
+    let colours = Row::of(
+        crate::i18n::tr_args!(DISPLAY_COLOURS, display => output.shown_name()),
+        tr(DISPLAY_COLOURS_DESC).to_string(),
+        Control::Display(DisplayControl::Colours {
+            target: output.target().to_string(),
+            active: cfg.text(keys::display::THEME_OUTPUT) == output.name,
+        }),
+    );
+    let mut controls = vec![placement, lock, colours];
+    if output.kind.has_audio_controls() {
+        controls.extend(sound_controls(output).map(display_row));
+    }
+    controls
+}
+
+pub(in crate::frontend::settings) fn sound_controls(output: &OutputStatus) -> [DisplayControl; 2] {
+    let target = output.target().to_string();
+    [
+        DisplayControl::Audio {
+            target: target.clone(),
+            muted: output.mute,
+            volume: output.volume,
+            source_preview: false,
+        },
+        DisplayControl::Playback { target, paused: output.paused, manual: output.manual_paused },
+    ]
+}
+
+pub(in crate::frontend::settings) fn display_row(control: DisplayControl) -> Row {
+    Row::of(control.label().to_string(), String::new(), Control::Display(control))
+}
+
+fn size_text(width: i32, height: i32) -> String {
+    let size = format!("{width} {SIZE_TIMES} {height}");
+    if is_rtl() { format!("{LTR_OPEN}{size}{LTR_CLOSE}") } else { size }
+}
+
+fn screen_meta(output: &OutputStatus) -> String {
+    let (width, height) = output.logical_size();
+    let size = size_text(width, height);
+    if output.is_connected() {
+        return crate::i18n::tr_args!(
+            "settings-displays-monitor-desc",
+            size => size,
+            kind => output.kind.as_key()
+        );
+    }
+    crate::i18n::tr_args!(
+        DISPLAY_LAST,
+        connector => output.name.as_str(),
+        size => size
+    )
+}
+
+fn screen(output: &OutputStatus, art: Option<&Art>, pictures: Option<&Pictures>) -> Screen {
+    let scene = output.kind == MediaKind::WallpaperEngine;
+    let shown = if scene {
+        output.we_id.as_str()
+    } else if output.current.is_empty() {
+        output.path.as_str()
+    } else {
+        output.current.as_str()
+    };
+    let file = std::path::Path::new(shown).file_name().and_then(std::ffi::OsStr::to_str);
+    let title = art
+        .and_then(|art| art.title.clone())
+        .or_else(|| file.map(str::to_string))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| tr(NO_VALUE).to_string());
+    let source = if !output.is_connected() {
+        tr(DISPLAY_RETURNS).to_string()
+    } else if scene {
+        crate::i18n::tr_args!(DISPLAY_WORKSHOP, id => output.we_id.as_str())
+    } else {
+        art.and_then(|art| art.folder.clone()).unwrap_or_default()
+    };
+    let (width, height) = output.logical_size();
+    let heading = crate::i18n::tr_args!(FRAME_NAME, name => output.shown_name(), size => size_text(width, height));
+    let shows = if output.is_connected() {
+        let shows = crate::i18n::tr_args!(FRAME_SHOWS, title => title.as_str(), kind => output.kind.as_key());
+        if source.is_empty() {
+            shows
+        } else {
+            crate::i18n::tr_args!(FRAME_FROM, shows => shows, source => source.as_str())
+        }
+    } else {
+        crate::i18n::tr_args!(FRAME_GONE, connector => output.name.as_str())
+    };
+    let image = art.and_then(|art| art.image.as_ref());
+    Screen {
+        picture: image.and_then(|path| pictures?.get(path).cloned().flatten()),
+        size: [width, height],
+        title,
+        source,
+        connected: output.is_connected(),
+        name: output.name.clone(),
+        at: output.position,
+        heading,
+        shows,
+        selected: false,
+    }
 }
 
 fn fill_mode_label(mode: &str) -> &'static str {
@@ -323,7 +427,7 @@ fn compose_picker(
     themes: &[String],
     folders: &[String],
     outputs: &[String],
-    analysis: &str,
+    model_task: &ModelTask,
 ) -> Vec<(Card, Vec<Row>)> {
     let mut out = Vec::new();
     let mut general = collect(cfg, |builder| tab_general(builder, themes, outputs));
@@ -340,7 +444,11 @@ fn compose_picker(
     ));
     general_rows.extend(take_rows(
         &mut layout,
-        &[tr("settings-selector-start-position-label"), tr("settings-selector-loop-around-label")],
+        &[
+            tr("settings-selector-start-position-label"),
+            tr("settings-selector-open-on-current-label"),
+            tr("settings-selector-loop-around-label"),
+        ],
     ));
     section(&mut out, crate::i18n::text("settings-section-general"), "", general_rows);
 
@@ -367,17 +475,20 @@ fn compose_picker(
     );
 
     out.extend(compose_filter_picker(cfg, folders));
-    out.extend(compose_search(cfg, analysis));
+    out.extend(compose_search(cfg, model_task));
     out.extend(compose_picker_motion(cfg));
     out
 }
 
-const MODE_CARDS: [&str; 10] = [
+const MODE_CARDS: [&str; 13] = [
     "settings-selector-cells-card",
     "settings-selector-cards-card",
     "settings-selector-performance-card",
     "settings-selector-depth-card",
     "settings-selector-mode-collection",
+    "settings-selector-mode-lighthouse",
+    "settings-selector-mode-crescents",
+    "settings-selector-mode-bias",
     "settings-selector-ribbons-card",
     "settings-selector-hand-effects-card",
     "settings-selector-corners-card",
@@ -403,7 +514,7 @@ fn compose_mode_sections(
         Mode::Grid => Some(crate::i18n::text("settings-position-wall-card")),
         Mode::Sandy => Some(crate::i18n::text("settings-position-sandy-card")),
         Mode::Hand => Some(crate::i18n::text("settings-position-hand-card")),
-        Mode::Depth | Mode::Collection => None,
+        Mode::Depth | Mode::Collection | Mode::Lighthouse | Mode::Crescents | Mode::Bias => None,
         Mode::Slices => Some(crate::i18n::text("settings-position-slices-card")),
     };
 
@@ -424,7 +535,13 @@ fn compose_mode_sections(
                 Mode::Sandy => crate::i18n::text("settings-selector-sandy-card"),
                 Mode::Hand => crate::i18n::text("settings-selector-hand-card"),
                 Mode::Slices => crate::i18n::text("settings-selector-slice-size-card"),
-                Mode::Depth | Mode::Collection => unreachable!(),
+                Mode::Depth
+                | Mode::Collection
+                | Mode::Lighthouse
+                | Mode::Crescents
+                | Mode::Bias => {
+                    unreachable!()
+                }
             };
             let mut source = take_card(selector, source_title);
             if mode == Mode::Hand {
@@ -533,7 +650,22 @@ fn compose_filter_picker(cfg: &dyn SettingsSource, folders: &[String]) -> Vec<(C
     out
 }
 
-fn compose_search(cfg: &dyn SettingsSource, analysis: &str) -> Vec<(Card, Vec<Row>)> {
+pub(in crate::frontend::settings) const MODEL_STATUS: &str = "settings-semantic-model-status-label";
+
+fn model_progress(task: &ModelTask) -> Option<String> {
+    match task {
+        ModelTask::Idle | ModelTask::Failed(..) => None,
+        ModelTask::Running(ModelWork::Import) => {
+            Some(tr("settings-tagging-model-import-progress").to_string())
+        }
+        ModelTask::Running(ModelWork::Delete) => {
+            Some(tr("settings-semantic-delete-progress").to_string())
+        }
+        ModelTask::Done(shown) => Some(shown.clone()),
+    }
+}
+
+fn compose_search(cfg: &dyn SettingsSource, model_task: &ModelTask) -> Vec<(Card, Vec<Row>)> {
     let mut out = Vec::new();
     let mut search = collect(cfg, tab_search);
     let search_summary = match cfg.text(keys::tagging::DEFAULT_SEARCH_MODE).as_str() {
@@ -554,15 +686,8 @@ fn compose_search(cfg: &dyn SettingsSource, analysis: &str) -> Vec<(Card, Vec<Ro
         rows,
     );
     let mut model_rows = take_card(&mut search, crate::i18n::text("settings-tagging-models-card"));
-    if !analysis.trim().is_empty() {
-        model_rows.insert(
-            0,
-            Row::of(
-                tr("settings-semantic-model-status-label").to_string(),
-                analysis.to_string(),
-                Control::Static,
-            ),
-        );
+    if let Some(shown) = model_progress(model_task) {
+        model_rows.insert(0, Row::of(tr(MODEL_STATUS).to_string(), shown, Control::Static));
     }
     section(
         &mut out,
@@ -620,7 +745,7 @@ fn compose_transitions(
             runtime.drawing,
             runtime.drawing_selection,
             runtime.drawing_view_count,
-            runtime.drawing_job.library,
+            runtime.drawing_job.running,
         );
     });
     let mut paper = collect(cfg, tab_paper);
@@ -728,25 +853,44 @@ fn compose_playback(
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend::settings) enum Detection {
+    Off,
+    Ready,
+    Partial,
+    Unavailable,
+}
+
+pub(in crate::frontend::settings) fn detection(
+    cfg: &dyn SettingsSource,
+    status: &crate::contracts::daemon::PlaybackStatus,
+) -> Detection {
+    let rules = [
+        (cfg.flag(keys::playback::FULLSCREEN), status.fullscreen_supported),
+        (cfg.flag(keys::playback::MAXIMIZED), status.maximized_supported),
+        (cfg.flag(keys::playback::FOCUSED), status.focused_supported),
+        (cfg.is_niri() && cfg.flag(keys::niri::FULL_WIDTH_PAUSE), status.full_width_supported),
+    ];
+    let used = rules.iter().filter(|(on, _)| *on);
+    let seen = used.clone().filter(|(_, supported)| *supported).count();
+    match (used.count(), seen) {
+        (0, _) => Detection::Off,
+        (used, seen) if used == seen => Detection::Ready,
+        (_, 0) => Detection::Unavailable,
+        _ => Detection::Partial,
+    }
+}
+
 fn pause_status(
     cfg: &dyn SettingsSource,
     status: &crate::contracts::daemon::PlaybackStatus,
 ) -> [Row; 2] {
-    let detection = if !(cfg.flag(keys::playback::FULLSCREEN)
-        || cfg.flag(keys::playback::MAXIMIZED)
-        || cfg.flag(keys::playback::FOCUSED)
-        || cfg.is_niri() && cfg.flag(keys::niri::FULL_WIDTH_PAUSE))
-    {
-        tr("settings-playback-detection-off")
-    } else if (!cfg.flag(keys::playback::FULLSCREEN) || status.fullscreen_supported)
-        && (!cfg.flag(keys::playback::MAXIMIZED) || status.maximized_supported)
-        && (!cfg.flag(keys::playback::FOCUSED) || status.focused_supported)
-        && (!(cfg.is_niri() && cfg.flag(keys::niri::FULL_WIDTH_PAUSE))
-            || status.full_width_supported)
-    {
-        tr("settings-playback-detection-ready")
-    } else {
-        tr("settings-playback-detection-unavailable")
+    let detection = match detection(cfg, status) {
+        Detection::Off => tr("settings-playback-detection-off"),
+        Detection::Ready => tr("settings-playback-detection-ready"),
+        Detection::Partial | Detection::Unavailable => {
+            tr("settings-playback-detection-unavailable")
+        }
     };
     let reason = if !status.processes.is_empty() {
         crate::i18n::tr_args!("settings-playback-paused-process", names => status.processes.join(", "))
@@ -830,6 +974,8 @@ fn compose_app(
         "",
         take_card(&mut general, crate::i18n::text("settings-general-general-card")),
     );
+    let backdrop = crate::i18n::text(crate::frontend::settings::system::WALLPAPER);
+    section(&mut out, backdrop, "", take_card(&mut general, backdrop));
     let mut performance = collect(cfg, tab_performance);
     section(
         &mut out,
@@ -850,13 +996,12 @@ fn compose_app(
 fn compose_library(
     cfg: &dyn SettingsSource,
     themes: &[String],
-    outputs: &[String],
-    library_watch: Option<&crate::contracts::daemon::LibraryWatchStatus>,
+    runtime: RuntimeStatus<'_>,
 ) -> Vec<(Card, Vec<Row>)> {
     let mut out = Vec::new();
     let mut paths = collect(cfg, tab_paths);
     let mut performance = collect(cfg, tab_performance);
-    let mut general = collect(cfg, |builder| tab_general(builder, themes, outputs));
+    let mut general = collect(cfg, |builder| tab_general(builder, themes, runtime.outputs));
     out.push((
         Card::new(
             crate::i18n::text("settings-section-folders"),
@@ -880,7 +1025,7 @@ fn compose_library(
         &mut out,
         crate::i18n::text("settings-section-library-watching"),
         tr("settings-library-watch-section-desc"),
-        library_watch_rows(cfg, library_watch),
+        library_watch_rows(cfg, runtime.library_watch),
     );
     let mut images =
         take_card(&mut performance, crate::i18n::text("settings-performance-image-opt-card"));
@@ -898,12 +1043,10 @@ fn compose_library(
         tr("settings-general-auto-recolour-card-desc"),
         take_card(&mut general, crate::i18n::text("settings-general-auto-recolour-card")),
     );
-    section(
-        &mut out,
-        crate::i18n::text("settings-section-thumbnails-cache"),
-        "",
-        take_card(&mut performance, crate::i18n::text("settings-performance-thumbs-card")),
-    );
+    let mut thumbs =
+        take_card(&mut performance, crate::i18n::text("settings-performance-thumbs-card"));
+    thumbs.extend(super::super::library::transition_rows(cfg, runtime.drawing));
+    section(&mut out, crate::i18n::text("settings-section-thumbnails-cache"), "", thumbs);
     out
 }
 
@@ -911,7 +1054,7 @@ fn library_watch_rows(
     cfg: &dyn SettingsSource,
     status: Option<&crate::contracts::daemon::LibraryWatchStatus>,
 ) -> Vec<Row> {
-    let (title, desc) = library_watch_message(status);
+    let (title, desc, _) = library_watch_message(status);
     vec![
         Row::of(title, desc, Control::Static),
         Row::of(
@@ -934,68 +1077,131 @@ fn library_watch_rows(
     ]
 }
 
+#[cfg(test)]
 pub(in crate::frontend::settings) fn library_watch_label(
     status: Option<&crate::contracts::daemon::LibraryWatchStatus>,
 ) -> String {
     library_watch_message(status).0
 }
 
-fn library_watch_message(
-    status: Option<&crate::contracts::daemon::LibraryWatchStatus>,
-) -> (String, String) {
-    let Some(status) = status else {
-        return (
-            tr("settings-library-watch-unknown-label").to_string(),
-            tr("settings-library-watch-unknown-desc").to_string(),
-        );
-    };
-    let convergence = convergence_label(status.last_successful_convergence_unix_ms);
-    match status.mode.as_str() {
-        crate::contracts::daemon::LibraryWatchMode::POLLING if !status.ok => (
-            tr("settings-library-watch-poll-failed-label").to_string(),
-            crate::i18n::tr_args!(
-                "settings-library-watch-poll-failed-desc",
-                interval => status.interval_seconds.unwrap_or(60)
-            ),
-        ),
-        crate::contracts::daemon::LibraryWatchMode::POLLING => (
-            tr("settings-library-watch-polling-label").to_string(),
-            crate::i18n::tr_args!(
-                "settings-library-watch-polling-desc",
-                count => status.roots.iter().filter(|root| root.mode == crate::contracts::daemon::LibraryWatchMode::POLLING).count(),
-                interval => status.interval_seconds.unwrap_or(60),
-                budget => status.entry_budget_per_root.unwrap_or(4096),
-                convergence => convergence
-            ),
-        ),
-        crate::contracts::daemon::LibraryWatchMode::RECOVERING => (
-            tr("settings-library-watch-recovering-label").to_string(),
-            tr("settings-library-watch-recovering-desc").to_string(),
-        ),
-        crate::contracts::daemon::LibraryWatchMode::UNAVAILABLE => (
-            tr("settings-library-watch-unavailable-label").to_string(),
-            tr("settings-library-watch-unavailable-desc").to_string(),
-        ),
-        crate::contracts::daemon::LibraryWatchMode::NATIVE
-            if status.last_successful_convergence_unix_ms.is_some() =>
-        {
-            (
-                tr("settings-library-watch-recovered-label").to_string(),
-                crate::i18n::tr_args!(
-                    "settings-library-watch-recovered-desc",
-                    convergence => convergence
-                ),
-            )
-        }
-        crate::contracts::daemon::LibraryWatchMode::NATIVE => (
-            tr("settings-library-watch-native-label").to_string(),
-            tr("settings-library-watch-native-desc").to_string(),
-        ),
-        _ => (
-            tr("settings-library-watch-unknown-label").to_string(),
-            tr("settings-library-watch-unknown-desc").to_string(),
-        ),
+const WATCH_INTERVAL_SECONDS: u64 = 60;
+const WATCH_ENTRY_BUDGET: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend::settings) enum Watching {
+    Unknown,
+    Down,
+    PollFailed,
+    Polling,
+    Recovering,
+    Restored,
+    Native,
+}
+
+struct WatchText {
+    state: Watching,
+    word: &'static str,
+    label: &'static str,
+    desc: &'static str,
+    shown: &'static str,
+}
+
+const WATCH_TEXTS: [WatchText; 7] = [
+    WatchText {
+        state: Watching::Unknown,
+        word: "unknown",
+        label: "settings-library-watch-unknown-label",
+        desc: "settings-library-watch-unknown-desc",
+        shown: WATCH_UNAVAILABLE,
+    },
+    WatchText {
+        state: Watching::Down,
+        word: "down",
+        label: "settings-library-watch-unavailable-label",
+        desc: "settings-library-watch-unavailable-desc",
+        shown: WATCH_UNAVAILABLE,
+    },
+    WatchText {
+        state: Watching::PollFailed,
+        word: "failed",
+        label: "settings-library-watch-poll-failed-label",
+        desc: "settings-library-watch-poll-failed-desc",
+        shown: WATCH_POLLING,
+    },
+    WatchText {
+        state: Watching::Polling,
+        word: "polling",
+        label: "settings-library-watch-polling-label",
+        desc: "settings-library-watch-polling-desc",
+        shown: WATCH_POLLING,
+    },
+    WatchText {
+        state: Watching::Recovering,
+        word: "recovering",
+        label: "settings-library-watch-recovering-label",
+        desc: "settings-library-watch-recovering-desc",
+        shown: WATCH_CHECKING,
+    },
+    WatchText {
+        state: Watching::Restored,
+        word: "native",
+        label: "settings-library-watch-recovered-label",
+        desc: "settings-library-watch-recovered-desc",
+        shown: WATCH_ACTIVE,
+    },
+    WatchText {
+        state: Watching::Native,
+        word: "native",
+        label: "settings-library-watch-native-label",
+        desc: "settings-library-watch-native-desc",
+        shown: WATCH_ACTIVE,
+    },
+];
+
+impl Watching {
+    fn text(self) -> &'static WatchText {
+        WATCH_TEXTS.iter().find(|text| text.state == self).expect("watch text")
     }
+
+    pub(in crate::frontend::settings) fn word(self) -> &'static str {
+        self.text().word
+    }
+}
+
+pub(in crate::frontend::settings) fn watching(
+    status: Option<&crate::contracts::daemon::LibraryWatchStatus>,
+) -> Watching {
+    use crate::contracts::daemon::LibraryWatchMode as Mode;
+    let Some(status) = status else {
+        return Watching::Unknown;
+    };
+    let lost = status.roots.iter().any(|root| root.mode == Mode::UNAVAILABLE);
+    match status.mode.as_str() {
+        _ if lost => Watching::Down,
+        Mode::UNAVAILABLE => Watching::Down,
+        Mode::POLLING if !status.ok => Watching::PollFailed,
+        Mode::POLLING => Watching::Polling,
+        Mode::RECOVERING => Watching::Recovering,
+        Mode::NATIVE if status.last_successful_convergence_unix_ms.is_some() => Watching::Restored,
+        Mode::NATIVE => Watching::Native,
+        _ => Watching::Unknown,
+    }
+}
+
+pub(in crate::frontend::settings) fn library_watch_message(
+    status: Option<&crate::contracts::daemon::LibraryWatchStatus>,
+) -> (String, String, &'static str) {
+    let text = watching(status).text();
+    let interval = status.and_then(|status| status.interval_seconds);
+    let budget = status.and_then(|status| status.entry_budget_per_root);
+    let converged = status.and_then(|status| status.last_successful_convergence_unix_ms);
+    let desc = crate::i18n::tr_args!(
+        text.desc,
+        interval => interval.unwrap_or(WATCH_INTERVAL_SECONDS),
+        budget => budget.unwrap_or(WATCH_ENTRY_BUDGET),
+        convergence => convergence_label(converged)
+    );
+    (tr(text.label).to_string(), desc, text.shown)
 }
 
 fn convergence_label(timestamp_ms: Option<u64>) -> String {
@@ -1322,6 +1528,8 @@ pub(in crate::frontend::settings) fn layout_asleep_rows(cfg: &dyn SettingsSource
         cards.extend(collect(cfg, |builder| selector_cards(builder, mode.as_key())));
     }
     cards.extend(collect(cfg, selector_gated));
+    cards.extend(collect(cfg, tab_launch));
+    cards.extend(collect(cfg, |builder| tab_general(builder, &[], &[])));
     cards.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 

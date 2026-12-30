@@ -36,18 +36,34 @@ const MALLOC_MMAP_THRESHOLD: libc::c_int = 512 * 1024;
 #[cfg(target_os = "linux")]
 const FONT_CACHE_CHECKPOINT: &str = "font_cache_ready";
 
+#[derive(Debug, PartialEq)]
+enum Leading {
+    WarmShaders,
+    Help,
+}
+
+impl Leading {
+    fn of(argument: &str) -> Option<Self> {
+        match argument {
+            shell::WARM_SHADERS_ARG => Some(Self::WarmShaders),
+            "--help" | "-h" => Some(Self::Help),
+            _ => None,
+        }
+    }
+}
+
 struct Args {
     arguments: Vec<String>,
+    leading: Option<Leading>,
     debug: bool,
     version: bool,
-    help: bool,
 }
 
 fn parse_args(arguments: Vec<String>) -> Args {
     Args {
+        leading: arguments.first().and_then(|argument| Leading::of(argument)),
         debug: arguments.iter().any(|argument| argument == "--debug"),
         version: arguments.iter().any(|argument| argument == "--version" || argument == "-V"),
-        help: arguments.first().is_some_and(|argument| argument == "--help" || argument == "-h"),
         arguments,
     }
 }
@@ -66,13 +82,24 @@ fn log_diag() {
     }
 }
 
+fn init_logging(debug: bool) {
+    #[cfg(feature = "obs-trace")]
+    logging::init_tracing(debug);
+    #[cfg(not(feature = "obs-trace"))]
+    logging::init(debug);
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(result) = infrastructure::clipboard::try_serve(&arguments) {
         if let Err(err) = result {
             eprintln!("{err}");
-            std::process::exit(1);
+            shell::leave(1);
         }
+        return;
+    }
+    if arguments.first().is_some_and(|argument| argument == shell::GPU_IDS_ARG) {
+        print!("{}", shell::format_ids(&rendering::capabilities::vulkan_ids()));
         return;
     }
     #[cfg(target_env = "gnu")]
@@ -84,7 +111,11 @@ fn main() {
 
     let args = parse_args(arguments);
     infrastructure::runtime::set_debug(args.debug);
-    if args.help {
+    if args.leading == Some(Leading::WarmShaders) {
+        init_logging(args.debug);
+        hard_exit(shell::warm_shaders());
+    }
+    if args.leading == Some(Leading::Help) {
         println!("skwd-wall-v2 {}", env!("CARGO_PKG_VERSION"));
         println!(
             "usage: skwd-wall-v2 [--mixer] [--profile NAME] [--debug] [--version | -V]  (no arguments launches the picker)"
@@ -95,34 +126,39 @@ fn main() {
         let _ = std::io::Write::flush(&mut std::io::stdout());
     }
     if let Some(code) = helm_compat::try_delegate(&args.arguments) {
-        std::process::exit(code);
+        shell::leave(code);
     }
 
     if args.version {
         println!("skwd-wall-v2 {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    #[cfg(target_os = "linux")]
+    shell::save_before_signals();
 
     #[cfg(all(feature = "obs-dhat", not(feature = "obs-heap")))]
     let _ = DHAT.set(std::sync::Mutex::new(Some(dhat::Profiler::new_heap())));
     #[cfg(feature = "obs-tracy")]
     let _tracy = tracy_client::Client::start();
-    #[cfg(feature = "obs-trace")]
-    logging::init_tracing(args.debug);
-    #[cfg(not(feature = "obs-trace"))]
-    logging::init(args.debug);
+    init_logging(args.debug);
+    infrastructure::config::Writer::shared().save_on_panic();
 
     if args.debug {
         metrics::force_on();
         log_diag();
     }
 
+    if args.arguments.first().is_some_and(|argument| argument == skwd_config::GPU_MIGRATE_ARG) {
+        shell::migrate_gpu();
+        return;
+    }
     let listener = shell::acquire_single_instance();
+    shell::prepare_gpu();
 
     #[cfg(target_os = "linux")]
     if let Err(err) = shell::initialize_fonts() {
         log::error!("{err}");
-        std::process::exit(1);
+        shell::leave(1);
     }
 
     #[cfg(target_os = "linux")]
@@ -141,18 +177,18 @@ fn main() {
     }
 
     log_startup_checkpoint("exec");
-    if let Err(err) = shell::run() {
+    let outcome = shell::run();
+    shell::finish_run(&outcome);
+    if let Err(err) = outcome {
         log::error!("{err}");
-        std::process::exit(1);
+        shell::leave(1);
     }
 }
 
-pub fn hard_exit(code: i32) -> ! {
-    flush_obs_guards();
-    unsafe { libc::_exit(code) }
-}
+pub use shell::hard_exit;
 
-fn flush_obs_guards() {
+#[cfg(not(test))]
+pub(crate) fn flush_obs_guards() {
     #[cfg(all(feature = "obs-dhat", not(feature = "obs-heap")))]
     if let Some(mutex) = DHAT.get() {
         if let Ok(mut guard) = mutex.lock() {

@@ -8,11 +8,7 @@ fn steam_online(app: &mut App) {
 #[test]
 fn theme_preview_debounce() {
     let mut app = test_app();
-    let dir = std::env::temp_dir().join(format!(
-        "skwd-app-thumbs-{}-{}",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let red = dir.join("red.png");
     image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
@@ -299,7 +295,7 @@ fn blank_designer_saves_no_effects() {
 
     let mut app = test_app();
     let config_before = app.config.root().clone();
-    let config_path = app.config.config_path.clone();
+    let config_path = app.config.path.clone();
     assert!(!config_path.exists());
 
     app.panels.theme_designer =
@@ -362,7 +358,7 @@ fn delete_saved_confirms_rethemes_nord() {
     app.config.set_key(skwd_config::keys::theme::BACKEND, json!("static"));
     app.config.set_key(skwd_config::keys::theme::STATIC_THEME, json!("Mine"));
     app.panels.theme_designer = Some(ThemeDesigner::new(saved_candidate, String::from("Mine")));
-    let config_path = app.config.config_path.clone();
+    let config_path = app.config.path.clone();
     assert!(!config_path.exists());
     drain_calls(&app);
 
@@ -680,17 +676,19 @@ fn unknown_steam_removal_disabled() {
 
 #[test]
 fn unsubscribe_connection_gate() {
-    use crate::frontend::scene::RemovalAction;
+    use crate::frontend::scene::{RemovalAction, UnsubscribeBlock};
 
-    for (backend, connection, daemon, enabled) in [
-        ("steam", Some(true), true, true),
-        ("steam", Some(false), true, false),
-        ("steam", None, true, false),
-        ("steam", Some(true), false, false),
-        ("steamcmd", Some(true), true, false),
-        ("", Some(true), true, true),
-        ("other", Some(true), true, false),
+    for (backend, connection, daemon, block) in [
+        ("steam", Some(true), true, None),
+        ("steam", Some(false), true, Some(UnsubscribeBlock::Client)),
+        ("steam", None, true, Some(UnsubscribeBlock::Unknown)),
+        ("steam", Some(true), false, Some(UnsubscribeBlock::Unknown)),
+        ("steamcmd", Some(true), true, None),
+        ("steamcmd", Some(false), true, Some(UnsubscribeBlock::Client)),
+        ("", Some(true), true, None),
+        ("other", Some(true), true, None),
     ] {
+        let enabled = block.is_none();
         let mut app = test_app();
         let mut scene = wall("scene", "we", 1, 0);
         scene["we_id"] = json!("42");
@@ -707,9 +705,9 @@ fn unsubscribe_connection_gate() {
             frame(&mut app, now + Duration::from_millis(frame_no * 16), 800.0, 600.0);
         }
         let panel = app.scene.render.back.as_ref().unwrap();
-        assert_eq!(panel.removal.label(), "Unsubscribe", "{backend} {connection:?}");
+        let expected = block.map_or(RemovalAction::Unsubscribe, RemovalAction::UnsubscribeBlocked);
+        assert_eq!(panel.removal, expected, "{backend} {connection:?}");
         assert_eq!(panel.removal.enabled(), enabled, "{backend} {connection:?}");
-        assert_eq!(panel.removal == RemovalAction::Unsubscribe, enabled);
         let state: Value = serde_json::from_str(&super::update::ui_state_json(&app)).unwrap();
         assert_eq!(state["card_back"]["removal"]["enabled"], enabled);
         drain_calls(&app);
@@ -735,9 +733,9 @@ fn unsubscribe_status_refresh() {
     assert_eq!(drain_calls(&app).iter().filter(|(method, _)| method == "status").count(), 1);
     let id = status_request_id(&app);
     respond(&mut app, id, json!({wall_proto::STEAM_CLIENT_AVAILABLE_FIELD: true}));
-    assert!(app.unsubscribe_available());
+    assert!(app.unsubscribe_block().is_none());
     app.handle_ipc(IpcMsg::Disconnected);
-    assert!(!app.unsubscribe_available());
+    assert!(app.unsubscribe_block().is_some());
     assert_eq!(app.daemon.steam_client_available, None);
 }
 
@@ -750,23 +748,24 @@ fn unsubscribe_ignores_old_status() {
     drain_calls(&app);
     app.refresh_unsubscribe_status();
     assert!(app.daemon.steam_refresh_needed);
-    assert!(!app.unsubscribe_available());
+    assert!(app.unsubscribe_block().is_some());
     assert!(drain_calls(&app).is_empty());
     respond(&mut app, old, json!({wall_proto::STEAM_CLIENT_AVAILABLE_FIELD: true}));
-    assert!(!app.unsubscribe_available());
+    assert!(app.unsubscribe_block().is_some());
     assert!(!app.daemon.steam_refresh_needed);
     assert_eq!(drain_calls(&app).iter().filter(|(method, _)| method == "status").count(), 1);
     let fresh = status_request_id(&app);
     respond(&mut app, fresh, json!({wall_proto::STEAM_CLIENT_AVAILABLE_FIELD: false}));
-    assert!(!app.unsubscribe_available());
+    assert!(app.unsubscribe_block().is_some());
     assert_eq!(app.daemon.steam_client_available, Some(false));
 }
 
 #[test]
-fn unsubscribe_backend_switch() {
+fn unsubscribe_method_switch() {
     let mut app = test_app();
     seed(&mut app, &[wall("scene", "we", 1, 0)]);
     steam_online(&mut app);
+    app.daemon.connected = true;
     let pick = |app: &mut App, backend: &str| {
         let _ = update(
             app,
@@ -776,13 +775,98 @@ fn unsubscribe_backend_switch() {
             )),
         );
     };
-    pick(&mut app, "steamcmd");
-    assert!(!app.unsubscribe_available());
-    assert_eq!(app.daemon.steam_client_available, None);
     drain_calls(&app);
+    pick(&mut app, "steamcmd");
+    assert!(app.unsubscribe_block().is_none());
     pick(&mut app, "steam");
-    assert!(!app.unsubscribe_available());
-    assert_eq!(drain_calls(&app).iter().filter(|(method, _)| method == "status").count(), 1);
+    assert!(app.unsubscribe_block().is_none());
+    assert!(!drain_calls(&app).iter().any(|(method, _)| method == "status"));
+}
+
+#[test]
+fn unsubscribe_blocks() {
+    use crate::frontend::scene::UnsubscribeBlock;
+    let mut app = test_app();
+    steam_online(&mut app);
+    app.daemon.connected = true;
+    assert_eq!(app.unsubscribe_block(), None);
+    app.daemon.steam_client_available = None;
+    assert_eq!(app.unsubscribe_block(), Some(UnsubscribeBlock::Unknown));
+    app.daemon.connected = false;
+    assert_eq!(app.unsubscribe_block(), Some(UnsubscribeBlock::Unknown));
+    app.daemon.connected = true;
+    app.daemon.steam_client_available = Some(false);
+    assert_eq!(app.unsubscribe_block(), Some(UnsubscribeBlock::Client));
+    app.daemon.steam_client_available = Some(true);
+    app.daemon.connected = false;
+    assert_eq!(app.unsubscribe_block(), Some(UnsubscribeBlock::Unknown));
+    app.daemon.connected = true;
+}
+
+#[test]
+fn steamcmd_unsubscribe_block() {
+    use crate::frontend::scene::UnsubscribeBlock;
+    let mut app = test_app();
+    app.config.set_key(skwd_config::keys::steam::BACKEND, json!("steamcmd"));
+    app.daemon.connected = true;
+    app.daemon.steam_client_available = Some(true);
+    assert_eq!(app.unsubscribe_block(), None);
+    app.daemon.steam_client_available = Some(false);
+    assert_eq!(app.unsubscribe_block(), Some(UnsubscribeBlock::Client));
+}
+
+#[test]
+fn pending_unsubscribe_status() {
+    let mut app = test_app();
+    let mut scene = wall("scene", "we", 1, 0);
+    scene["we_id"] = json!("42");
+    scene["steam_subscribed"] = json!(true);
+    seed(&mut app, &[scene]);
+    app.config.set_key(skwd_config::keys::steam::BACKEND, json!("steam"));
+    app.daemon.connected = true;
+    app.daemon.steam_client_available = None;
+    app.scene.viewport = (800.0, 600.0);
+    app.scene.set_visible(true);
+    app.scene.toggle_flip(0);
+    let now = Instant::now();
+    for frame_no in 0..=30 {
+        frame(&mut app, now + Duration::from_millis(frame_no * 16), 800.0, 600.0);
+    }
+    let panel = app.scene.render.back.as_ref().unwrap();
+    crate::i18n::with_language("en-US", || {
+        assert_eq!(panel.removal.label(), "Steam status unknown");
+    });
+    assert!(!panel.removal.enabled());
+    let layout = crate::frontend::ui::back_layout(panel);
+    let x = layout.actions.delete.0 + layout.actions.delete.2 / 2.0;
+    let y = layout.actions.delete.1 + layout.actions.delete.3 / 2.0;
+    drain_calls(&app);
+    let _ = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
+    assert!(!drain_calls(&app).iter().any(|(method, _)| method == "wall.remove"));
+    let (message, _) = app.runtime_state.toast.take().expect("pending toast");
+    assert_eq!(
+        message,
+        crate::i18n::tr(crate::frontend::scene::UnsubscribeBlock::Unknown.toast_key())
+    );
+}
+
+#[test]
+fn blocked_unsubscribe_toast() {
+    let mut app = test_app();
+    let mut scene = wall("scene", "we", 1, 0);
+    scene["we_id"] = json!("42");
+    scene["steam_subscribed"] = json!(true);
+    seed(&mut app, &[scene]);
+    app.daemon.connected = true;
+    app.daemon.steam_client_available = Some(false);
+    drain_calls(&app);
+    super::update::delete_wallpaper(&mut app, 0);
+    let (message, _) = app.runtime_state.toast.take().expect("reason toast");
+    assert_eq!(
+        message,
+        crate::i18n::tr(crate::frontend::scene::UnsubscribeBlock::Client.toast_key())
+    );
+    assert!(drain_calls(&app).is_empty());
 }
 
 #[test]
@@ -832,6 +916,8 @@ fn subscribed_flip_probes_steam() {
 
 #[test]
 fn removal_refreshes_subscription() {
+    use crate::frontend::scene::{RemovalAction, UnsubscribeBlock};
+
     let mut app = test_app();
     app.scene.set_visible(true);
     let mut scene = wall("42", "we", 1, 0);
@@ -866,7 +952,10 @@ fn removal_refreshes_subscription() {
     assert!(app.library_session.library.catalog().items[0].steam_subscribed);
     app.scene.toggle_flip(0);
     frame(&mut app, Instant::now() + Duration::from_secs(2), 800.0, 600.0);
-    assert_eq!(app.scene.render.back.as_ref().unwrap().removal.label(), "Unsubscribe");
+    assert_eq!(
+        app.scene.render.back.as_ref().unwrap().removal,
+        RemovalAction::UnsubscribeBlocked(UnsubscribeBlock::Unknown)
+    );
     drain_calls(&app);
     steam_online(&mut app);
     super::update::delete_wallpaper(&mut app, 0);
@@ -894,7 +983,7 @@ fn config_mode_0600() {
     use std::os::unix::fs::PermissionsExt;
     let mut app = test_app();
     app.config.save_key("wallhaven.apiKey", json!("secret"));
-    let mode = std::fs::metadata(&app.config.config_path).unwrap().permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&app.config.path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
 
@@ -978,7 +1067,7 @@ fn theme_picks_write_canonical_model() {
     assert_eq!(app.config.theme_backend(), "noctalia");
     assert_eq!(app.config.str_path(theme::AUTHORITY), "noctalia");
 
-    let text = std::fs::read_to_string(&app.config.config_path).expect("persisted config");
+    let text = std::fs::read_to_string(&app.config.path).expect("persisted config");
     let value: Value = serde_json::from_str(&text).expect("valid persisted config");
     assert_eq!(value["theme"]["policy"], "wallpaper");
     assert_eq!(value["theme"]["authority"], "noctalia");
@@ -1078,7 +1167,7 @@ fn wallpaper_profile_keeps_captured_source_and_both_variants() {
     let _ = update(&mut app, Message::Theme(ThemeMsg::SaveWallpaper));
     let _ = update(&mut app, Message::Theme(ThemeMsg::ToggleWallpaper(false)));
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     let profiles = stored["theme"]["wallpaperProfiles"].as_array().unwrap();
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0]["key"], "static:source.png");
@@ -1092,33 +1181,84 @@ fn wallpaper_profile_keeps_captured_source_and_both_variants() {
 }
 
 #[test]
-fn pinned_wallpaper_settings_restore_before_apply() {
+fn pinned_option_edits_profile() {
     use crate::frontend::theme_designer::ThemeMsg;
+    use skwd_config::keys::theme;
 
     let mut app = test_app();
     seed(&mut app, &[wall("pinned.png", "static", 1, 0)]);
-    app.scene.set_current(0, app.library_session.filtered.len());
-    app.config.save_key(skwd_config::keys::theme::MODE, json!("light"));
-    app.config.save_key(skwd_config::keys::theme::STYLE, json!("pastel"));
-
+    app.config.save_key(theme::MODE, json!("light"));
+    app.config.save_key(theme::STYLE, json!("pastel"));
     let _ = update(&mut app, Message::Theme(ThemeMsg::ToggleWallpaperSettings));
-    assert!(crate::app::update::theme::wallpaper_settings_pinned(&app));
+    let globals = skwd_config::theme_profile::snapshot(app.config.root());
 
-    let _ =
-        update(&mut app, Message::Theme(ThemeMsg::Option(skwd_config::keys::theme::MODE, "dark")));
-    assert_eq!(
-        crate::app::update::theme::selected_wallpaper_settings(&app)
-            .and_then(|settings| settings.get(skwd_config::keys::theme::MODE).cloned()),
-        Some(json!("dark"))
+    let _ = update(&mut app, Message::Theme(ThemeMsg::Option(theme::MODE, "dark")));
+
+    let settings = crate::app::update::theme::selected_wallpaper_settings(&app).unwrap();
+    assert_eq!(settings[theme::MODE], "dark");
+    assert_eq!(settings[theme::STYLE], "pastel");
+    assert_eq!(skwd_config::theme_profile::snapshot(app.config.root()), globals);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
+    assert_eq!(stored["theme"]["mode"], "light");
+}
+
+#[test]
+fn pinned_toggle_reads_profile() {
+    use crate::frontend::theme_designer::ThemeMsg;
+    use skwd_config::keys::theme;
+
+    let mut app = test_app();
+    seed(&mut app, &[wall("pinned.png", "static", 1, 0)]);
+    let key = app.library_session.library.catalog().items[0].key.clone();
+    app.config.set_key(theme::NOCTALIA_PURE_BLACK, json!(false));
+    app.config.set_key(
+        theme::WALLPAPER_PROFILES,
+        json!([{"key": key, "settingsPinned": true, "settings": {theme::NOCTALIA_PURE_BLACK: true}}]),
     );
 
-    app.config.save_key(skwd_config::keys::theme::MODE, json!("light"));
-    app.config.save_key(skwd_config::keys::theme::STYLE, json!("natural"));
-    let key = app.library_session.library.catalog().items[0].key.clone();
-    crate::app::update::theme::restore_wallpaper_settings(&mut app, &key);
+    let _ =
+        update(&mut app, Message::Theme(ThemeMsg::Option(theme::NOCTALIA_PURE_BLACK, "toggle")));
 
-    assert_eq!(app.config.str_path(skwd_config::keys::theme::MODE), "dark");
-    assert_eq!(app.config.str_path(skwd_config::keys::theme::STYLE), "pastel");
+    let settings = crate::app::update::theme::selected_wallpaper_settings(&app).unwrap();
+    assert_eq!(settings[theme::NOCTALIA_PURE_BLACK], false);
+    assert!(!app.config.flag_default_config(theme::NOCTALIA_PURE_BLACK));
+}
+
+#[test]
+fn unpinned_option_edits_global() {
+    use crate::frontend::theme_designer::ThemeMsg;
+    use skwd_config::keys::theme;
+
+    let mut app = test_app();
+    seed(&mut app, &[wall("plain.png", "static", 1, 0)]);
+    let mut expected = app.config.root().clone();
+    skwd_config::set(&mut expected, theme::STYLE, json!("pastel"));
+
+    let _ = update(&mut app, Message::Theme(ThemeMsg::Option(theme::STYLE, "pastel")));
+
+    assert_eq!(app.config.root(), &expected);
+}
+
+#[test]
+fn pinned_apply_keeps_config() {
+    use skwd_config::keys::theme;
+
+    let mut app = test_app();
+    seed(&mut app, &[wall("pinned.png", "static", 1, 0)]);
+    let key = app.library_session.library.catalog().items[0].key.clone();
+    app.config.set_key(theme::MODE, json!("light"));
+    app.config.set_key(
+        theme::WALLPAPER_PROFILES,
+        json!([{"key": key, "settingsPinned": true, "settings": {"theme.mode": "dark"}}]),
+    );
+    let before = app.config.root().clone();
+    let persisted = crate::infrastructure::config::persisted();
+
+    let _ = crate::app::helpers::apply_task(&mut app, 0);
+
+    assert!(drain_calls(&app).iter().any(|(method, _)| method == "wall.apply"));
+    assert_eq!(app.config.root(), &before);
+    assert_eq!(crate::infrastructure::config::persisted(), persisted);
 }
 
 #[test]
@@ -1143,10 +1283,8 @@ fn saving_a_theme_only_changes_the_pin_when_applied() {
         pinned[0]["settings"].as_object().unwrap().len(),
         skwd_config::theme_profile::KEYS.len()
     );
-    app.config.save_key(theme::STATIC_THEME, json!("nord"));
-    let key = app.library_session.library.catalog().items[0].key.clone();
-    crate::app::update::theme::restore_wallpaper_settings(&mut app, &key);
-    assert_eq!(app.config.str_path(theme::STATIC_THEME), "Pinned edit");
+    assert_ne!(app.config.str_path(theme::STATIC_THEME), "Pinned edit");
+    assert_ne!(app.config.str_path(theme::POLICY), "fixed");
 }
 
 #[test]
@@ -1450,4 +1588,17 @@ fn reappear_disarms_preview() {
     drain_calls(&app);
     tick_frames(&mut app, &mut now, 30);
     assert_eq!(shell_previews(&app), 0);
+}
+
+#[test]
+fn swatch_names_backend() {
+    for (backend, label) in crate::frontend::ui::THEME_BACKENDS {
+        let app = app_from(json!({"theme": {"backend": backend}}));
+        assert_eq!(app.config.theme_backend(), backend);
+        let name = crate::i18n::tr(label);
+        assert_eq!(
+            super::theme_bar::swatch_caption(&app.config),
+            crate::i18n::tr_args!("theme-bar-current", backend => name),
+        );
+    }
 }

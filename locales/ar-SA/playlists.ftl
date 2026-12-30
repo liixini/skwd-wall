@@ -98,7 +98,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = لا توجد قوائم تشغيل تطابق هذا البحث.
 playlists-picker-hint = اختر الخلفيات التي تريد تصفحها. يبقى التشغيل كما هو.
-playlists-filter-help = Filter reference
+playlists-filter-help = مرجع المرشّحات
 playlists-help-combine = افصل المرشحات بمسافات. يجب أن يتطابق كل مرشح باستثناء قواعد المجلدات: يُحتسب العنصر الموجود في أي من المجلدات المذكورة. ضع المسارات التي تحتوي على مسافات بين علامتي اقتباس.
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

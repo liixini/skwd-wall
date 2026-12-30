@@ -14,11 +14,11 @@ fn walls() -> [Value; 3] {
 fn legacy_dot_folders_migrate() {
     let mut app = test_app();
     app.config.set_key("filterBar.sticky", json!(true));
-    app.config.set_key("filterBar.last", json!({"showHiddenFolders": false, "folder": "*"}));
+    app.config.save_state("filterBar.last.showHiddenFolders", json!(false));
     seed(&mut app, &walls());
     assert_eq!(filtered_names(&app), ["a.png", "games/c.png"]);
     assert_eq!(app.library_session.library.catalog().hidden.len(), 1);
-    assert!(app.config.root()["filterBar"]["last"].get("showHiddenFolders").is_none());
+    assert!(app.config.state.hidden_folders_shown());
     let _ = update(&mut app, Message::ToggleShowHidden);
     assert_eq!(filtered_names(&app), ["a.png", ".old/b.png", "games/c.png"]);
 }
@@ -60,7 +60,7 @@ fn profile_command_scopes_launch() {
 #[test]
 fn unsticky_skips_migration() {
     let mut app = test_app();
-    app.config.set_key("filterBar.last", json!({"showHiddenFolders": false, "folder": "*"}));
+    app.config.save_state("filterBar.last.showHiddenFolders", json!(false));
     seed(&mut app, &walls());
     assert_eq!(filtered_names(&app).len(), 3);
     assert!(app.library_session.library.catalog().hidden.is_empty());

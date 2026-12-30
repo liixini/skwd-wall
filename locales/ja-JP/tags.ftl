@@ -17,7 +17,7 @@ tags-clear-count = { $count } 件をクリア
 tags-search-mode-tags = タグ
 tags-search-mode-describe = 説明で検索
 tags-search-tags-placeholder = タグとメタデータを検索…
-tags-search-range-help = 範囲: width:1920..3840 · duration:<30s · size:>=10MiB · | は OR · - は除外
+tags-search-range-help = 範囲: width:1920..3840 · duration:<30s · size:>=10MiB · f:"名前" · | は OR · - は除外
 tags-search-predicates = メタデータフィルター
 tags-search-describe-placeholder = 欲しい壁紙を説明してください…
 tags-search-model-default = SigLIP2 B/16

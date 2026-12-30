@@ -1,12 +1,13 @@
 use iced::Task;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use crate::frontend::tagcloud::TagMsg;
+
+use super::super::{App, Message};
 
 pub(super) fn set_folder(app: &mut App, folder: String) -> Task<Message> {
     app.chrome.bar.menu = None;
     app.chrome.bar.menu_scroll.snap(0.0);
-    app.library_session.playlist_filter = None;
+    app.library_session.set_playlist_filter(None);
     app.change_filters(|flt| flt.folder = if folder.is_empty() { "*".into() } else { folder });
     Task::none()
 }
@@ -113,4 +114,31 @@ pub(super) fn toggle_filter_bar(app: &mut App) -> Task<Message> {
     }
     app.chrome.set_filter_bar(!app.chrome.filter_bar_shown());
     Task::none()
+}
+
+pub(in crate::app) fn reshapes(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::SetColorFilter(_)
+            | Message::BarChoose(_)
+            | Message::SetTypeFilter(_)
+            | Message::SetFolder(_)
+            | Message::CycleFolder { .. }
+            | Message::ToggleFolder
+            | Message::ToggleShowHidden
+            | Message::SetSort(_)
+            | Message::SetOrient(_)
+            | Message::SetResolution(_)
+            | Message::ToggleFavourites
+            | Message::CycleType { .. }
+            | Message::CycleSort { .. }
+            | Message::ClearTags
+            | Message::Tag(
+                TagMsg::QueryInput(_)
+                    | TagMsg::SearchMode(_)
+                    | TagMsg::CycleSearchMode
+                    | TagMsg::CloudClick(..)
+                    | TagMsg::MatchMode(_)
+            )
+    )
 }

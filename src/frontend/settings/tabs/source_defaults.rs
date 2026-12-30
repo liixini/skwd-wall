@@ -1,6 +1,6 @@
 use crate::frontend::browser::{
     RATIOS, RESOLUTIONS, SORT_KEYS, STEAM_CATEGORIES, STEAM_RESOLUTIONS, STEAM_SORTS,
-    STEAM_TREND_DAYS, STEAM_TYPES, TOP_RANGES,
+    STEAM_TREND_DAYS, STEAM_TYPES, TOP_RANGES, TOPLIST_SORT,
 };
 use crate::frontend::ui::browser_bar::{
     steam_category_label_key, steam_resolution_label, steam_sort_label_key,
@@ -10,6 +10,25 @@ use crate::frontend::ui::browser_bar::{
 use crate::i18n::tr;
 
 use super::{Builder, keys};
+
+const TOPLIST_WORD: &str = "settings-source-sort-toplist";
+const RANGE_WORDS: [(&str, &str); 4] = [
+    ("1d", "browser-1-day"),
+    ("1w", "settings-source-range-week"),
+    ("1M", "settings-source-range-month"),
+    ("1y", "settings-source-range-year"),
+];
+
+fn sort_word(key: &str) -> &'static str {
+    if key == TOPLIST_SORT { TOPLIST_WORD } else { wallhaven_sort_label_key(key) }
+}
+
+fn range_word(key: &str) -> &'static str {
+    RANGE_WORDS
+        .iter()
+        .find(|(range, _)| *range == key)
+        .map_or_else(|| wallhaven_range_label_key(key), |(_, word)| word)
+}
 
 pub(super) fn wallhaven(builder: &mut Builder<'_>) {
     use keys::wallhaven as defaults;
@@ -22,13 +41,13 @@ pub(super) fn wallhaven(builder: &mut Builder<'_>) {
         tr("settings-source-default-sort"),
         tr("settings-source-defaults-desc"),
         defaults::DEFAULT_SORT,
-        &SORT_KEYS.map(|key| (key, tr(wallhaven_sort_label_key(key)))),
+        &SORT_KEYS.map(|key| (key, tr(sort_word(key)))),
     );
     builder.dropdown(
         tr("settings-source-default-range"),
         "",
         defaults::DEFAULT_TOP_RANGE,
-        &TOP_RANGES.map(|(key, _)| (key, tr(wallhaven_range_label_key(key)))),
+        &TOP_RANGES.map(|(key, _)| (key, tr(range_word(key)))),
     );
     for (key, label) in [
         (defaults::DEFAULT_ATLEAST, "settings-source-default-min"),

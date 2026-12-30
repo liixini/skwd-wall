@@ -1,11 +1,11 @@
-use iced::widget::{column, container, image, mouse_area, scrollable, stack, text, text_input};
+use iced::widget::{image, mouse_area, scrollable, stack, text, text_input};
 use iced::{Alignment, Background, ContentFit, Element, Length};
 
 use crate::app::Message;
 use crate::frontend::components::with_alpha;
 use crate::frontend::settings::{SettingsMsg, WeatherReviewTab};
 use crate::frontend::theme::Palette;
-use crate::frontend::ui::{TYPE_SMALL, label, row};
+use crate::frontend::ui::{TYPE_SMALL, column, container, label, row};
 use crate::i18n::{tr, tr_args};
 
 const REVIEW_WIDTH: f32 = 620.0;
@@ -257,6 +257,7 @@ pub fn layer<'a>(
             .on_input(|value| Message::Settings(SettingsMsg::WeatherReviewSearch(value)))
             .size(SEARCH_FONT * crate::frontend::ui::legible_type_scale(scale))
             .padding([ITEM_PADDING * scale, ITEM_GAP * scale])
+            .align_x(crate::frontend::ui::start())
             .style(move |_theme, _status| crate::frontend::ui::workbench_input_style(
                 palette.surface_text,
                 palette.primary

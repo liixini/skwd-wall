@@ -62,8 +62,8 @@ fn render(strand: &Strand, out: &str) {
 #[test]
 #[ignore = "manual offscreen render of the widget editor"]
 fn render_strand() {
-    let image = std::env::var(IMAGE).expect("SKWD_STRAND_IMAGE");
-    let out = std::env::var(OUT).expect("SKWD_STRAND_OUT");
+    let [image, out] = crate::infrastructure::tool_env::tool_env([IMAGE, OUT]);
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Latin);
     let mut strand = editor(&image, [1600.0, 900.0]);
     render(&strand, &format!("{out}/idle.png"));
     let id = strand.snapshot()[0].id;

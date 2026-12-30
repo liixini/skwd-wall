@@ -80,6 +80,7 @@ pub enum Trigger {
 }
 
 pub const UNBOUND: &str = "none";
+pub const SPACE: &str = "space";
 
 pub const SLOTS: usize = 2;
 
@@ -128,7 +129,7 @@ impl Trigger {
             "end" => KeyId::End,
             "pageup" => KeyId::PageUp,
             "pagedown" => KeyId::PageDown,
-            "space" => KeyId::Char(" ".to_string()),
+            SPACE => KeyId::Char(" ".to_string()),
             key if key.chars().count() == 1 => KeyId::Char(key.to_string()),
             _ => return None,
         };
@@ -183,7 +184,7 @@ impl Trigger {
                     KeyId::End => output.push_str("end"),
                     KeyId::PageUp => output.push_str("pageup"),
                     KeyId::PageDown => output.push_str("pagedown"),
-                    KeyId::Char(character) if character == " " => output.push_str("space"),
+                    KeyId::Char(character) if character == " " => output.push_str(SPACE),
                     KeyId::Char(character) => output.push_str(character),
                 }
             }

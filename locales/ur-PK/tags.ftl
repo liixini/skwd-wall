@@ -21,7 +21,7 @@ tags-clear-count = { $count } صاف کریں
 tags-search-mode-tags = ٹیگز
 tags-search-mode-describe = بیان
 tags-search-tags-placeholder = ٹیگز اور میٹا ڈیٹا تلاش کریں…
-tags-search-range-help = حدیں: width:1920..3840 · duration:<30s · size:>=10MiB · | یعنی OR · - خارج کرتا ہے
+tags-search-range-help = حدیں: width:1920..3840 · duration:<30s · size:>=10MiB · f:"name"‎ · | یعنی OR · - خارج کرتا ہے
 tags-search-predicates = میٹا ڈیٹا فلٹر
 tags-search-describe-placeholder = جو وال پیپر چاہیے اسے بیان کریں…
 tags-search-model-default = SigLIP2 B/16

@@ -139,6 +139,7 @@ pub(super) fn param_color<'a>(
     let value = current.and_then(EffectValue::as_str).unwrap_or("#000000").to_string();
     let swatch = parse_hex(&value).unwrap_or(palette.surface_variant);
     let input_palette = *palette;
+    let typed = Message::Effects(EffectsMsg::SetStr(id.clone(), String::new()));
     let input = text_input("#rrggbb", &value)
         .on_input(move |value| Message::Effects(EffectsMsg::SetStr(id.clone(), value)))
         .on_submit(Message::Effects(EffectsMsg::Preview))
@@ -163,7 +164,13 @@ pub(super) fn param_color<'a>(
                     swatch,
                     with_alpha(palette.outline, 0.58),
                 )),
-            container(input).width(Length::Fill).style(move |_| crate::frontend::ui::box_style(
+            container(crate::frontend::ui::probe::pressable(
+                input,
+                &typed,
+                crate::frontend::ui::probe::Gesture::Type
+            ))
+            .width(Length::Fill)
+            .style(move |_| crate::frontend::ui::box_style(
                 with_alpha(palette.background, 0.76),
                 with_alpha(palette.outline, 0.42),
             )),

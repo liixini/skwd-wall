@@ -59,13 +59,9 @@ settings-tab-note-sources = Elige dónde se pueden encontrar y descargar nuevos 
 
 settings-tab-note-automation = Ejecuta programaciones y comandos en torno a cambios de fondo.
 settings-tab-note-theme = Elige cómo los colores del fondo se aplican al resto del escritorio.
-settings-studio-preview = Vista previa del diseño
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Buscar ajustes
-settings-studio-title = Forma { $mode }
-settings-studio-intro = Elige una familia de diseño y luego ajusta todo el diseño o tarjetas individuales.
-settings-studio-back = < Ajustes
 settings-control-enabled = Activado
 settings-control-disabled = Desactivado
 settings-control-confirm = Confirmar { $label }
@@ -117,14 +113,12 @@ settings-place-bar = Barra y búsqueda
 settings-place-wallpapers = Fondos
 settings-place-keybinds = Atajos
 settings-place-system = Sistema
-settings-place-note-home = Cada ajuste está a una búsqueda. Los cambios se guardan al hacerlos.
 settings-place-note-bar = La barra de filtros sobre el selector y cómo empieza la búsqueda de fondos.
 settings-place-note-wallpapers = Qué muestra cada pantalla y cómo se reproduce, suena y descansa.
 settings-place-note-colours = De dónde viene el color, cómo se ve y adónde va, de arriba abajo.
 settings-place-note-library = Tus carpetas, quién ve cada una y los archivos que guarda Skwd.
 settings-place-note-automation = Lo que ocurre sin ti: rotación, horarios, inicio y tus propios comandos.
 settings-place-note-system = Rendimiento del selector, batería, idioma y ayuda.
-settings-place-index-home = Busca en todo o empieza por lo que más usas.
 settings-place-index-layout = La forma del selector, dónde se sitúa y cómo se abre.
 settings-place-index-bar = Elige filtros, opciones de búsqueda, modelos semánticos y qué paneles siguen visibles.
 settings-place-index-library = Ubicaciones, perfiles, miniaturas, cachés y recuperación.
@@ -143,3 +137,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } y { $fourth }
         [many] { $first }, { $second }, { $third } y otros
     }
+settings-studio-open = Abrir Diseño

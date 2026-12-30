@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = Save a backup of the current files, then ap
 
 settings-app-themes-custom-output-status = An existing Skwd custom output themes this app
 settings-app-themes-custom-switch = Choose Use managed theme below to switch, or leave this as it is to keep using your custom output.
+settings-app-themes-potential-conflict = Possible external colour setup
+settings-app-themes-review-action = Review changes
+settings-app-themes-confirm-desc = Skwd saves your current colour settings before applying its colours.
+settings-app-themes-keep = Keep current setup
+settings-app-themes-confirm = Use Skwd colours
+settings-app-themes-confirm-title = Use Skwd colours in { $app }?
+settings-app-themes-found-line = Found { $marker } on line { $line }.
+settings-app-themes-current-scheme = Current KDE colour scheme: { $scheme }.

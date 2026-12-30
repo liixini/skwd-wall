@@ -1,5 +1,4 @@
-#[allow(clippy::module_inception)]
-mod metrics;
+mod frames;
 mod tests;
 
-pub use metrics::*;
+pub use frames::*;

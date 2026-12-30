@@ -24,3 +24,6 @@ settings-paths-removed-excluded = Removed excluded folder { $path }
 settings-paths-watch-polling = Polling
 settings-paths-watch-error = Cannot read
 settings-paths-watch-error-note = Check that it is mounted and readable. Polling keeps retrying.
+
+settings-paths-smb-share = SMB share
+settings-paths-smb-share-desc = Mark an already-mounted SMB share for recursive scanning. Excluded folders still stay out of the library.

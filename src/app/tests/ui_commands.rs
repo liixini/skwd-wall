@@ -400,11 +400,11 @@ fn ui_commands_drive_settings_search() {
             Message::Daemon(crate::infrastructure::runtime::Wake::Command(value.to_string())),
         );
     };
-    command(&mut app, "settings-search battery");
+    command(&mut app, "settings-search volume");
     assert!(app.panels.settings.open);
     assert!(app.panels.settings.search_open);
-    assert_eq!(app.panels.settings.search_query, "battery");
-    assert!(!app.panels.settings.search_results.is_empty());
+    assert_eq!(app.panels.settings.search_query, "volume");
+    assert!(app.panels.settings.search_results.first().is_some_and(|hit| hit.studio.is_none()));
     command(&mut app, "settings-result 0");
     assert_eq!(app.panels.settings.focus, crate::frontend::settings::SettingsFocus::Controls);
     assert!(!app.panels.settings.search_open);
@@ -447,7 +447,11 @@ fn ui_state_query() {
     assert_eq!(snap["semantic"]["ranked"], 0);
     assert_eq!(snap["capturing"], false);
     assert!(snap["overlay"].is_null());
+    assert!(snap["toast"].is_null());
     assert_eq!(snap["cell"]["h"], app.scene.gp.cell_h());
+
+    app.show_toast(crate::i18n::tr("status-file-picker-unavailable"));
+    assert_eq!(state(&app)["toast"], crate::i18n::tr("status-file-picker-unavailable"));
 
     app.scene.grid_scroll(2.0);
     let snap = state(&app);
@@ -480,6 +484,31 @@ fn ui_state_query() {
     assert_eq!(got.len(), 1);
     let parsed: serde_json::Value = serde_json::from_str(&got[0]).unwrap();
     assert_eq!(parsed["overlay"], "AudioPanel");
+}
+
+#[test]
+fn ui_state_dial_glides() {
+    let mut app = test_app();
+    let walls: Vec<Value> =
+        (0..12).map(|idx| wall(&format!("w{idx:02}.png"), "static", idx, 0)).collect();
+    seed(&mut app, &walls);
+    app.scene.viewport = (1280.0, 720.0);
+    let dial = |app: &App| -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&crate::app::update::ui_state_json(app)).unwrap()
+            ["dial"]
+            .clone()
+    };
+    assert!(dial(&app).is_null());
+    let _ = update(&mut app, Message::SetViewMode(String::from("lighthouse")));
+    let mut now = Instant::now();
+    app.runtime_state.clock.pin(now);
+    tick_frames(&mut app, &mut now, 90);
+    let rest = dial(&app)["scroll"].as_f64().unwrap();
+    let _ = update(&mut app, Message::Swipe(-0.3));
+    tick_frames(&mut app, &mut now, 1);
+    let moving = dial(&app);
+    assert!(moving["scroll"].as_f64().unwrap() > rest);
+    assert!(moving["speed"].as_f64().unwrap() != 0.0);
 }
 
 #[test]
@@ -690,7 +719,7 @@ fn demo_session_transient_restores_state() {
     tick_frames(&mut app, &mut now, 60);
     cmd(&mut app, "section 1");
     assert!(app.panels.settings.open);
-    assert_eq!(app.panels.settings.tab, "colours");
+    assert_eq!(app.panels.settings.tab, "colours-palette-source");
     assert_eq!(app.panels.settings.section, 1);
     cmd(&mut app, "open theme");
     cmd(&mut app, "recolour dracula");
@@ -909,11 +938,9 @@ fn grid_card_becomes_effects_source() {
 
 #[test]
 fn demo_blur_geometry_and_cleanup() {
-    let source = std::env::temp_dir().join(format!(
-        "skwd-demo-blur-source-{}-{}.png",
-        std::process::id(),
-        TEST_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = crate::infrastructure::config::test_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("demo-blur-source.png");
     image::RgbaImage::from_pixel(32, 18, image::Rgba([40, 80, 120, 255])).save(&source).unwrap();
     let mut app = test_app();
     app.library_session.wallpaper_dir = source.parent().unwrap().to_string_lossy().into_owned();

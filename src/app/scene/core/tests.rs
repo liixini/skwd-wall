@@ -1,24 +1,53 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::contracts::picker::{LighthouseExit, LighthouseLook, LighthousePreview, LighthouseSwap};
 use crate::contracts::preview::UploadQueue;
-use crate::contracts::rendering::CHAMFER;
+use crate::contracts::rendering::{
+    BLUR, CHAMFER, Canvas, Colour, FAR, INSTANCE_FLAGS, SECTOR, SECTOR_BEND, SECTOR_INNER,
+    SECTOR_LINE, SECTOR_REACH, SECTOR_SPAN, SHARP, SHARP_LAYER, SHARP_LAYER_LIMIT, SQUEEZE_AXIS,
+    SQUEEZE_SCALE, STAND_IN, SharpPicture, Yuv,
+};
 use crate::domain::library::catalog::{Catalog, Wallpaper, WallpaperKind};
 use crate::frontend::animation::{MotionProfile, MotionTier, Spring, Tween};
+use crate::frontend::scene::crescents::CRESCENTS_SHARPEN;
 use crate::frontend::scene::layout::{
-    CardCorners, ExtraParams, GridLayout, GridParams, HexParams, Mode, SliceParams, StageParams,
+    CardBorders, CardCorners, ExtraParams, GridLayout, GridParams, HexParams, Mode, SliceParams,
+    StageParams,
 };
+use crate::frontend::scene::lighthouse::{Bend, EdgeFrame, Hub, SWAP, WAIT, Wedge};
+use crate::frontend::scene::lighthouse_exit::{self, Squeeze};
 use crate::frontend::scene::{InstanceRaw, RenderSnapshot, cell_key, sandy};
 use crate::frontend::theme::Palette;
+use crate::frontend::ui::DIAL;
 use crate::infrastructure::preview::DecodePool;
 use crate::rendering::scene::atlas::AtlasMap;
 
-use super::super::widget::{pointer_motion_changed, shimmer_eligible, sync_pointer_gate};
+use super::super::widget::{
+    LINE_PIXELS, pointer_motion_changed, shimmer_eligible, sync_pointer_gate, wheel_amount,
+    wheel_message, wheel_reaches,
+};
+use super::exit_state::{APPLY_GIVE_UP, Exit, Shot};
+use super::footage_state::Stream;
 use super::layout_helpers::{
-    NEAR_MIN_DISPLAY_W, center_layout, near_qualifies, prefetch_reach, slice_scroll_steps,
+    NEAR_MIN_DISPLAY_W, SCROLL_DECAY, center_layout, near_qualifies, prefetch_reach,
+    slice_scroll_steps,
 };
 use super::model::{RebuildCtx, SceneCore};
+use super::nest_state::Backdrop;
+use super::sharp_state::Sight;
+use super::view_lighthouse::{stamp_sector, stamp_squeeze};
+
+const TICK: Duration = Duration::from_millis(16);
+const IDLE_GAP: Duration = Duration::from_secs(1);
+const HOLD_GAP: Duration = Duration::from_millis(200);
+const HOLD_FRAMES: usize = 30;
+const SLOW_FRAME: Duration = Duration::from_millis(200);
+const STEP_EPS: f32 = 1e-4;
+const TAKES: [LighthouseExit; 3] =
+    [LighthouseExit::Lamp, LighthouseExit::Louvre, LighthouseExit::Tumblers];
 
 #[test]
 fn sandy_out_capture() {
@@ -90,6 +119,7 @@ fn test_scene(mode: Mode) -> SceneCore {
         edge_tilt: 0.0,
         visible_count: 5,
         corners: CardCorners::round(8.0),
+        borders: CardBorders::defaults(&skwd_config::borders::SLICES),
         wobble: false,
         wobble_strength: 1.0,
         parallax: false,
@@ -155,6 +185,7 @@ fn test_extra() -> ExtraParams {
             swap_style: 0.0,
             skew: 12.0,
             corners: CardCorners::default(),
+            borders: CardBorders::defaults(&skwd_config::borders::SANDY),
             edge_speed: 14.0,
             ring_size: 1.0,
             ring_spin: 1.0,
@@ -166,6 +197,26 @@ fn test_extra() -> ExtraParams {
             video_out_live: true,
         },
         hand: crate::frontend::scene::hand::HandParams::default(),
+        lighthouse: crate::frontend::scene::lighthouse::LighthouseParams {
+            edge: crate::contracts::picker::LighthouseEdge::Bottom,
+            slices: crate::contracts::picker::LighthouseSlices::Wide,
+            scroll: crate::contracts::picker::LighthouseScroll::Steps,
+            exit: crate::contracts::picker::LighthouseExit::Lamp,
+            look: crate::contracts::picker::LighthouseLook::Plain,
+            swap: crate::contracts::picker::LighthouseSwap::Classic,
+            preview: crate::contracts::picker::LighthousePreview::Selection,
+            borders: CardBorders::defaults(&skwd_config::borders::LIGHTHOUSE),
+            scale: 1.0,
+        },
+        crescents: crate::frontend::scene::crescents::CrescentsParams {
+            preview: crate::contracts::picker::LighthousePreview::Selection,
+            exit: crate::contracts::picker::CrescentsExit::Inward,
+        },
+        bias: crate::frontend::scene::bias::BiasParams {
+            swap: crate::contracts::picker::BiasSwap::Sweep,
+            exit: crate::contracts::picker::BiasExit::Pass,
+            origin: crate::contracts::picker::BiasOrigin::BottomRight,
+        },
     }
 }
 
@@ -240,13 +291,12 @@ fn one_ghost_per_cell() {
 }
 
 #[test]
-fn same_thumb_no_roll() {
+fn same_card_rolls() {
     let mut scene = test_scene(Mode::Grid);
     scene.card.filter_cache = flip_seed(2, 0, 1.0);
     scene.filter_storm(None);
-    assert_eq!(scene.flip_roll_for(0, 0.0, 120.0), 1.0);
-    assert!(scene.card.filter_old.iter().any(|(_, seed, t)| *seed == 0 && *t >= 1.0));
-    assert!(scene.flip_roll_for(99, 90.0, 120.0) < 1.0);
+    assert!(scene.flip_roll_for(0.0, 120.0) < 1.0);
+    assert!(scene.card.filter_old.iter().all(|(_, _, t)| *t < 1.0));
 }
 
 #[test]
@@ -255,7 +305,7 @@ fn mid_roll_return() {
     scene.card.filter_cache = flip_seed(2, 0, 1.0);
     scene.filter_storm(None);
     scene.card.filter_old[0].2 = 0.3;
-    let roll = scene.flip_roll_for(0, 0.0, 120.0);
+    let roll = scene.flip_roll_for(0.0, 120.0);
     assert!((roll - crate::frontend::animation::smoothstep(0.3)).abs() < 1e-6);
     assert!(scene.card.filter_old[0].2 < 1.0);
 }
@@ -265,7 +315,7 @@ fn empty_cell_wave() {
     let mut scene = test_scene(Mode::Grid);
     scene.card.filter_cache = flip_seed(3, 0, 1.0);
     scene.filter_storm(None);
-    let roll = scene.flip_roll_for(50, 700.0, 120.0);
+    let roll = scene.flip_roll_for(700.0, 120.0);
     assert!(roll < 1.0);
     assert!(scene.card.filter_in.contains_key(&cell_key(700.0, 120.0)));
     assert!(scene.filter_flip_running());
@@ -273,7 +323,7 @@ fn empty_cell_wave() {
     scene.card.filter_in.clear();
     scene.card.filter_old.clear();
     scene.card.filter_cell.clear();
-    assert_eq!(scene.flip_roll_for(51, 900.0, 500.0), 1.0);
+    assert_eq!(scene.flip_roll_for(900.0, 500.0), 1.0);
 }
 
 #[test]
@@ -625,6 +675,15 @@ fn pointer_motion_filtered() {
 }
 
 #[test]
+fn wheel_stays_over_widget() {
+    let bounds = iced::Rectangle::new(iced::Point::new(0.0, 40.0), iced::Size::new(1000.0, 700.0));
+    let over = |x, y| wheel_reaches(iced::mouse::Cursor::Available(iced::Point::new(x, y)), bounds);
+    assert!(over(500.0, 300.0));
+    assert!(!over(1100.0, 300.0));
+    assert!(!wheel_reaches(iced::mouse::Cursor::Unavailable, bounds));
+}
+
+#[test]
 fn pointer_gate_resets_baseline() {
     let mut last = None;
     let mut enabled = false;
@@ -762,6 +821,61 @@ fn sandy_flip_back_panel() {
     assert_eq!(hero.radii, [0.0; 4]);
 }
 
+#[test]
+fn back_reused_across_frames() {
+    use std::sync::Mutex;
+
+    let mut scene = test_scene(Mode::Slices);
+    scene.viewport = (1000.0, 600.0);
+    let uploads: UploadQueue = Arc::new(Mutex::new(Vec::new()));
+    let (tx, _rx) = futures_channel::mpsc::unbounded();
+    let pool = DecodePool::start(uploads.clone(), tx, 0);
+    let mut store = Catalog::default();
+    for name in ["a", "b", "c"] {
+        store.items.push(Wallpaper {
+            key: name.into(),
+            name: name.into(),
+            thumb: format!("/tmp/{name}.png"),
+            path: format!("/tmp/{name}.png"),
+            kind: WallpaperKind::Static,
+            ..Default::default()
+        });
+    }
+    let filtered: Vec<u32> = vec![0, 1, 2];
+    let pal = Palette::default();
+    let mut atlas: Option<AtlasMap> = None;
+    crate::i18n::pin_language(Some("en-US"));
+    scene.set_current(1, 3);
+    scene.toggle_flip(1);
+    let mut back = |scene: &mut SceneCore, flip: f32| {
+        scene.card.flip.snap(flip);
+        scene.rebuild(RebuildCtx {
+            catalog: &store,
+            filtered: &filtered,
+            atlas: &mut atlas,
+            pool: &pool,
+            palette: &pal,
+            uploads: &uploads,
+            hover_fades: None,
+        });
+        let panel = scene.render.back.clone().expect("back panel");
+        let layout = panel.layout.clone().expect("fitted back");
+        (panel, layout)
+    };
+    let (first, fitted) = back(&mut scene, 0.5);
+    let (second, kept) = back(&mut scene, 0.75);
+    assert!(Arc::ptr_eq(&fitted, &kept));
+    assert!(Arc::ptr_eq(&first.title, &second.title));
+    scene.viewport = (1200.0, 700.0);
+    let (resized, refitted) = back(&mut scene, 0.75);
+    assert!(!Arc::ptr_eq(&kept, &refitted));
+    crate::i18n::pin_language(Some("fr-FR"));
+    let (french, relaid) = back(&mut scene, 0.75);
+    crate::i18n::pin_language(None);
+    assert!(!Arc::ptr_eq(&refitted, &relaid));
+    assert_ne!(resized.locale, french.locale);
+}
+
 #[cfg(feature = "obs-heap")]
 #[test]
 fn settled_tick_alloc_free() {
@@ -839,6 +953,7 @@ fn animated_rebuild_allocation_measurement() {
     ];
     let selected = std::env::var("SKWD_SCENE_ALLOC_CASE").ok();
     let mut cases_run = 0usize;
+    crate::i18n::pin_language(Some("en-US"));
 
     for (mode, mode_name) in MODES {
         for action in ACTIONS {
@@ -911,11 +1026,9 @@ fn animated_rebuild_allocation_measurement() {
                 hover_fades: None,
             });
 
-            // SAFETY: `malloc_trim` accepts any non-negative padding value and does not
-            // receive or expose Rust-owned pointers. This Linux-only measurement uses
-            // zero solely to discard allocator residue before sampling process memory.
-            unsafe { libc::malloc_trim(0) };
-            let (rss_before_kib, pss_before_kib) = scene_memory_kib();
+            scene_allocation_mix_output(&mut 0, &scene.render, &palette);
+            crate::shell::trim_heap();
+            let (rss_before_kib, private_before_kib) = scene_memory_kib();
             let allocations_before =
                 crate::infrastructure::observability::allocation::thread_alloc_count();
             let frees_before =
@@ -985,10 +1098,8 @@ fn animated_rebuild_allocation_measurement() {
             let frees = crate::infrastructure::observability::allocation::thread_free_count()
                 - frees_before;
             let live_after = crate::infrastructure::observability::allocation::live_bytes();
-            // SAFETY: as above, no Rust pointer or lifetime crosses the C boundary;
-            // trimming allocator residue makes the post-workload RSS/PSS sample useful.
-            unsafe { libc::malloc_trim(0) };
-            let (rss_after_kib, pss_after_kib) = scene_memory_kib();
+            crate::shell::trim_heap();
+            let (rss_after_kib, private_after_kib) = scene_memory_kib();
             let live_delta = live_after as i64 - live_before as i64;
             println!(
                 "{}",
@@ -1006,8 +1117,8 @@ fn animated_rebuild_allocation_measurement() {
                     "maxChrome": max_chrome,
                     "rssBeforeKiB": rss_before_kib,
                     "rssAfterKiB": rss_after_kib,
-                    "pssBeforeKiB": pss_before_kib,
-                    "pssAfterKiB": pss_after_kib,
+                    "privateBeforeKiB": private_before_kib,
+                    "privateAfterKiB": private_after_kib,
                     "orderDigest": format!("{order_digest:016x}"),
                 })
             );
@@ -1034,8 +1145,8 @@ fn animated_rebuild_allocation_measurement() {
                 "{mode_name}/{action} grew RSS by more than 1 MiB"
             );
             assert!(
-                pss_after_kib.saturating_sub(pss_before_kib) <= 1024,
-                "{mode_name}/{action} grew PSS by more than 1 MiB"
+                private_after_kib.saturating_sub(private_before_kib) <= 1024,
+                "{mode_name}/{action} private memory grew"
             );
         }
     }
@@ -1084,22 +1195,22 @@ fn scene_allocation_budget(mode: &str) -> usize {
 #[cfg(all(feature = "obs-heap", target_os = "linux"))]
 fn scene_allocation_order_digest(mode: &str, action: &str) -> u64 {
     match (mode, action) {
-        ("slices", "scroll") => 0xdaa0_206a_3ccb_432b,
-        ("slices", "transition") => 0xc740_3d1f_6b13_e9e5,
-        ("slices", "flip") => 0xc61a_d6a2_30ea_7f05,
-        ("slices", "filter") => 0xeb87_030a_9235_8945,
-        ("wall", "scroll") => 0xd0e6_7049_7889_388e,
-        ("wall", "transition") => 0xda5e_8dbe_ff90_f6e5,
-        ("wall", "flip") => 0xe283_1f7b_4783_1c4d,
-        ("wall", "filter") => 0xa81c_f102_73a1_9905,
-        ("hex", "scroll") => 0xf079_3774_46fb_0447,
-        ("hex", "transition") => 0x5bca_72e3_2d14_a165,
-        ("hex", "flip") => 0x295c_b0f4_923e_00a5,
-        ("hex", "filter") => 0x9a76_b20d_b489_a235,
-        ("sandy", "scroll") => 0xef87_2dd6_79ea_5467,
-        ("sandy", "transition") => 0xd86a_87e4_eef6_57c5,
-        ("sandy", "flip") => 0x3de9_0be5_f2e1_7c55,
-        ("sandy", "filter") => 0xe571_690b_2ce5_5db5,
+        ("slices", "scroll") => 0x9913_f4aa_cb1b_c35a,
+        ("slices", "transition") => 0x2b8c_fdff_1855_f7a5,
+        ("slices", "flip") => 0x9cb6_48c0_7054_815d,
+        ("slices", "filter") => 0x2080_47aa_0294_5155,
+        ("wall", "scroll") => 0x08fd_21bf_f4fd_6ed2,
+        ("wall", "transition") => 0xeb80_b5d3_340b_f765,
+        ("wall", "flip") => 0x4cff_8a79_4c4e_2185,
+        ("wall", "filter") => 0xad73_50bb_a2f0_10e5,
+        ("hex", "scroll") => 0x66b9_38fa_f9dc_e0cd,
+        ("hex", "transition") => 0xa583_2fa7_89d0_2b25,
+        ("hex", "flip") => 0x946d_b407_c264_8de5,
+        ("hex", "filter") => 0x819c_d686_8991_2945,
+        ("sandy", "scroll") => 0x0d56_9f4c_2e89_e024,
+        ("sandy", "transition") => 0x5543_080a_2f3c_8df5,
+        ("sandy", "flip") => 0x3520_1d99_751d_c3c5,
+        ("sandy", "filter") => 0x0747_1583_0a87_b3f5,
         _ => unreachable!("all measured scene actions have an ordering digest"),
     }
 }
@@ -1117,7 +1228,7 @@ fn scene_memory_kib() -> (u64, u64) {
             })
             .unwrap_or(0)
     };
-    (value("Rss:"), value("Pss:"))
+    (value("Rss:"), value("Private_Clean:") + value("Private_Dirty:"))
 }
 
 #[test]
@@ -1296,15 +1407,6 @@ fn pending_preview_deadline() {
 }
 
 #[test]
-fn sandy_preview_no_delay() {
-    let mut scene = test_scene(Mode::Sandy);
-    scene.preview_state.preview_delay_ms = 250;
-    assert_eq!(scene.preview_delay(), 0);
-    scene.mode = Mode::Slices;
-    assert_eq!(scene.preview_delay(), 250);
-}
-
-#[test]
 fn preview_disable_releases_state() {
     let mut scene = test_scene(Mode::Slices);
     scene.preview_state.pending_preview = Some((0, Instant::now()));
@@ -1319,6 +1421,184 @@ fn preview_disable_releases_state() {
     assert!(scene.preview_state.live_injected.is_none());
     assert_eq!(scene.preview_state.preview_delay_ms, 400);
     assert_eq!(scene.preview_state.live_fps, 24);
+}
+
+fn armed_card(mode: Mode) -> SceneCore {
+    let mut scene = test_scene(mode);
+    scene.camera.snap(scene.camera.target);
+    scene.preview_state.live_target = Some(3);
+    scene
+}
+
+#[test]
+fn card_plays_target() {
+    let mut scene = armed_card(Mode::Slices);
+    let started = scene.plan_card();
+    assert_eq!(started.iter().map(|stream| stream.store).collect::<Vec<_>>(), [3]);
+    assert!(scene.plan_card().is_empty());
+    assert!(scene.card_open(started[0].token));
+    assert_eq!(scene.preview_slot_idx(), None, "live before drawn");
+    assert!(scene.card_shown(started[0].token));
+    assert_eq!(scene.preview_slot_idx(), Some(3));
+    assert!(!scene.card_shown(started[0].token), "already live");
+    assert!(scene.footage_playing());
+}
+
+#[test]
+fn stopped_planes_expire() {
+    let mut scene = armed_card(Mode::Grid);
+    scene.motion.last_tick = Some(Instant::now());
+    assert!(!scene.keep_planes(), "nothing played");
+    scene.plan_card();
+    assert!(scene.keep_planes());
+    assert_eq!(scene.planes_deadline(), None);
+    scene.stop_streams();
+    assert!(scene.keep_planes(), "kept after stop");
+    let deadline = scene.planes_deadline().expect("planes deadline");
+    scene.motion.last_tick = deadline.checked_sub(TICK);
+    assert!(scene.keep_planes());
+    scene.motion.last_tick = Some(deadline);
+    assert!(!scene.keep_planes(), "released");
+    assert_eq!(scene.planes_deadline(), None);
+}
+
+#[test]
+fn teardown_drops_planes() {
+    let mut scene = armed_card(Mode::Grid);
+    scene.plan_card();
+    assert!(scene.keep_planes());
+    scene.stop_streams();
+    assert!(scene.keep_planes());
+    scene.teardown_previews();
+    assert!(!scene.keep_planes());
+}
+
+#[test]
+fn moving_card_holds_frame() {
+    let mut scene = armed_card(Mode::Grid);
+    let token = scene.plan_card()[0].token;
+    scene.card_shown(token);
+    scene.camera.v = 1.0;
+    assert!(scene.plan_card().is_empty());
+    assert!(scene.footage_tokens().is_empty());
+    assert_eq!(scene.preview_slot_idx(), Some(3));
+    scene.camera.v = 0.0;
+    assert_eq!(scene.plan_card().len(), 1);
+}
+
+#[test]
+fn failed_card_stays_still() {
+    let mut scene = armed_card(Mode::Hex);
+    let token = scene.plan_card()[0].token;
+    scene.card_ended(token);
+    assert!(scene.plan_card().is_empty());
+    assert!(!scene.card_open(token));
+    assert!(!scene.card_shown(token));
+}
+
+#[test]
+fn sandy_flight_plays() {
+    let mut scene = armed_card(Mode::Sandy);
+    scene.camera.v = 1.0;
+    assert_eq!(scene.plan_card().len(), 1);
+    scene.sandy.swirl.retarget(1.0);
+    assert!(scene.plan_card().is_empty());
+}
+
+struct Storm {
+    catalog: Catalog,
+    filtered: Vec<u32>,
+    atlas: Option<AtlasMap>,
+    pool: DecodePool,
+    palette: Palette,
+    uploads: UploadQueue,
+    now: Instant,
+}
+
+impl Storm {
+    fn new() -> Self {
+        let uploads: UploadQueue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, _rx) = futures_channel::mpsc::unbounded();
+        let mut catalog = Catalog::default();
+        for name in ["a", "b", "c"] {
+            catalog.items.push(Wallpaper {
+                key: name.into(),
+                path: format!("/{name}.mp4"),
+                kind: WallpaperKind::Video,
+                ..Default::default()
+            });
+        }
+        Self {
+            catalog,
+            filtered: vec![0, 1, 2],
+            atlas: Some(AtlasMap::new(3)),
+            pool: DecodePool::start(uploads.clone(), tx, 0),
+            palette: Palette::default(),
+            uploads,
+            now: Instant::now(),
+        }
+    }
+
+    fn tick(&mut self, scene: &mut SceneCore) {
+        self.now += Duration::from_millis(16);
+        scene.tick(
+            self.now,
+            RebuildCtx {
+                catalog: &self.catalog,
+                filtered: &self.filtered,
+                atlas: &mut self.atlas,
+                pool: &self.pool,
+                palette: &self.palette,
+                uploads: &self.uploads,
+                hover_fades: None,
+            },
+        );
+    }
+}
+
+fn storm_scene(outgoing_live: bool, storm: &mut Storm) -> (SceneCore, u64) {
+    let mut scene = test_scene(Mode::Sandy);
+    scene.preview_state.preview_delay_ms = 0;
+    scene.xp.sandy.video_out_live = outgoing_live;
+    scene.xp_target.sandy.video_out_live = outgoing_live;
+    scene.motion.entrance.snap(1.0);
+    scene.motion.visibility.snap(1.0);
+    scene.user_engaged = true;
+    scene.set_current(1, 3);
+    storm.tick(&mut scene);
+    while !scene.sandy.prog.settled() {
+        storm.tick(&mut scene);
+    }
+    let token = scene.plan_card()[0].token;
+    assert!(scene.card_shown(token));
+    scene.set_current(2, 3);
+    storm.tick(&mut scene);
+    (scene, token)
+}
+
+#[test]
+fn outgoing_keeps_playing() {
+    let mut storm = Storm::new();
+    let (mut scene, token) = storm_scene(true, &mut storm);
+    assert_eq!(scene.outgoing_token(), Some(token));
+    let incoming = scene.plan_card();
+    assert_eq!(incoming.iter().map(|stream| stream.store).collect::<Vec<_>>(), [2]);
+    assert_eq!(scene.footage_tokens(), [incoming[0].token, token]);
+    while !scene.sandy.prog.settled() {
+        storm.tick(&mut scene);
+    }
+    storm.tick(&mut scene);
+    assert_eq!(scene.outgoing_token(), None);
+    assert_eq!(scene.footage_tokens(), [incoming[0].token]);
+}
+
+#[test]
+fn outgoing_freezes_when_off() {
+    let mut storm = Storm::new();
+    let (mut scene, _) = storm_scene(false, &mut storm);
+    assert_eq!(scene.outgoing_token(), None);
+    assert_eq!(scene.plan_card().len(), 1);
+    assert_eq!(scene.footage_tokens().len(), 1);
 }
 
 #[test]
@@ -1911,7 +2191,7 @@ fn framed_detail_source() {
     scene.set_picker_frame(Some([0.2, 0.2, 0.6, 0.6]));
     scene.natural_frame = Some(iced::Rectangle { x: 0.0, y: 0.0, width: 1000.0, height: 600.0 });
     let (x, y) = scene.picker_placement().unwrap().point(500.0, 300.0);
-    scene.open_detail(0, [x, y, 60.0, 30.0]);
+    scene.open_detail(0, Some([x, y, 60.0, 30.0]));
     for (actual, expected) in scene.card.det_src.into_iter().zip([500.0, 300.0, 60.0, 30.0]) {
         assert!((actual - expected).abs() < 0.01);
     }
@@ -1972,6 +2252,7 @@ fn base_sp() -> SliceParams {
         edge_tilt: 0.0,
         visible_count: 5,
         corners: CardCorners::default(),
+        borders: CardBorders::defaults(&skwd_config::borders::SLICES),
         wobble: false,
         wobble_strength: 1.0,
         parallax: false,
@@ -1988,7 +2269,7 @@ fn base_gp() -> GridParams {
         gap_x: 8.0,
         gap_y: 8.0,
         corners: CardCorners::round(6.0),
-        border_width: 2.0,
+        borders: CardBorders::defaults(&skwd_config::borders::GRID),
         ..GridParams::default()
     }
 }
@@ -2128,7 +2409,11 @@ fn appearance_settings_reach_render() {
     let round = rendered_scene(
         Mode::Grid,
         base_sp(),
-        GridParams { corners: CardCorners::round(18.0), border_width: 4.0, ..base_gp() },
+        GridParams {
+            corners: CardCorners::round(18.0),
+            borders: CardBorders { card: 0.0, selected: 4.0 },
+            ..base_gp()
+        },
     );
     assert!(
         max_radius(&round) >= 18.0 && max_radius(&sharp) == 0.0,
@@ -2562,7 +2847,7 @@ fn grid_thumbnail_spacing_matches_configured_gaps() {
                 scene.gp.gap_x = gap;
                 scene.gp.gap_y = gap;
                 scene.gp.corners = CardCorners::default();
-                scene.gp.border_width = border;
+                scene.gp.borders.selected = border;
                 scene.hover = hover;
                 scene.motion.entrance.snap(1.0);
                 scene.motion.visibility.snap(1.0);
@@ -2638,7 +2923,7 @@ fn hand_frames(
     frames: usize,
 ) {
     for _ in 0..frames {
-        *now += Duration::from_millis(16);
+        *now += TICK;
         scene.tick(
             *now,
             RebuildCtx {
@@ -3258,12 +3543,16 @@ fn hand_dump(scene: &SceneCore, label: &str) -> String {
             .collect();
         let _ = writeln!(out, "{label} {} {} {}", inst.misc[3], inst.misc[0], q.join(" "));
     }
+    assert!(!out.is_empty(), "no {label} cards");
     out
 }
+
+const HAND_SNAPSHOT: &str = "SKWD_HAND_SNAPSHOT";
 
 #[test]
 #[ignore = "manual geometry snapshot for the math swap"]
 fn hand_geometry_snapshot() {
+    let [path] = crate::infrastructure::tool_env::tool_env([HAND_SNAPSHOT]);
     let mut scene = hand_scene();
     let mut fixture = hand_fixture(20);
     let mut now = Instant::now();
@@ -3284,8 +3573,6 @@ fn hand_geometry_snapshot() {
     dump.push_str(&hand_dump(&scene, "flip_lift"));
     hand_frames(&mut scene, &mut fixture, &mut now, 30);
     dump.push_str(&hand_dump(&scene, "flip_land"));
-    let path =
-        std::env::var("SKWD_HAND_SNAPSHOT").unwrap_or_else(|_| "/tmp/hand-snapshot.txt".into());
     std::fs::write(&path, dump).unwrap();
 }
 
@@ -4102,10 +4389,10 @@ fn flip_times(mode: Mode, ms: f32) -> [f32; 2] {
     let mut times = [0.0; 2];
     flipping(mode, ms, |scene, tick| {
         for (leg, target) in [1.0, 0.0].into_iter().enumerate() {
-            match (mode, target > 0.5) {
-                (Mode::Grid, true) => scene.open_detail(1, [500.0, 300.0, 80.0, 60.0]),
-                (_, true) => scene.toggle_flip(1),
-                (_, false) => scene.close_flip(),
+            if target > 0.5 {
+                begin_flip(scene, mode);
+            } else {
+                scene.close_flip();
             }
             let done = |scene: &SceneCore| match mode {
                 Mode::Grid => scene.card.det_p == target,
@@ -4158,6 +4445,64 @@ fn flip_reverses_smoothly() {
             last = scene.card.flip.x;
         }
         assert!((frame_ms(frames) - MS * turned).abs() <= frame_ms(1), "{frames} frames");
+    });
+}
+
+fn begin_flip(scene: &mut SceneCore, mode: Mode) {
+    if mode == Mode::Grid {
+        scene.open_detail(1, Some([500.0, 300.0, 80.0, 60.0]));
+    } else {
+        scene.toggle_flip(1);
+    }
+}
+
+#[test]
+fn flip_waits_for_pipeline() {
+    for mode in [Mode::Slices, Mode::Depth, Mode::Sandy, Mode::Grid] {
+        flipping(mode, 300.0, |scene, tick| {
+            scene.flips.hold(true);
+            begin_flip(scene, mode);
+            for _ in 0..30 {
+                tick(scene);
+                assert!(scene.render.instances.iter().all(|inst| inst.flip[0] == 0.0), "{mode:?}");
+                assert!(scene.is_animating(), "{mode:?} stopped");
+            }
+            scene.flips.hold(false);
+            let started = (0..10).any(|_| {
+                tick(scene);
+                scene.card.flip.x > 0.0 || scene.card.det_p > 0.0
+            });
+            assert!(started, "{mode:?} never flipped");
+        });
+    }
+}
+
+#[test]
+fn started_flip_never_waits() {
+    flipping(Mode::Slices, 300.0, |scene, tick| {
+        scene.toggle_flip(1);
+        tick(scene);
+        let turned = scene.card.flip.x;
+        scene.flips.hold(true);
+        tick(scene);
+        assert!(turned > 0.0 && scene.card.flip.x > turned);
+    });
+}
+
+#[test]
+fn shaderless_flips_never_wait() {
+    flipping(Mode::Hand, 300.0, |scene, tick| {
+        scene.flips.hold(true);
+        scene.toggle_flip(1);
+        tick(scene);
+        assert!(scene.card.flip.x > 0.0);
+    });
+    flipping(Mode::Slices, 300.0, |scene, tick| {
+        scene.set_card_flip_options(300.0, false, true);
+        scene.flips.hold(true);
+        scene.toggle_flip(1);
+        tick(scene);
+        assert!(scene.card.flip.x > 0.0);
     });
 }
 
@@ -4412,4 +4757,2274 @@ fn new_scene_is_visible() {
     let scene = test_scene(Mode::Grid);
     assert!(scene.motion.entrance.settled());
     assert_eq!(scene.open_fade(), 1.0);
+}
+
+fn bordered(
+    mode: Mode,
+    borders: CardBorders,
+    setup: impl FnOnce(&mut SceneCore),
+) -> std::sync::Arc<RenderSnapshot> {
+    rendered_scene_with_setup(mode, base_sp(), base_gp(), 30, None, 0.0, |scene| {
+        scene.sp.borders = borders;
+        scene.gp.borders = borders;
+        scene.hp.borders = borders;
+        scene.xp.sandy.borders = borders;
+        scene.xp.hand.borders = borders;
+        scene.xp.collection.borders = borders;
+        scene.xp.lighthouse.borders = borders;
+        scene.xp.depth.selection_frame = true;
+        setup(scene);
+        scene.sp_target = scene.sp;
+        scene.gp_target = scene.gp;
+        scene.hp_target = scene.hp;
+        scene.xp_target = scene.xp;
+    })
+}
+
+fn strokes(snap: &RenderSnapshot) -> Vec<(f32, f32)> {
+    let mut seen: Vec<_> = snap
+        .instances
+        .iter()
+        .filter(|inst| inst.misc[0] > 0 && inst.border[3] > 0.0 && inst.params[1] > 0.0)
+        .map(|inst| (inst.params[1], inst.border[3]))
+        .collect();
+    seen.sort_by(|left, right| left.partial_cmp(right).unwrap());
+    seen.dedup();
+    seen
+}
+
+fn close(seen: &[(f32, f32)], expected: &[(f32, f32)]) -> bool {
+    seen.len() == expected.len()
+        && seen
+            .iter()
+            .zip(expected)
+            .all(|(got, want)| (got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4)
+}
+
+#[test]
+fn modes_draw_set_widths() {
+    let wide = CardBorders { card: 4.0, selected: 7.0 };
+    let looks: [(Mode, &[(f32, f32)]); 7] = [
+        (Mode::Slices, &[(4.0, 0.6), (7.0, 1.0)]),
+        (Mode::Depth, &[(4.0, 0.6), (7.0, 1.0)]),
+        (Mode::Grid, &[(4.0, 0.5)]),
+        (Mode::Hex, &[(4.0, 0.5), (7.0, 1.0)]),
+        (Mode::Sandy, &[(4.0, 0.5), (7.0, 0.7)]),
+        (Mode::Hand, &[(4.0, 0.5), (7.0, 1.0)]),
+        (Mode::Collection, &[(4.0, 0.16), (7.0, 0.85)]),
+    ];
+    for (mode, expected) in looks {
+        let seen = strokes(&bordered(mode, wide, |_| {}));
+        assert!(close(&seen, expected), "{mode:?} {seen:?}");
+    }
+}
+
+#[test]
+fn grid_frame_reaches_width() {
+    let wide = CardBorders { card: 4.0, selected: 7.0 };
+    let hovered = strokes(&bordered(Mode::Grid, wide, |scene| scene.hover = Some(1)));
+    assert!(close(&hovered, &[(4.0, 0.5), (7.0, 1.0)]), "{hovered:?}");
+    let keyed = strokes(&bordered(Mode::Grid, wide, |scene| scene.kb_nav = true));
+    assert!(close(&keyed, &[(4.0, 0.5), (7.0, 0.9)]), "{keyed:?}");
+}
+
+#[test]
+fn bare_cards_keep_hover() {
+    let bare = CardBorders { card: 0.0, selected: 7.0 };
+    let looks: [(Mode, &[(f32, f32)], &[(f32, f32)]); 4] = [
+        (Mode::Slices, &[(7.0, 1.0)], &[(1.0, 0.4), (7.0, 1.0)]),
+        (Mode::Grid, &[], &[(7.0, 1.0)]),
+        (Mode::Hex, &[(7.0, 1.0)], &[(2.0, 0.55), (7.0, 1.0)]),
+        (Mode::Sandy, &[(7.0, 0.7)], &[(2.0, 1.0), (7.0, 0.7)]),
+    ];
+    for (mode, idle, hovered) in looks {
+        let seen = strokes(&bordered(mode, bare, |_| {}));
+        assert!(close(&seen, idle), "{mode:?} idle {seen:?}");
+        let seen = strokes(&bordered(mode, bare, |scene| scene.hover = Some(1)));
+        assert!(close(&seen, hovered), "{mode:?} hover {seen:?}");
+    }
+}
+
+#[test]
+fn hand_lift_keeps_hover() {
+    let bare = CardBorders { card: 0.0, selected: 7.0 };
+    let lifted = strokes(&bordered(Mode::Hand, bare, |scene| {
+        scene.hand.lift.insert(1, Spring::for_duration_ms(1.0, 250.0));
+    }));
+    assert!(close(&lifted, &[(1.0, 0.6), (7.0, 1.0)]), "{lifted:?}");
+}
+
+#[test]
+fn sandy_hover_keeps_frame() {
+    let wide = CardBorders { card: 1.0, selected: 7.0 };
+    let seen = strokes(&bordered(Mode::Sandy, wide, |scene| scene.hover = Some(0)));
+    assert!(close(&seen, &[(1.0, 0.5), (7.0, 1.0)]), "{seen:?}");
+}
+
+#[test]
+fn sandy_pop_widens_frame() {
+    let wide = CardBorders { card: 1.0, selected: 8.0 };
+    let seen = strokes(&bordered(Mode::Sandy, wide, |scene| {
+        scene.sandy.pop = Spring::for_duration_ms(0.5, 250.0);
+    }));
+    assert!(close(&seen, &[(1.0, 0.5), (12.5, 1.0)]), "{seen:?}");
+}
+
+#[test]
+fn frameless_depth_hides_widths() {
+    let thick = CardBorders { card: 8.0, selected: 12.0 };
+    let seen = strokes(&bordered(Mode::Depth, thick, |scene| {
+        scene.xp.depth.selection_frame = false;
+        scene.hover = Some(1);
+    }));
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn thick_borders_fit_cards() {
+    let thick = CardBorders { card: 32.0, selected: 32.0 };
+    for mode in Mode::ALL {
+        let snap = bordered(mode, thick, |scene| scene.hover = Some(1));
+        let cards: Vec<_> = snap.instances.iter().filter(|inst| inst.misc[0] > 0).collect();
+        assert!(!cards.is_empty(), "{mode:?}");
+        for card in cards {
+            let room = card.rect[2].min(card.rect[3]);
+            assert!(card.params[1] < room, "{mode:?} {} in {room}", card.params[1]);
+        }
+    }
+}
+
+#[test]
+fn scene_stall_capped() {
+    let mut scene = test_scene(Mode::Slices);
+    let mut fixture = hand_fixture(4);
+    let start = Instant::now();
+    scene.scroll_vel = 10.0;
+    scene.sync_clock(Some(start));
+    scene.tick(
+        start + Duration::from_millis(200),
+        RebuildCtx {
+            catalog: &fixture.0,
+            filtered: &fixture.1,
+            atlas: &mut fixture.5,
+            pool: &fixture.3,
+            palette: &fixture.4,
+            uploads: &fixture.2,
+            hover_fades: None,
+        },
+    );
+    let capped = 10.0 * (-Duration::from_millis(50).as_secs_f32() * SCROLL_DECAY).exp();
+    assert!((scene.scroll_vel - capped).abs() < 1e-4, "{}", scene.scroll_vel);
+}
+
+fn lighthouse_scene(count: usize) -> (SceneCore, Fixture, Instant) {
+    let (mut scene, fixture, now) = settled_scene(Mode::Lighthouse, false, count, 0);
+    assert!(!scene.sharp_requests(now).is_empty());
+    (scene, fixture, now)
+}
+
+fn lighthouse_hit(scene: &SceneCore, x: f32, y: f32) -> Option<usize> {
+    scene.render.hits.iter().find(|hit| hit.contains(x, y)).map(|hit| hit.index)
+}
+
+fn dial_point(degrees: f32) -> (f32, f32) {
+    let angle = degrees.to_radians();
+    (720.0 + 400.0 * angle.sin(), 900.0 - 400.0 * angle.cos())
+}
+
+#[test]
+fn lighthouse_fills_screen() {
+    let (scene, _, _) = lighthouse_scene(24);
+    assert!(scene.render.hits.iter().all(|hit| hit.sector.is_some()));
+    for column in 0..13 {
+        for row in 0..9 {
+            let (x, y) = ((column as f32 + 0.37) * 1440.0 / 13.0, (row as f32 + 0.41) * 100.0);
+            let inside = scene.render.hits.iter().filter(|hit| hit.contains(x, y)).count();
+            assert_eq!(inside, 1, "{x} {y}");
+        }
+    }
+}
+
+#[test]
+fn lighthouse_picked_frame() {
+    let (scene, fixture, _) = lighthouse_scene(24);
+    let borders = scene.xp.lighthouse.borders;
+    let [r, g, b, _] = fixture.4.primary.into_linear();
+    let sectors: Vec<_> = scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| inst.misc[3] & crate::contracts::rendering::SECTOR != 0)
+        .collect();
+    let framed: Vec<_> = sectors.iter().filter(|inst| inst.params[1] == borders.selected).collect();
+    assert_eq!(framed.len(), 1);
+    assert_eq!(framed[0].border, [r, g, b, 1.0]);
+    assert!((framed[0].rect[0] - 720.0).abs() < 0.01);
+    assert!(
+        sectors
+            .iter()
+            .filter(|inst| inst.params[1] != borders.selected)
+            .all(|inst| inst.params[1] == borders.card * 0.5)
+    );
+}
+
+#[test]
+fn lighthouse_dim_is_linear() {
+    let (scene, fixture, _) = lighthouse_scene(24);
+    let ground = fixture.4.background;
+    let [r, g, b, _] = ground.into_linear();
+    let dimmed: Vec<_> = scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| {
+            inst.misc[3] & crate::contracts::rendering::SECTOR != 0 && inst.tint[3] > 0.0
+        })
+        .collect();
+    assert!(!dimmed.is_empty());
+    for inst in dimmed {
+        assert_eq!(inst.tint[..3], [r, g, b]);
+    }
+    assert!(r < ground.r && g < ground.g && b < ground.b);
+}
+
+fn rebuilt(scene: &mut SceneCore, fixture: &mut Fixture, anim: &str, entrance: f32) {
+    scene.set_launch_animation(anim);
+    scene.motion.entrance.snap(entrance);
+    scene.rebuild(RebuildCtx {
+        catalog: &fixture.0,
+        filtered: &fixture.1,
+        atlas: &mut fixture.5,
+        pool: &fixture.3,
+        palette: &fixture.4,
+        uploads: &fixture.2,
+        hover_fades: None,
+    });
+}
+
+fn picked_wedge(
+    scene: &mut SceneCore,
+    fixture: &mut Fixture,
+    anim: &str,
+    entrance: f32,
+) -> InstanceRaw {
+    rebuilt(scene, fixture, anim, entrance);
+    let selected = scene.xp.lighthouse.borders.selected;
+    *scene
+        .render
+        .renderer
+        .instances
+        .iter()
+        .find(|inst| {
+            inst.misc[INSTANCE_FLAGS] & crate::contracts::rendering::SECTOR != 0
+                && inst.params[1] == selected
+        })
+        .expect("picked wedge")
+}
+
+#[test]
+fn lighthouse_skips_launch() {
+    let (mut scene, mut fixture, _) = lighthouse_scene(24);
+    let rest = picked_wedge(&mut scene, &mut fixture, "none", 1.0);
+    for anim in ["rise", "zoom"] {
+        for entrance in [0.0, 0.3, 1.0] {
+            let wedge = picked_wedge(&mut scene, &mut fixture, anim, entrance);
+            assert_eq!(wedge.rect, rest.rect, "{anim} {entrance}");
+            assert_eq!(wedge.shape, rest.shape, "{anim} {entrance}");
+            assert_eq!(wedge.crop, rest.crop, "{anim} {entrance}");
+            assert_eq!(wedge.uv, rest.uv, "{anim} {entrance}");
+        }
+    }
+}
+
+#[test]
+fn lighthouse_wedge_opaque() {
+    let (mut scene, mut fixture, _) = lighthouse_scene(24);
+    rebuilt(&mut scene, &mut fixture, "rise", 0.0);
+    assert_eq!(scene.render.vis, 1.0);
+    assert_eq!(scene.motion.visibility.value(), 1.0);
+}
+
+#[test]
+fn other_modes_launch() {
+    let (mut scene, mut fixture, _) = settled_scene(Mode::Grid, false, 24, 0);
+    let first = |scene: &SceneCore| scene.render.renderer.instances[0].rect;
+    let rest = {
+        rebuilt(&mut scene, &mut fixture, "rise", 1.0);
+        first(&scene)
+    };
+    rebuilt(&mut scene, &mut fixture, "rise", 0.0);
+    assert_ne!(first(&scene), rest);
+}
+
+#[test]
+fn lighthouse_hits_resolve() {
+    let (scene, _, _) = lighthouse_scene(24);
+    assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(0));
+    let (x, y) = dial_point(30.0);
+    assert_eq!(lighthouse_hit(&scene, x, y), Some(1));
+    let (x, y) = dial_point(-30.0);
+    assert_eq!(lighthouse_hit(&scene, x, y), Some(23));
+}
+
+#[test]
+fn lighthouse_step_settles() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    scene.set_current(1, 24);
+    assert!(scene.is_animating());
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert_eq!(scene.camera.x, 0.0);
+    assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(1));
+}
+
+#[test]
+fn lighthouse_filter_settles() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.set_current(4, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    let kept: Vec<u32> = (0..24).filter(|store| store % 3 != 0).collect();
+    fixture.1.clone_from(&kept);
+    scene.reset_to_index(0, kept.len());
+    scene.filter_storm(None);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.is_animating());
+    assert_eq!(kept[scene.current], 4);
+    assert!(scene.lighthouse.entries.len() > kept.len());
+    hand_frames(&mut scene, &mut fixture, &mut now, 120);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert_eq!(scene.lighthouse.entries.len(), kept.len());
+    assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(scene.current));
+}
+
+fn swap_storm(swap: LighthouseSwap) -> (SceneCore, Fixture, Instant, Vec<u32>) {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.xp.lighthouse.swap = swap;
+    scene.xp_target.lighthouse.swap = swap;
+    scene.set_current(4, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    let kept: Vec<u32> = (0..24).filter(|store| store % 3 != 0).collect();
+    fixture.1.clone_from(&kept);
+    scene.reset_to_index(0, kept.len());
+    scene.filter_storm(None);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    (scene, fixture, now, kept)
+}
+
+fn flagged(scene: &SceneCore, flag: u32) -> Vec<&InstanceRaw> {
+    scene.render.instances.iter().filter(|inst| inst.misc[INSTANCE_FLAGS] & flag != 0).collect()
+}
+
+#[test]
+fn page_swap_settles() {
+    let (mut scene, mut fixture, mut now, kept) = swap_storm(LighthouseSwap::Page);
+    assert!(scene.is_animating());
+    assert_eq!(kept[scene.current], 4);
+    assert_eq!(scene.lighthouse.entries.len(), kept.len());
+    assert_eq!(scene.lighthouse_face(), Some((5, 24)));
+    hand_frames(&mut scene, &mut fixture, &mut now, 34);
+    assert_eq!(scene.lighthouse_face(), None);
+    hand_frames(&mut scene, &mut fixture, &mut now, 40);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(scene.lighthouse.swap.is_none());
+    assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(scene.current));
+}
+
+#[test]
+fn grow_swap_rings() {
+    let (mut scene, mut fixture, mut now, kept) = swap_storm(LighthouseSwap::Grow);
+    assert_eq!(scene.lighthouse_face(), Some((5, 24)));
+    hand_frames(&mut scene, &mut fixture, &mut now, 20);
+    let rings = scene.render.instances.iter().filter(|inst| inst.radii[0] > 0.0).count();
+    assert_eq!(rings, 1);
+    assert!(flagged(&scene, SECTOR).iter().any(|inst| inst.shape[SECTOR_INNER] > 0.0));
+    assert_eq!(scene.lighthouse_face(), None);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(scene.render.instances.iter().all(|inst| inst.radii[0] == 0.0));
+    assert_eq!(kept[scene.current], 4);
+}
+
+const FRAME_SECONDS: f32 = 0.016;
+
+#[test]
+fn swap_marks() {
+    for (swap, mark) in
+        [(LighthouseSwap::Page, SWAP.page_switch), (LighthouseSwap::Grow, SWAP.grow_switch)]
+    {
+        let (mut scene, mut fixture, mut now, _) = swap_storm(swap);
+        let seconds = SWAP.seconds(swap);
+        let mut before = 0.0;
+        while scene.lighthouse_face().is_some() {
+            before = scene.lighthouse.swap.as_ref().expect("swap").clock.x;
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        }
+        let after = scene.lighthouse.swap.as_ref().expect("swap").clock.x;
+        assert!(before < mark && mark <= after, "{swap:?} {before} {after}");
+        assert!(after - before <= FRAME_SECONDS / seconds + 1e-4, "{swap:?} {before} {after}");
+    }
+}
+
+const EPSILON_PX: f32 = 1.0;
+
+#[test]
+fn grow_ends_past_corner() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.viewport = (1920.0, 1080.0);
+    for params in [&mut scene.xp, &mut scene.xp_target] {
+        params.lighthouse.edge = crate::contracts::picker::LighthouseEdge::Left;
+        params.lighthouse.swap = LighthouseSwap::Grow;
+    }
+    let reach = |scene: &SceneCore| {
+        flagged(scene, SECTOR).iter().map(|inst| inst.shape[SECTOR_REACH]).fold(0.0, f32::max)
+    };
+    let screen = [scene.viewport.0, scene.viewport.1];
+    let frame = EdgeFrame::new(scene.xp.lighthouse.edge, screen);
+    let corner = frame.farthest(screen);
+    let hub = DIAL.reach();
+    let full = SWAP.radius(1.0, [hub, corner]);
+    assert!(full >= corner);
+    let kept: Vec<u32> = (0..24).filter(|store| store % 3 != 0).collect();
+    fixture.1.clone_from(&kept);
+    scene.reset_to_index(0, kept.len());
+    scene.filter_storm(None);
+    let mut ring = 0.0;
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    while scene.lighthouse.swap.is_some() {
+        let rings = scene.render.instances.iter().filter(|inst| inst.radii[0] > 0.0);
+        ring = rings.map(|inst| inst.radii[0] - SWAP.ring_width * 0.5).fold(ring, f32::max);
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    }
+    assert!(ring > corner, "{ring} {corner}");
+    assert!(ring <= full + EPSILON_PX, "{ring} {full}");
+    assert!(reach(&scene) >= corner);
+}
+
+#[test]
+fn whip_bends_settles() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.xp.lighthouse.look = LighthouseLook::Whip;
+    scene.xp_target.lighthouse.look = LighthouseLook::Whip;
+    scene.set_current(6, 24);
+    let mut bent = false;
+    for _ in 0..20 {
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        bent |= flagged(&scene, SECTOR).iter().any(|inst| inst.quad_w[SECTOR_BEND] != 0.0);
+    }
+    assert!(bent);
+    hand_frames(&mut scene, &mut fixture, &mut now, 120);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(flagged(&scene, SECTOR).iter().all(|inst| inst.quad_w[SECTOR_BEND] == 0.0));
+}
+
+#[test]
+fn cascade_lights_seams() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.xp.lighthouse.look = LighthouseLook::Cascade;
+    scene.xp_target.lighthouse.look = LighthouseLook::Cascade;
+    scene.set_current(6, 24);
+    let mut shone = 0;
+    for _ in 0..20 {
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        shone = shone.max(flagged(&scene, SECTOR_LINE).len());
+    }
+    assert!(shone > 0);
+    hand_frames(&mut scene, &mut fixture, &mut now, 120);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(flagged(&scene, SECTOR_LINE).is_empty());
+}
+
+#[test]
+fn lighthouse_entry_settles() {
+    let mut scene = hand_scene();
+    let mut fixture = hand_fixture(24);
+    let mut now = Instant::now();
+    hand_frames(&mut scene, &mut fixture, &mut now, 10);
+    scene.set_mode(Mode::Lighthouse);
+    hand_frames(&mut scene, &mut fixture, &mut now, 2);
+    assert!(scene.render.hits.is_empty());
+    let beam = scene.render.instances.iter().find(|inst| inst.misc[3] == 0 && inst.rect[2] < 1.0);
+    assert!(beam.is_some_and(|inst| inst.params[2] > 0.0));
+    hand_frames(&mut scene, &mut fixture, &mut now, 70);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(0));
+}
+
+fn settles(scene: &SceneCore) {
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(scene.exit_deadline().is_none());
+}
+
+fn frames_for(seconds: f32) -> usize {
+    (seconds / TICK.as_secs_f32()).ceil() as usize + 1
+}
+
+fn underlaid(scene: &SceneCore) -> bool {
+    let [vw, vh] = [scene.viewport.0, scene.viewport.1];
+    scene.render.instances.iter().any(|inst| {
+        inst.misc[INSTANCE_FLAGS] & SECTOR == 0
+            && inst.rect == [vw * 0.5, vh * 0.5, vw * 0.5, vh * 0.5]
+    })
+}
+
+#[test]
+fn exits_settle_in_time() {
+    for take in TAKES {
+        let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+        scene.xp.lighthouse.exit = take;
+        assert!(scene.begin_exit(now));
+        scene.exit_applied(now);
+        scene.exit_shot(Shot::Ready, now);
+        let timing = lighthouse_exit::timing(take);
+        hand_frames(&mut scene, &mut fixture, &mut now, frames_for(timing.windup) - 2);
+        assert_eq!(scene.exit_state(), Exit::Windup, "{take:?}");
+        assert!(underlaid(&scene), "{take:?}");
+        hand_frames(&mut scene, &mut fixture, &mut now, 2);
+        assert_eq!(scene.exit_state(), Exit::Reveal, "{take:?}");
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        assert!(!underlaid(&scene), "{take:?}");
+        hand_frames(&mut scene, &mut fixture, &mut now, frames_for(timing.reveal));
+        assert_eq!(scene.exit_state(), Exit::Due, "{take:?}");
+        assert!(scene.exit_bare());
+        assert!(scene.take_exit_hide());
+        assert!(!scene.take_exit_hide());
+        assert!(scene.exiting());
+        settles(&scene);
+    }
+}
+
+#[test]
+fn slow_exit_on_time() {
+    let frame = SLOW_FRAME.as_secs_f32();
+    for take in TAKES {
+        let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+        scene.xp.lighthouse.exit = take;
+        assert!(scene.begin_exit(now));
+        scene.exit_applied(now);
+        scene.exit_shot(Shot::Ready, now);
+        let timing = lighthouse_exit::timing(take);
+        let frames = (timing.windup / frame).ceil() + (timing.reveal / frame).ceil() + 1.0;
+        for _ in 0..frames as usize {
+            now += SLOW_FRAME.saturating_sub(TICK);
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        }
+        assert_eq!(scene.exit_state(), Exit::Due, "{take:?}");
+    }
+}
+
+fn one_step(seconds: f32) -> f32 {
+    TICK.as_secs_f32() / seconds
+}
+
+#[test]
+fn windup_clock() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    now += IDLE_GAP;
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let want = one_step(lighthouse_exit::timing(LighthouseExit::Lamp).windup);
+    assert!((scene.exit.windup.x - want).abs() < STEP_EPS, "{}", scene.exit.windup.x);
+}
+
+#[test]
+fn reveal_clock() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, HOLD_FRAMES);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    now += HOLD_GAP;
+    scene.exit_applied(now);
+    scene.exit_shot(Shot::Ready, now);
+    assert_eq!(scene.exit_state(), Exit::Reveal);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let want = one_step(lighthouse_exit::timing(LighthouseExit::Lamp).reveal);
+    assert!((scene.exit.reveal.x - want).abs() < STEP_EPS, "{}", scene.exit.reveal.x);
+}
+
+#[test]
+fn unwind_clock() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 5);
+    let wound = scene.exit.windup.x;
+    now += IDLE_GAP;
+    scene.exit_failed(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let want = one_step(lighthouse_exit::timing(LighthouseExit::Lamp).windup);
+    let unwound = wound - scene.exit.windup.x;
+    assert!((unwound - want).abs() < STEP_EPS, "{unwound}");
+}
+
+#[test]
+fn exit_hold_waits() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 30);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    let still = bytemuck::cast_slice::<_, u8>(&scene.render.instances).to_vec();
+    assert!(scene.lighthouse_dial().is_some_and(|dial| dial.wait < WAIT.delay));
+    now = scene.exit_deadline().expect("arc");
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.is_animating());
+    assert!(scene.lighthouse_dial().is_some_and(|dial| dial.wait > WAIT.delay));
+    assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.render.instances), still);
+    scene.exit_applied(now);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    scene.exit_shot(Shot::Missed, now);
+    assert_eq!(scene.exit_state(), Exit::Reveal);
+    assert_eq!(scene.lighthouse_dial().map(|dial| dial.wait), Some(0.0));
+}
+
+#[test]
+fn exit_slow_apply() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 30);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    now += Duration::from_secs(3);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    assert!(underlaid(&scene));
+    scene.exit_applied(now);
+    scene.exit_shot(Shot::Ready, now);
+    assert_eq!(scene.exit_state(), Exit::Reveal);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(!underlaid(&scene));
+}
+
+#[test]
+fn exit_gives_up() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 30);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    now = scene.exit_deadline().expect("arc");
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.exit_state(), Exit::Hold);
+    now += APPLY_GIVE_UP;
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.exit_state(), Exit::Unwind);
+    assert!(scene.take_exit_give_up());
+    assert!(!scene.take_exit_give_up());
+    hand_frames(
+        &mut scene,
+        &mut fixture,
+        &mut now,
+        frames_for(lighthouse_exit::timing(LighthouseExit::Lamp).windup) + 1,
+    );
+    assert!(!scene.exiting());
+}
+
+#[test]
+fn exit_unwinds_to_rest() {
+    for take in TAKES {
+        let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+        let rest = bytemuck::cast_slice::<_, u8>(&scene.render.instances).to_vec();
+        scene.xp.lighthouse.exit = take;
+        scene.begin_exit(now);
+        let timing = lighthouse_exit::timing(take);
+        let wound = frames_for(timing.windup) / 2;
+        hand_frames(&mut scene, &mut fixture, &mut now, wound);
+        scene.exit_failed(now);
+        assert_eq!(scene.exit_state(), Exit::Unwind, "{take:?}");
+        scene.exit_applied(now);
+        scene.exit_shot(Shot::Ready, now);
+        assert_eq!(scene.exit_state(), Exit::Unwind, "{take:?}");
+        hand_frames(&mut scene, &mut fixture, &mut now, wound + 1);
+        assert!(!scene.exiting(), "{take:?}");
+        assert!(!scene.take_exit_hide());
+        settles(&scene);
+        assert_eq!(scene.lighthouse_dial().map(|dial| dial.hub), Some(Hub::REST), "{take:?}");
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.render.instances), rest, "{take:?}");
+        assert_eq!(lighthouse_hit(&scene, 720.0, 300.0), Some(0));
+    }
+}
+
+#[test]
+fn begin_exit_once() {
+    let (mut scene, mut fixture, mut now) = lighthouse_scene(24);
+    assert!(scene.begin_exit(now));
+    hand_frames(&mut scene, &mut fixture, &mut now, 10);
+    let windup = scene.exit.windup.x;
+    assert!(!scene.begin_exit(now));
+    assert_eq!(scene.exit.windup.x, windup);
+}
+
+#[test]
+fn sector_slots() {
+    let (scene, _, _) = lighthouse_scene(24);
+    let frame = EdgeFrame::new(scene.xp.lighthouse.edge, [1440.0, 900.0]);
+    let bend = Bend { angle: 0.3, span: 900.0 };
+    let wedge = Wedge { frame, a0: -0.2, a1: 0.2, inner: 17.0, reach: 600.0, bend };
+    let mut body = InstanceRaw::default();
+    stamp_sector(&mut body, &wedge, [true; 2]);
+    stamp_squeeze(&mut body, &wedge, Squeeze { ray: 0.5, scale: 0.7 });
+    let [x, y] = frame.ray(0.5);
+    assert_eq!(body.shape[SECTOR_INNER], 17.0);
+    assert_eq!(body.radii[SECTOR_SPAN], 900.0);
+    assert_eq!(body.quad_w[SECTOR_BEND], 0.3);
+    assert_eq!(body.radii[SQUEEZE_AXIS..=SQUEEZE_AXIS + 1], [x, y]);
+    assert_eq!(body.quad_w[SQUEEZE_SCALE], 0.7);
+}
+
+#[test]
+fn exit_cancels_swap() {
+    let (mut scene, mut fixture, mut now, _) = swap_storm(LighthouseSwap::Page);
+    assert!(scene.lighthouse.swap.is_some());
+    assert!(scene.begin_exit(now));
+    assert!(scene.lighthouse.swap.is_none());
+    hand_frames(&mut scene, &mut fixture, &mut now, 5);
+    assert!(scene.lighthouse.swap.is_none());
+    assert!(scene.exiting());
+}
+
+#[test]
+fn exit_ignores_filter() {
+    let (mut scene, mut fixture, mut now) =
+        swapping_scene(LighthouseSwap::Page, LighthouseLook::Plain);
+    scene.set_current(4, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    assert!(scene.begin_exit(now));
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 3 != 0);
+    hand_frames(&mut scene, &mut fixture, &mut now, 5);
+    assert!(scene.lighthouse.swap.is_none());
+    assert!(scene.exiting());
+}
+
+#[test]
+fn exit_filter_fades() {
+    let (mut scene, mut fixture, mut now) =
+        swapping_scene(LighthouseSwap::Classic, LighthouseLook::Plain);
+    scene.set_current(4, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    assert!(scene.begin_exit(now));
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 3 != 0);
+    assert!(scene.lighthouse.swap.is_none());
+    assert!(scene.lighthouse.entries.len() > fixture.1.len());
+    assert!(scene.exiting());
+}
+
+fn exit_bends(look: LighthouseLook) -> Vec<f32> {
+    let (mut scene, mut fixture, mut now) = swapping_scene(LighthouseSwap::Classic, look);
+    scene.set_current(6, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 4);
+    assert!(scene.begin_exit(now));
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    flagged(&scene, SECTOR).iter().map(|inst| inst.quad_w[SECTOR_BEND]).collect()
+}
+
+#[test]
+fn exit_keeps_bend() {
+    let bends = exit_bends(LighthouseLook::Whip);
+    assert!(!bends.is_empty());
+    assert!(bends.iter().all(|&bend| bend != 0.0 && bend == bends[0]));
+}
+
+#[test]
+fn plain_exit_straight() {
+    let bends = exit_bends(LighthouseLook::Plain);
+    assert!(!bends.is_empty());
+    assert!(bends.iter().all(|&bend| bend == Bend::NONE.angle));
+}
+
+#[test]
+fn lock_needs_lighthouse() {
+    let (mut scene, _, _) = lighthouse_scene(24);
+    scene.exit.phase = Exit::Done;
+    assert!(scene.exiting());
+    scene.mode = Mode::Slices;
+    assert!(!scene.exiting());
+}
+
+#[test]
+fn mode_change_resets_exit() {
+    let (mut scene, _, now) = lighthouse_scene(24);
+    scene.begin_exit(now);
+    scene.set_mode(Mode::Slices);
+    assert_eq!(scene.exit_state(), Exit::Idle);
+    scene.set_mode(Mode::Lighthouse);
+    assert!(!scene.exiting());
+}
+
+#[test]
+fn exit_only_lighthouse() {
+    let mut scene = hand_scene();
+    assert!(!scene.begin_exit(Instant::now()));
+    assert!(!scene.exiting());
+}
+
+fn sharp_still(planes: Arc<Vec<u8>>) -> Yuv {
+    Yuv { size: [2, 2], colour: Colour::Bt601Limited, planes }
+}
+
+fn sharp_picture(id: u64) -> SharpPicture {
+    SharpPicture::new(id, sharp_still(Arc::new(vec![0; 6])), false)
+}
+
+fn sharp_marks(scene: &SceneCore) -> Vec<u32> {
+    scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| inst.misc[INSTANCE_FLAGS] & SHARP != 0)
+        .map(|inst| inst.quad_w[SHARP_LAYER] as u32)
+        .collect()
+}
+
+fn stepped(scene: &mut SceneCore, fixture: &mut Fixture, now: &mut Instant, idx: usize) {
+    scene.set_current(idx, fixture.1.len());
+    hand_frames(scene, fixture, now, 1);
+}
+
+const REST_FRAMES: usize = 90;
+const CROSS_FRAMES: usize = 6;
+const WARM_KEYS: usize = 20;
+
+fn fill(scene: &mut SceneCore, asks: &[(u32, u64)]) {
+    for &(store, generation) in asks {
+        assert!(scene.sharp_ready(store, generation, sharp_picture(generation)));
+    }
+}
+
+fn sharp_scene(count: usize) -> (SceneCore, Fixture, Instant, Vec<(u32, u64)>) {
+    let (mut scene, fixture, now) = settled_scene(Mode::Lighthouse, false, count, 0);
+    let asks = scene.sharp_requests(now);
+    (scene, fixture, now, asks)
+}
+
+fn shown_stores(scene: &SceneCore, fixture: &Fixture) -> Vec<u32> {
+    scene.render.hits.iter().map(|hit| fixture.1[hit.index]).collect()
+}
+
+#[test]
+fn open_asks_at_once() {
+    let mut scene = hand_scene();
+    let mut fixture = hand_fixture(24);
+    let mut now = Instant::now();
+    scene.reset_to_index(3, 24);
+    scene.set_mode(Mode::Lighthouse);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let asks = scene.sharp_requests(now);
+    assert_eq!(asks.first().map(|ask| ask.0), Some(fixture.1[3]));
+}
+
+#[test]
+fn asks_visible_pictures() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Lighthouse, false, 24, 0);
+    fixture.0.items[1].kind = WallpaperKind::We;
+    scene.release_sharp();
+    scene.sharpen_now();
+    scene.touch();
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let asks: Vec<u32> = scene.sharp_requests(now).into_iter().map(|ask| ask.0).collect();
+    let mut visible = shown_stores(&scene, &fixture);
+    visible.retain(|store| *store != fixture.1[1]);
+    let mut asked = asks.clone();
+    asked.sort_unstable();
+    visible.sort_unstable();
+    assert_eq!(asked, visible);
+    assert_eq!(asks[..2], [fixture.1[0], fixture.1[23]]);
+}
+
+#[test]
+fn steps_ask_at_once() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    stepped(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.sharp_requests(now).len(), 1);
+}
+
+#[test]
+fn landing_asked_first() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    fill(&mut scene, &asks);
+    stepped(&mut scene, &mut fixture, &mut now, 20);
+    let asked: Vec<u32> = scene.sharp_requests(now).into_iter().map(|ask| ask.0).collect();
+    assert_eq!(asked.first(), Some(&fixture.1[20]));
+    assert!(asked.len() > 1);
+}
+
+#[test]
+fn ahead_leans_forward() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(96);
+    fill(&mut scene, &asks);
+    for idx in 1..=6 {
+        stepped(&mut scene, &mut fixture, &mut now, idx);
+    }
+    let ahead = scene.take_sharp_ahead();
+    let reach = crate::frontend::scene::lighthouse::SHARPEN.reach;
+    assert_eq!(ahead.len(), reach);
+    assert!(ahead.iter().all(|store| *store as usize > scene.current), "{ahead:?}");
+}
+
+#[test]
+fn ahead_once_rested() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let ahead = scene.take_sharp_ahead();
+    let shown = shown_stores(&scene, &fixture);
+    assert_eq!(ahead.len(), 2 * crate::frontend::scene::lighthouse::SHARPEN.ahead);
+    assert!(ahead.iter().all(|store| !shown.contains(store)));
+    assert!(scene.take_sharp_ahead().is_empty());
+    stepped(&mut scene, &mut fixture, &mut now, 1);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    scene.sharp_requests(now);
+    assert!(!scene.take_sharp_ahead().is_empty());
+}
+
+#[test]
+fn step_keeps_sharp() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 15);
+    let before = sharp_marks(&scene).len();
+    assert_eq!(before, asks.len());
+    stepped(&mut scene, &mut fixture, &mut now, 1);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let entered = scene.sharp_requests(now);
+    assert_eq!(entered.len(), 1);
+    assert!(!asks.iter().any(|ask| ask.0 == entered[0].0));
+    assert_eq!(sharp_marks(&scene).len(), before - 1);
+}
+
+#[test]
+fn trim_waits_glide() {
+    use crate::frontend::scene::glide::Input;
+    let (mut scene, mut fixture, mut now) =
+        glide_scene(crate::contracts::picker::LighthouseScroll::Silk, 48);
+    let asks = scene.sharp_requests(now);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    glide_press(&mut scene, &mut fixture, &mut now, Input::Key(1.0));
+    assert!(!scene.glide_resting());
+    assert!(scene.camera.settled_with_precision(crate::frontend::scene::lighthouse::DETENT.snap));
+    now += Duration::from_secs(1);
+    scene.sharp_requests(now);
+    assert!(scene.sharp_due().is_some());
+}
+
+#[test]
+fn layers_cover_step() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    fill(&mut scene, &asks[..1]);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    scene.sharp_sized([1920, 1080]);
+    scene.sharpen_now();
+    scene.sharp_requests(now);
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.cap;
+    assert_eq!(scene.sharp_layers(), cap);
+    assert!(scene.sharp.shown.len() < cap as usize);
+}
+
+#[test]
+fn cap_evicts_oldest() {
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.cap;
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    fill(&mut scene, &asks);
+    let first = asks[asks.len() - 2].0;
+    for step in 1..=8 {
+        stepped(&mut scene, &mut fixture, &mut now, step);
+        hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+        let asked = scene.sharp_requests(now);
+        fill(&mut scene, &asked);
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        let renderer = &scene.render.renderer;
+        assert_eq!(renderer.sharp_layers, cap, "step {step}");
+        assert!(renderer.sharp.iter().all(|(slot, _)| *slot < cap), "step {step}");
+    }
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let capacity = scene.render.renderer.sharp_layers as usize;
+    assert_eq!(capacity, cap as usize);
+    assert_eq!(scene.render.renderer.sharp.len(), capacity);
+    assert_eq!(sharp_marks(&scene).len(), shown_stores(&scene, &fixture).len());
+    let held: Vec<u64> =
+        scene.render.renderer.sharp.iter().map(|(_, picture)| picture.id).collect();
+    let evicted = asks.iter().find(|ask| ask.0 == first).map(|ask| ask.1).expect("first");
+    assert!(!held.contains(&evicted));
+    let mut slots: Vec<u32> = scene.render.renderer.sharp.iter().map(|(slot, _)| *slot).collect();
+    slots.dedup();
+    assert_eq!(slots.len(), capacity);
+}
+
+#[test]
+fn loaded_fan_settles() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, asks.len());
+    assert_eq!(sharp_marks(&scene).len(), asks.len());
+    hand_frames(&mut scene, &mut fixture, &mut now, 15);
+    assert_eq!(scene.render.renderer.sharp.len(), asks.len());
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+    assert!(scene.exit_deadline().is_none());
+}
+
+#[test]
+fn stale_generation_dropped() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    let far = asks[asks.len() - 2];
+    stepped(&mut scene, &mut fixture, &mut now, 6);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    scene.sharp_requests(now);
+    assert!(!scene.sharp_wants(far.0));
+    scene.sharp_dropped(far.0, far.1, "test");
+    stepped(&mut scene, &mut fixture, &mut now, 0);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let again = scene.sharp_requests(now);
+    let fresh = again.iter().find(|ask| ask.0 == far.0).expect("asked again");
+    assert_ne!(fresh.1, far.1);
+    assert!(!scene.sharp_ready(far.0, far.1, sharp_picture(far.1)));
+    assert!(scene.sharp_ready(fresh.0, fresh.1, sharp_picture(fresh.1)));
+}
+
+#[test]
+fn inflight_not_reasked() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    let far = asks[asks.len() - 2];
+    stepped(&mut scene, &mut fixture, &mut now, 6);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    scene.sharp_requests(now);
+    stepped(&mut scene, &mut fixture, &mut now, 0);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert!(scene.sharp_requests(now).iter().all(|ask| ask.0 != far.0));
+    assert!(scene.sharp_ready(far.0, far.1, sharp_picture(far.1)));
+}
+
+#[test]
+fn loaded_not_reasked() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    scene.sharpen_now();
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.sharp_requests(now).is_empty());
+}
+
+#[test]
+fn step_asks_entered() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(48);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 15);
+    let before = shown_stores(&scene, &fixture);
+    stepped(&mut scene, &mut fixture, &mut now, 1);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let mut entered: Vec<u32> = shown_stores(&scene, &fixture);
+    entered.retain(|store| !before.contains(store));
+    let mut asked: Vec<u32> = scene.sharp_requests(now).into_iter().map(|ask| ask.0).collect();
+    asked.sort_unstable();
+    entered.sort_unstable();
+    assert_eq!(asked, entered);
+}
+
+#[test]
+fn exit_freezes_asks() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    scene.begin_exit(now);
+    let flank = asks[1];
+    assert!(!scene.sharp_wants(flank.0));
+    assert!(!scene.sharp_ready(flank.0, flank.1, sharp_picture(flank.1)));
+    assert!(scene.sharp_wants(asks[0].0));
+    assert!(scene.sharp_ready(asks[0].0, asks[0].1, sharp_picture(asks[0].1)));
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp.len(), 1);
+}
+
+#[test]
+fn exit_keeps_sharp() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 15);
+    scene.begin_exit(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, 40);
+    assert!(!sharp_marks(&scene).is_empty());
+}
+
+#[test]
+fn hide_releases_sharp() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    scene.release_while_hidden();
+    assert!(scene.sharp_loaded().is_none());
+    assert!(scene.exit_deadline().is_none());
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.render.renderer.sharp.is_empty());
+}
+
+#[test]
+fn mode_change_releases_sharp() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    scene.set_mode(Mode::Slices);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.sharp_loaded().is_none());
+    assert!(scene.render.renderer.sharp.is_empty());
+}
+
+#[test]
+fn lands_within_budget() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp.len(), asks.len());
+    let picked = scene.sharp_loaded().expect("picked");
+    assert_eq!(picked.id, asks[0].1);
+    let first = scene.render.renderer.sharp.iter().find(|(_, held)| held.id == asks[0].1);
+    assert_eq!(first.map(|(slot, _)| *slot), Some(0));
+}
+
+#[test]
+fn big_lands_singly() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    let full = Arc::new(vec![0; crate::frontend::scene::lighthouse::SHARPEN.land as usize]);
+    for &(store, generation) in &asks[..3] {
+        let picture = SharpPicture::new(generation, sharp_still(Arc::clone(&full)), false);
+        assert!(scene.sharp_ready(store, generation, picture));
+    }
+    for frame in 1..=3 {
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        assert_eq!(scene.render.renderer.sharp.len(), frame);
+    }
+}
+
+#[test]
+fn overflow_never_asked() {
+    let mut scene = test_scene(Mode::Lighthouse);
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.cap as usize;
+    let shown: Vec<u32> = (0..=cap as u32).collect();
+    let now = Instant::now();
+    let (catalog, filtered, ..) = hand_fixture(cap + 1);
+    let sight = Sight { shown: shown.clone(), seen: None, filtered: &filtered, catalog: &catalog };
+    scene.track_sharp(&sight);
+    scene.sharpen_now();
+    let asks = scene.sharp_requests(now);
+    let asked: Vec<u32> = asks.iter().map(|ask| ask.0).collect();
+    assert_eq!(asked, shown[..cap]);
+    fill(&mut scene, &asks);
+    scene.tick_sharp(0.0);
+    assert!(scene.sharp_requests(now).is_empty());
+}
+
+#[test]
+fn settled_fan_sleeps() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert!(scene.sharp_due().is_none());
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+}
+
+#[test]
+fn caps_fit_array() {
+    for mode in Mode::ALL {
+        if let Some(spec) = test_scene(mode).sharpening() {
+            assert!((1..=SHARP_LAYER_LIMIT).contains(&spec.cap), "{mode:?}");
+        }
+    }
+    let device = wgpu::Limits::downlevel_defaults().max_texture_array_layers;
+    assert!(SHARP_LAYER_LIMIT <= device);
+}
+
+#[test]
+fn layers_fixed_cap() {
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.cap;
+    for count in [2, 5, 48] {
+        let (mut scene, mut fixture, mut now, _) = sharp_scene(count);
+        scene.sharp_sized([3840, 2160]);
+        scene.sharpen_now();
+        scene.sharp_requests(now);
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        assert_eq!(scene.render.renderer.sharp_layers, cap, "{count}");
+    }
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Lighthouse, false, 2, 0);
+    fixture.0.items[1].kind = WallpaperKind::We;
+    scene.release_sharp();
+    scene.touch();
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp_layers, cap);
+    scene.set_mode(Mode::Slices);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp_layers, 0);
+}
+
+#[test]
+fn filter_keeps_layers() {
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.cap;
+    let (mut scene, mut fixture, mut now, _) = sharp_scene(3);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp_layers, cap);
+    fixture.1.truncate(1);
+    scene.touch();
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.renderer.sharp_layers, cap);
+}
+
+#[test]
+fn fold_reasks_flanks() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    scene.begin_exit(now);
+    let flank = asks[1];
+    assert!(!scene.sharp_ready(flank.0, flank.1, sharp_picture(flank.1)));
+    scene.exit_failed(now);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert!(!scene.exiting());
+    assert!(scene.sharp_requests(now).iter().any(|ask| ask.0 == flank.0));
+}
+
+struct Grey;
+
+impl crate::contracts::rendering::Planes for Grey {
+    fn size(&self) -> [u32; 2] {
+        [2, 2]
+    }
+
+    fn pixels(&self) -> crate::contracts::rendering::Pixels<'_> {
+        crate::contracts::rendering::Pixels::Memory {
+            luma: crate::contracts::rendering::Plane { bytes: &[16; 4], stride: 2 },
+            chroma: crate::contracts::rendering::Plane { bytes: &[128; 2], stride: 2 },
+        }
+    }
+
+    fn colour(&self) -> Colour {
+        Colour::Bt709Limited
+    }
+}
+
+fn footage_scene() -> (SceneCore, Fixture, Instant, Vec<(u32, u64)>) {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    for &(store, generation) in &asks {
+        scene.footage_asked(store, generation);
+    }
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    (scene, fixture, now, asks)
+}
+
+fn played(streams: &[Stream]) -> Vec<u32> {
+    streams.iter().map(|stream| stream.store).collect()
+}
+
+#[test]
+fn play_waits_for_still() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    for &(store, generation) in &asks {
+        scene.footage_asked(store, generation);
+    }
+    assert!(scene.plan_streams().is_empty());
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(played(&scene.plan_streams()), [asks[0].0]);
+}
+
+#[test]
+fn still_fades_to_live() {
+    let (mut scene, mut fixture, mut now, asks) = footage_scene();
+    let slot = |scene: &SceneCore| scene.sharp_layer(asks[0].0);
+    let before = slot(&scene);
+    let play = scene.plan_streams()[0];
+    assert_eq!(scene.footage_frame(play.token, Arc::new(Grey), 1.0), super::Landed::Live);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(slot(&scene), before);
+    assert!(scene.render.renderer.sharp.iter().all(|(held, _)| Some(*held) != before));
+    assert!(scene.render.renderer.frames.iter().any(|(held, _)| Some(*held) == before));
+    let first = scene.render.renderer.still;
+    assert!(first > 0.5 && first < 1.0, "{first}");
+    let live = Duration::from_secs_f32(crate::frontend::scene::lighthouse::SHARPEN.live);
+    let frames = live.as_millis().div_ceil(TICK.as_millis()) as usize;
+    hand_frames(&mut scene, &mut fixture, &mut now, frames - 2);
+    assert!(scene.render.renderer.still > 0.0);
+    hand_frames(&mut scene, &mut fixture, &mut now, 2);
+    assert_eq!(scene.render.renderer.still, 0.0);
+    assert!(scene.sharp_settled());
+}
+
+#[test]
+fn failed_play_stays_still() {
+    let (mut scene, _, _, asks) = footage_scene();
+    let play = scene.plan_streams()[0];
+    assert_eq!(scene.footage_frame(play.token, Arc::new(Grey), 1.0), super::Landed::Live);
+    scene.footage_ended(play.token);
+    assert!(scene.plan_streams().iter().all(|stream| stream.store != asks[0].0));
+}
+
+#[test]
+fn refused_still_plays() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    let (store, generation) = asks[0];
+    scene.footage_asked(store, generation);
+    scene.sharp_refused(store, generation);
+    let play = scene.plan_streams()[0];
+    assert_eq!(play.store, store);
+    assert_eq!(scene.footage_frame(play.token, Arc::new(Grey), 1.0), super::Landed::Fresh);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(matches!(scene.live_canvas(play.token), Some(Canvas::Layer(_))));
+}
+
+#[test]
+fn stale_frames_dropped() {
+    let (mut scene, _, _, _) = footage_scene();
+    scene.plan_streams();
+    assert_eq!(scene.footage_frame(u64::MAX, Arc::new(Grey), 1.0), super::Landed::Dropped);
+    scene.set_mode(Mode::Slices);
+    assert!(scene.footage_tokens().is_empty());
+}
+
+fn glided_footage() -> (SceneCore, Fixture, Instant) {
+    let (mut scene, mut fixture, mut now) =
+        glide_scene(crate::contracts::picker::LighthouseScroll::Silk, 48);
+    scene.preview_state.preview_delay_ms = 0;
+    answered(&mut scene, now);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    (scene, fixture, now)
+}
+
+fn answered(scene: &mut SceneCore, now: Instant) {
+    let asks = scene.sharp_requests(now);
+    for &(store, generation) in &asks {
+        scene.footage_asked(store, generation);
+    }
+    fill(scene, &asks);
+}
+
+fn press(scene: &mut SceneCore, fixture: &mut Fixture, now: &mut Instant) -> Vec<u32> {
+    use crate::frontend::scene::glide::Input;
+    scene.glide(Input::Key(1.0), *now, fixture.1.len());
+    hand_frames(scene, fixture, now, 1);
+    answered(scene, *now);
+    planned(scene)
+}
+
+fn planned(scene: &mut SceneCore) -> Vec<u32> {
+    scene.plan_streams().iter().map(|stream| stream.store).collect()
+}
+
+fn warm(scene: &mut SceneCore, fixture: &mut Fixture, now: &mut Instant) {
+    use crate::frontend::scene::glide::Input;
+    for step in [1.0, -1.0] {
+        for _ in 0..WARM_KEYS {
+            scene.glide(Input::Key(step), *now, fixture.1.len());
+            for _ in 0..REST_FRAMES {
+                hand_frames(scene, fixture, now, 1);
+                answered(scene, *now);
+                scene.plan_streams();
+            }
+        }
+    }
+}
+
+const WHOLE: [Mode; 3] = [Mode::Lighthouse, Mode::Crescents, Mode::Bias];
+const LONG_WAIT: Duration = Duration::from_millis(800);
+const HELD_FRAMES: usize = 60;
+
+fn resting_footage(mode: Mode) -> (SceneCore, Fixture, Instant) {
+    let (mut scene, mut fixture, mut now) = settled_scene(mode, true, 48, 0);
+    answered(&mut scene, now);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    (scene, fixture, now)
+}
+
+#[test]
+fn whole_modes_wait() {
+    for mode in WHOLE {
+        let (mut scene, mut fixture, mut now) = resting_footage(mode);
+        scene.set_preview_config(true, LONG_WAIT.as_millis() as u64, 24);
+        assert!(!planned(&mut scene).is_empty(), "{mode:?}");
+        let chosen = now;
+        let mut stores = step(&mut scene, &mut fixture, &mut now);
+        while stores.is_empty() {
+            assert!(now - chosen < LONG_WAIT + 3 * TICK, "{mode:?} never started");
+            assert!(scene.sharp_due().is_some(), "{mode:?}");
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+            answered(&mut scene, now);
+            stores = planned(&mut scene);
+        }
+        assert!(now - chosen >= LONG_WAIT, "{mode:?} {:?}", now - chosen);
+    }
+}
+
+#[test]
+fn applied_skips_wait() {
+    for mode in WHOLE {
+        let (mut scene, mut fixture, mut now) = resting_footage(mode);
+        scene.set_preview_config(true, LONG_WAIT.as_millis() as u64, 24);
+        planned(&mut scene);
+        assert!(step(&mut scene, &mut fixture, &mut now).is_empty(), "{mode:?}");
+        let chosen = fixture.1[scene.current];
+        scene.desktop_is(Backdrop::Applied(chosen));
+        assert_eq!(planned(&mut scene), [chosen], "{mode:?}");
+    }
+}
+
+#[test]
+fn exits_start_nothing() {
+    for mode in WHOLE {
+        let (mut scene, mut fixture, mut now) = resting_footage(mode);
+        scene.set_preview_config(true, LONG_WAIT.as_millis() as u64, 24);
+        planned(&mut scene);
+        step(&mut scene, &mut fixture, &mut now);
+        assert!(scene.begin_exit(now), "{mode:?}");
+        while scene.exit_state() != Exit::Hold {
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        }
+        hand_frames(&mut scene, &mut fixture, &mut now, HELD_FRAMES);
+        assert!(planned(&mut scene).is_empty(), "{mode:?}");
+    }
+}
+
+#[test]
+fn whole_modes_stop() {
+    for mode in WHOLE {
+        let (mut scene, _, _) = resting_footage(mode);
+        assert!(!planned(&mut scene).is_empty(), "{mode:?}");
+        scene.set_preview_config(false, 0, 24);
+        assert!(planned(&mut scene).is_empty(), "{mode:?}");
+        assert!(scene.footage_tokens().is_empty(), "{mode:?}");
+    }
+}
+
+#[test]
+fn sides_play_through() {
+    let (mut scene, mut fixture, mut now) = resting_footage(Mode::Lighthouse);
+    for params in [&mut scene.xp, &mut scene.xp_target] {
+        params.lighthouse.preview = LighthousePreview::Everything;
+    }
+    planned(&mut scene);
+    let before = open_streams(&scene);
+    step(&mut scene, &mut fixture, &mut now);
+    let kept = open_streams(&scene);
+    assert!(kept.len() > 1 && kept.iter().all(|stream| before.contains(stream)));
+}
+
+#[test]
+fn step_streams_early() {
+    let (mut scene, mut fixture, mut now) = glided_footage();
+    assert!(!press(&mut scene, &mut fixture, &mut now).is_empty());
+    assert!(!scene.glide_resting());
+}
+
+#[test]
+fn step_fades_in() {
+    let (mut scene, mut fixture, mut now) = glided_footage();
+    let store = press(&mut scene, &mut fixture, &mut now)[0];
+    let token = scene.play_token(store).unwrap();
+    assert_eq!(scene.footage_frame(token, Arc::new(Grey), 1.0), super::Landed::Live);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(!scene.glide_resting());
+    assert!(scene.render.renderer.still > 0.5, "{}", scene.render.renderer.still);
+}
+
+fn open_streams(scene: &SceneCore) -> Vec<(u32, u64)> {
+    let mut open: Vec<_> = scene
+        .footage_tokens()
+        .into_iter()
+        .filter_map(|token| scene.preview_state.streams.find(token))
+        .map(|stream| (stream.store, stream.token))
+        .collect();
+    open.sort_unstable();
+    open
+}
+
+#[test]
+fn steps_keep_sides() {
+    use crate::frontend::scene::glide::Input;
+    let (mut scene, mut fixture, mut now) = glided_footage();
+    for params in [&mut scene.xp, &mut scene.xp_target] {
+        params.lighthouse.preview = LighthousePreview::Everything;
+    }
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    answered(&mut scene, now);
+    planned(&mut scene);
+    for step in [1.0, 1.0, -1.0, -1.0, 1.0, -1.0] {
+        for token in scene.footage_tokens() {
+            scene.footage_frame(token, Arc::new(Grey), 1.0);
+        }
+        hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+        planned(&mut scene);
+        scene.glide(Input::Key(step), now, fixture.1.len());
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        answered(&mut scene, now);
+        planned(&mut scene);
+        let pressed = open_streams(&scene);
+        for _ in 0..CROSS_FRAMES {
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+            answered(&mut scene, now);
+            planned(&mut scene);
+            assert_eq!(open_streams(&scene), pressed);
+        }
+    }
+}
+
+fn stepped_footage() -> (SceneCore, Fixture, Instant) {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Crescents, true, 48, 0);
+    scene.preview_state.preview_delay_ms = 0;
+    answered(&mut scene, now);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    (scene, fixture, now)
+}
+
+fn step(scene: &mut SceneCore, fixture: &mut Fixture, now: &mut Instant) -> Vec<u32> {
+    scene.set_current((scene.current + 1) % fixture.1.len(), fixture.1.len());
+    hand_frames(scene, fixture, now, 1);
+    answered(scene, *now);
+    planned(scene)
+}
+
+#[test]
+fn crescents_streams_early() {
+    let (mut scene, mut fixture, mut now) = stepped_footage();
+    assert!(!step(&mut scene, &mut fixture, &mut now).is_empty());
+    assert!(!scene.camera_settled());
+}
+
+#[test]
+fn crescents_burst_lands_once() {
+    use crate::frontend::scene::glide::SPEED_CAP;
+    let (mut scene, mut fixture, mut now) = stepped_footage();
+    let period = Duration::from_secs_f32(1.0 / SPEED_CAP);
+    let begun = now;
+    let mut starts: Vec<u32> = Vec::new();
+    while now - begun < Duration::from_secs(1) {
+        let from = now;
+        let mut stores = step(&mut scene, &mut fixture, &mut now);
+        while now - from < period {
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+            answered(&mut scene, now);
+            stores.extend(planned(&mut scene));
+        }
+        for store in stores {
+            if starts.last() != Some(&store) {
+                starts.push(store);
+            }
+        }
+    }
+    assert!(starts.len() <= 1, "{starts:?}");
+}
+
+#[test]
+fn burst_lands_once() {
+    use crate::frontend::scene::glide::SPEED_CAP;
+    let (mut scene, mut fixture, mut now) = glided_footage();
+    warm(&mut scene, &mut fixture, &mut now);
+    let period = Duration::from_secs_f32(1.0 / SPEED_CAP);
+    let dwell = Duration::from_secs_f32(2.0 / SPEED_CAP);
+    let mut starts: Vec<u32> = Vec::new();
+    let count = |stores: Vec<u32>, starts: &mut Vec<u32>| {
+        for store in stores {
+            if starts.last() != Some(&store) {
+                starts.push(store);
+            }
+        }
+    };
+    let begun = now;
+    let mut pressed = now;
+    while now - begun < Duration::from_secs(1) {
+        let from = now;
+        pressed = now;
+        count(press(&mut scene, &mut fixture, &mut now), &mut starts);
+        while now - from < period {
+            hand_frames(&mut scene, &mut fixture, &mut now, 1);
+            answered(&mut scene, now);
+            count(planned(&mut scene), &mut starts);
+        }
+    }
+    assert!(starts.len() <= 1, "{starts:?}");
+    let landed = loop {
+        hand_frames(&mut scene, &mut fixture, &mut now, 1);
+        answered(&mut scene, now);
+        let stores = planned(&mut scene);
+        if !stores.is_empty() {
+            count(stores, &mut starts);
+            break now - pressed;
+        }
+        assert!(now - pressed < dwell + 2 * TICK, "never started");
+    };
+    assert!(landed >= dwell && landed < dwell + 2 * TICK, "{landed:?}");
+    assert!(starts.len() <= 2, "{starts:?}");
+}
+
+#[test]
+fn live_slot_for_play() {
+    let (mut scene, _, _, _) = footage_scene();
+    let play = scene.plan_streams()[0];
+    assert_eq!(scene.live_canvas(play.token), None);
+    scene.footage_frame(play.token, Arc::new(Grey), 1.0);
+    assert!(matches!(scene.live_canvas(play.token), Some(Canvas::Layer(_))));
+    assert!(scene.live_routes().is_empty());
+}
+
+fn far_thumbs(scene: &mut SceneCore, fixture: &mut Fixture) {
+    scene.touch();
+    let atlas = fixture.5.as_mut().expect("atlas");
+    for idx in 0..fixture.0.items.len() {
+        for tier in [&mut atlas.far, &mut atlas.near] {
+            tier.acquire(idx);
+            tier.mark_ready(idx);
+        }
+    }
+}
+
+fn stand_ins(scene: &SceneCore) -> (usize, usize) {
+    let pieces = scene.render.instances.iter().filter(|inst| {
+        inst.misc[INSTANCE_FLAGS] & SECTOR != 0 && inst.misc[INSTANCE_FLAGS] & SECTOR_LINE == 0
+    });
+    pieces.fold((0, 0), |(blurred, sharp), inst| {
+        let shown = inst.misc[INSTANCE_FLAGS] & SHARP != 0;
+        (blurred + usize::from(inst.flip[BLUR] > 0.0), sharp + usize::from(shown))
+    })
+}
+
+#[test]
+fn stand_in_until_still() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    far_thumbs(&mut scene, &mut fixture);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let (blurred, sharp) = stand_ins(&scene);
+    assert!(blurred > 0, "no stand-in");
+    assert_eq!(sharp, 0);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert_eq!(stand_ins(&scene), (0, asks.len()));
+}
+
+#[test]
+fn stand_in_reads_far() {
+    let (mut scene, mut fixture, mut now, _) = sharp_scene(24);
+    far_thumbs(&mut scene, &mut fixture);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let standing: Vec<_> = scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| inst.misc[INSTANCE_FLAGS] & STAND_IN != 0)
+        .collect();
+    assert!(!standing.is_empty());
+    assert!(standing.iter().all(|inst| inst.misc[0] == FAR));
+}
+
+#[test]
+fn still_cuts_in() {
+    let (mut scene, mut fixture, mut now, asks) = sharp_scene(24);
+    let stand_in = crate::frontend::scene::lighthouse::SHARPEN.stand_in;
+    far_thumbs(&mut scene, &mut fixture);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let first = |scene: &SceneCore| {
+        let piece = scene.render.instances.iter().find(|inst| {
+            inst.misc[INSTANCE_FLAGS] & SECTOR != 0 && inst.misc[INSTANCE_FLAGS] & SECTOR_LINE == 0
+        });
+        piece.map(|inst| (inst.misc[INSTANCE_FLAGS] & SHARP != 0, inst.flip[BLUR]))
+    };
+    assert_eq!(first(&scene), Some((false, stand_in)));
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(first(&scene), Some((true, 0.0)));
+}
+
+#[test]
+fn bare_scene_stays_plain() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Lighthouse, false, 24, 0);
+    for item in &mut fixture.0.items {
+        item.kind = WallpaperKind::We;
+    }
+    scene.release_sharp();
+    scene.touch();
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(stand_ins(&scene), (0, 0));
+}
+
+fn everything_scene() -> (SceneCore, Vec<(u32, u64)>) {
+    let (mut scene, _, _, asks) = footage_scene();
+    for params in [&mut scene.xp, &mut scene.xp_target] {
+        params.lighthouse.preview = LighthousePreview::Everything;
+    }
+    (scene, asks)
+}
+
+#[test]
+fn everything_plays_nearest() {
+    let (mut scene, asks) = everything_scene();
+    let shown: Vec<u32> = asks.iter().map(|ask| ask.0).collect();
+    let cap = crate::frontend::scene::lighthouse::SHARPEN.streams;
+    assert_eq!(played(&scene.plan_streams()), shown[..cap]);
+    assert!(scene.plan_streams().is_empty());
+}
+
+#[test]
+fn everything_routes_sides() {
+    let (mut scene, asks) = everything_scene();
+    scene.plan_streams();
+    for token in scene.footage_tokens() {
+        scene.footage_frame(token, Arc::new(Grey), 1.0);
+    }
+    let routes = scene.live_routes();
+    assert_eq!(routes.len(), crate::frontend::scene::lighthouse::SHARPEN.streams);
+    let picked = scene.preview_state.streams.find(routes[0].0).map(|stream| stream.store);
+    assert_eq!(picked, Some(asks[0].0));
+    assert!(matches!(routes[0].1, Canvas::Layer(_)));
+    assert!(routes[1..].iter().all(|(_, canvas)| matches!(canvas, Canvas::Bake(_))));
+}
+
+const GLIDES: [crate::contracts::picker::LighthouseScroll; 3] = [
+    crate::contracts::picker::LighthouseScroll::Silk,
+    crate::contracts::picker::LighthouseScroll::Coast,
+    crate::contracts::picker::LighthouseScroll::Cog,
+];
+
+fn glide_scene(
+    scroll: crate::contracts::picker::LighthouseScroll,
+    count: usize,
+) -> (SceneCore, Fixture, Instant) {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Lighthouse, false, count, 0);
+    scene.xp.lighthouse.scroll = scroll;
+    scene.xp_target.lighthouse.scroll = scroll;
+    hand_frames(&mut scene, &mut fixture, &mut now, 2);
+    (scene, fixture, now)
+}
+
+fn glide_press(
+    scene: &mut SceneCore,
+    fixture: &mut Fixture,
+    now: &mut Instant,
+    input: crate::frontend::scene::glide::Input,
+) {
+    scene.glide(input, *now, fixture.1.len());
+    hand_frames(scene, fixture, now, 1);
+}
+
+fn dial_rests(scene: &SceneCore) {
+    let picked = scene.picked_entry().unwrap();
+    let centre = crate::frontend::scene::lighthouse::centre(&scene.lighthouse.weights(), picked);
+    assert_eq!(scene.lighthouse.scroll, centre);
+    assert_eq!(scene.camera.x, 0.0);
+    assert!(scene.lighthouse_reason().is_none(), "{:?}", scene.lighthouse_reason());
+}
+
+#[test]
+fn glide_lands_counted() {
+    use crate::frontend::scene::glide::Input;
+    for scroll in GLIDES {
+        let (mut scene, mut fixture, mut now) = glide_scene(scroll, 24);
+        for _ in 0..3 {
+            glide_press(&mut scene, &mut fixture, &mut now, Input::Key(1.0));
+            hand_frames(&mut scene, &mut fixture, &mut now, 18);
+        }
+        hand_frames(&mut scene, &mut fixture, &mut now, 60);
+        assert_eq!(scene.current, 3, "{scroll:?}");
+        dial_rests(&scene);
+        assert!(!scene.is_animating(), "{scroll:?} {}", scene.anim_reason());
+    }
+}
+
+#[test]
+fn glide_picks_passing() {
+    use crate::frontend::scene::glide::Input;
+    let (mut scene, mut fixture, mut now) =
+        glide_scene(crate::contracts::picker::LighthouseScroll::Silk, 24);
+    glide_press(&mut scene, &mut fixture, &mut now, Input::Key(1.0));
+    let mut seen = vec![scene.current];
+    for _ in 0..40 {
+        glide_press(&mut scene, &mut fixture, &mut now, Input::Repeat(1.0));
+        let picked = scene.picked_entry().unwrap();
+        let centre =
+            crate::frontend::scene::lighthouse::centre(&scene.lighthouse.weights(), picked);
+        assert!((scene.lighthouse.scroll - centre).abs() <= 0.5);
+        if seen.last() != Some(&scene.current) {
+            seen.push(scene.current);
+        }
+    }
+    glide_press(&mut scene, &mut fixture, &mut now, Input::Up);
+    hand_frames(&mut scene, &mut fixture, &mut now, 90);
+    assert!(seen.len() > 4, "{seen:?}");
+    assert!(seen.windows(2).all(|pair| pair[1] == pair[0] + 1), "{seen:?}");
+    dial_rests(&scene);
+}
+
+#[test]
+fn glide_loop_closed() {
+    use crate::frontend::scene::glide::Input;
+    for scroll in GLIDES {
+        let (mut scene, mut fixture, mut now) = glide_scene(scroll, 12);
+        glide_press(&mut scene, &mut fixture, &mut now, Input::Key(-1.0));
+        hand_frames(&mut scene, &mut fixture, &mut now, 90);
+        assert_eq!(scene.current, 11, "{scroll:?}");
+        dial_rests(&scene);
+    }
+}
+
+#[test]
+fn click_folds_glide() {
+    use crate::frontend::scene::glide::Input;
+    let (mut scene, mut fixture, mut now) =
+        glide_scene(crate::contracts::picker::LighthouseScroll::Coast, 24);
+    glide_press(&mut scene, &mut fixture, &mut now, Input::Touch(0.3));
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_ne!(scene.glide_offset(), 0.0);
+    let before = centre_of(&scene, scene.current) + scene.camera.x + scene.glide_offset();
+    scene.set_current(5, 24);
+    assert!(scene.lighthouse.glide.is_none());
+    let after = centre_of(&scene, 5) + scene.camera.x;
+    assert!(crate::frontend::nav::wrap(after - before, 24.0).abs() < 1e-4);
+    hand_frames(&mut scene, &mut fixture, &mut now, 120);
+    assert_eq!(scene.current, 5);
+    dial_rests(&scene);
+}
+
+fn centre_of(scene: &SceneCore, filtered: usize) -> f32 {
+    let entry = scene.lighthouse.entry_of(filtered).unwrap();
+    crate::frontend::scene::lighthouse::centre(&scene.lighthouse.weights(), entry)
+}
+
+#[test]
+fn steps_skip_glide() {
+    let (mut scene, mut fixture, mut now) =
+        glide_scene(crate::contracts::picker::LighthouseScroll::Steps, 24);
+    assert!(!scene.lighthouse_glides());
+    scene.glide(crate::frontend::scene::glide::Input::Key(1.0), now, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 30);
+    assert!(scene.lighthouse.glide.is_none());
+    assert_eq!(scene.current, 0);
+}
+
+#[test]
+fn switch_drops_glide() {
+    use crate::contracts::picker::LighthouseScroll;
+    use crate::frontend::scene::glide::Input;
+    let (mut scene, mut fixture, mut now) = glide_scene(LighthouseScroll::Silk, 24);
+    glide_press(&mut scene, &mut fixture, &mut now, Input::Key(1.0));
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.glide_offset() > 0.0 && scene.glide_offset() < 0.5);
+    scene.xp.lighthouse.scroll = LighthouseScroll::Steps;
+    scene.xp_target.lighthouse.scroll = LighthouseScroll::Steps;
+    hand_frames(&mut scene, &mut fixture, &mut now, 120);
+    assert!(scene.lighthouse.glide.is_none());
+    assert_eq!(scene.current, 0);
+    dial_rests(&scene);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+}
+
+const FLING_FRAMES: usize = 10;
+const FLING_STEP: f32 = 0.3;
+const GLIDE_SETTLE: usize = 150;
+const FRAME_REACH: f32 = 0.65;
+
+#[test]
+fn glide_tiny_lists() {
+    use crate::frontend::scene::glide::Input;
+    for scroll in GLIDES {
+        for count in [1, 2] {
+            let (mut scene, mut fixture, mut now) = glide_scene(scroll, count);
+            let mut last = scene.lighthouse.scroll;
+            for frame in 0..FLING_FRAMES + GLIDE_SETTLE {
+                if frame < FLING_FRAMES {
+                    scene.glide(Input::Touch(FLING_STEP), now, count);
+                }
+                hand_frames(&mut scene, &mut fixture, &mut now, 1);
+                let moved =
+                    crate::frontend::nav::wrap(scene.lighthouse.scroll - last, count as f32);
+                assert!(moved.abs() <= FRAME_REACH, "{scroll:?} {count} {moved}");
+                assert!(scene.current < count, "{scroll:?} {count}");
+                last = scene.lighthouse.scroll;
+            }
+            dial_rests(&scene);
+        }
+    }
+}
+
+#[test]
+fn lift_passes_echo_filter() {
+    use crate::app::Message;
+    use iced::mouse::ScrollDelta;
+    let _wheel = crate::frontend::components::wheel_test_guard();
+    let notch = ScrollDelta::Lines { x: 0.0, y: -1.0 };
+    let echo = ScrollDelta::Pixels { x: 0.0, y: -15.0 };
+    assert!(matches!(wheel_message(&notch), Some(Message::Wheel(_))));
+    assert!(wheel_message(&echo).is_none());
+    let lift = crate::frontend::components::FINGER_LIFT;
+    assert!(matches!(wheel_message(&lift), Some(Message::Lift)));
+    assert_eq!(wheel_amount(&lift), 0.0);
+}
+
+#[test]
+fn diagonal_swipe_locks() {
+    use crate::app::Message;
+    use iced::mouse::ScrollDelta;
+    let _wheel = crate::frontend::components::wheel_test_guard();
+    let swipe = |x, y| wheel_message(&ScrollDelta::Pixels { x, y });
+    assert!(matches!(swipe(0.0, LINE_PIXELS), Some(Message::Swipe(_))));
+    assert!(swipe(LINE_PIXELS, 0.0).is_none());
+    assert!(matches!(swipe(LINE_PIXELS, LINE_PIXELS), Some(Message::Swipe(_))));
+    let lift = crate::frontend::components::FINGER_LIFT;
+    assert!(matches!(wheel_message(&lift), Some(Message::Lift)));
+    assert!(matches!(swipe(LINE_PIXELS, 0.0), Some(Message::Swipe(_))));
+    assert!(swipe(0.0, LINE_PIXELS).is_none());
+}
+
+#[test]
+fn pixels_become_lines() {
+    let pixels = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: LINE_PIXELS * 1.5 };
+    assert_eq!(wheel_amount(&pixels), 1.5);
+    assert_eq!(wheel_amount(&iced::mouse::ScrollDelta::Lines { x: 0.0, y: 2.0 }), 2.0);
+}
+
+fn swapping_scene(swap: LighthouseSwap, look: LighthouseLook) -> (SceneCore, Fixture, Instant) {
+    let (mut scene, fixture, now) = lighthouse_scene(24);
+    for params in [&mut scene.xp, &mut scene.xp_target] {
+        params.lighthouse.swap = swap;
+        params.lighthouse.look = look;
+    }
+    (scene, fixture, now)
+}
+
+fn narrow(
+    scene: &mut SceneCore,
+    fixture: &mut Fixture,
+    now: &mut Instant,
+    keep: impl Fn(u32) -> bool,
+) {
+    let kept: Vec<u32> = fixture.1.iter().copied().filter(|&store| keep(store)).collect();
+    fixture.1.clone_from(&kept);
+    scene.reset_to_index(0, kept.len());
+    scene.filter_storm(None);
+    hand_frames(scene, fixture, now, 1);
+}
+
+#[test]
+fn swap_holds_old_centre() {
+    for swap in [LighthouseSwap::Page, LighthouseSwap::Grow] {
+        let (mut scene, mut fixture, mut now) = swapping_scene(swap, LighthouseLook::Plain);
+        scene.set_current(4, 24);
+        hand_frames(&mut scene, &mut fixture, &mut now, 60);
+        scene.set_current(7, 24);
+        hand_frames(&mut scene, &mut fixture, &mut now, 3);
+        narrow(&mut scene, &mut fixture, &mut now, |store| store % 3 != 0);
+        let held = scene.lighthouse.swap.as_ref().expect("swap");
+        let centre = crate::frontend::scene::lighthouse::centre(&held.weights(), held.picked);
+        assert!((held.scroll - centre).abs() < 1e-4, "{swap:?} {} {centre}", held.scroll);
+    }
+}
+
+#[test]
+fn swap_resets_look() {
+    let (mut scene, mut fixture, mut now) =
+        swapping_scene(LighthouseSwap::Grow, LighthouseLook::Cascade);
+    scene.set_current(9, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 3);
+    assert!(scene.lighthouse.look.dealing());
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 3 != 0);
+    assert!(scene.lighthouse.swap.is_some());
+    assert!(!scene.lighthouse.look.dealing());
+}
+
+#[test]
+fn second_swap_from_result() {
+    let (mut scene, mut fixture, mut now) =
+        swapping_scene(LighthouseSwap::Page, LighthouseLook::Plain);
+    scene.set_current(4, 24);
+    hand_frames(&mut scene, &mut fixture, &mut now, 60);
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 3 != 0);
+    hand_frames(&mut scene, &mut fixture, &mut now, 10);
+    let first = fixture.1.clone();
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 2 == 0);
+    let held = scene.lighthouse.swap.as_ref().expect("swap");
+    let stores: Vec<u32> = held.entries.iter().map(|entry| entry.store).collect();
+    assert_eq!(stores, first);
+    assert!(held.entries.iter().all(|entry| entry.presence == 1.0));
+    assert_eq!(held.total, first.len());
+    assert_eq!(
+        scene.lighthouse_face(),
+        Some((first.iter().position(|&store| store == 4).unwrap() + 1, first.len()))
+    );
+    assert!(held.clock.x < 0.1);
+}
+
+#[test]
+fn crescents_open_from_hub() {
+    let mut scene = hand_scene();
+    let mut fixture = hand_fixture(24);
+    let mut now = Instant::now();
+    scene.set_mode(Mode::Crescents);
+    scene.desktop_is(Backdrop::Elsewhere);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(scene.render.instances.len(), 1);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let rings = crate::frontend::scene::crescents::CRESCENTS.rings;
+    assert_eq!(scene.render.instances.len(), rings + 1);
+    assert!(!scene.is_animating(), "{}", scene.anim_reason());
+}
+
+#[test]
+fn crescents_flick_sharp() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Crescents, true, 48, 0);
+    far_thumbs(&mut scene, &mut fixture);
+    for step in 1..=15 {
+        scene.set_current(step, 48);
+    }
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    let asks = scene.sharp_requests(now);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(!scene.camera_settled());
+    assert!(!sharp_marks(&scene).is_empty());
+}
+
+fn blurs(scene: &SceneCore) -> Vec<f32> {
+    scene.render.instances.iter().map(|inst| inst.flip[BLUR]).collect()
+}
+
+#[test]
+fn crescents_stand_in() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Crescents, true, 24, 0);
+    far_thumbs(&mut scene, &mut fixture);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(sharp_marks(&scene).is_empty());
+    assert!(blurs(&scene).iter().all(|blur| *blur == CRESCENTS_SHARPEN.stand_in));
+    let asks = scene.sharp_requests(now);
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert_eq!(sharp_marks(&scene).len(), scene.render.instances.len());
+    assert!(blurs(&scene).iter().all(|blur| *blur == 0.0));
+}
+
+#[test]
+fn crescents_still_to_live() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Crescents, true, 24, 0);
+    let asks = scene.sharp_requests(now);
+    for &(store, generation) in &asks {
+        scene.footage_asked(store, generation);
+    }
+    assert!(scene.plan_streams().is_empty());
+    fill(&mut scene, &asks);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    let play = scene.plan_streams()[0];
+    assert_eq!(Some(play.store), scene.nest.picked);
+    assert_eq!(scene.footage_frame(play.token, Arc::new(Grey), 1.0), super::Landed::Live);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert!(scene.render.renderer.still > 0.0);
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert_eq!(scene.render.renderer.still, 0.0);
+}
+
+#[test]
+fn crescents_seam_is_ground() {
+    let (scene, fixture, _) = settled_scene(Mode::Crescents, true, 24, 0);
+    let [r, g, b, _] = fixture.4.background.into_linear();
+    let seams: Vec<_> = scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| inst.params[crate::contracts::rendering::BORDER_WIDTH] > 0.0)
+        .collect();
+    assert_eq!(seams.len(), crate::frontend::scene::crescents::CRESCENTS.rings);
+    for seam in seams {
+        assert_eq!(seam.border, [r, g, b, 1.0]);
+    }
+}
+
+#[test]
+fn lighthouse_seam_is_ground() {
+    let (scene, fixture, _) = settled_scene(Mode::Lighthouse, false, 24, 0);
+    let [r, g, b, _] = fixture.4.background.into_linear();
+    let seams = scene
+        .render
+        .instances
+        .iter()
+        .filter(|inst| inst.params[crate::contracts::rendering::BORDER_WIDTH] > 0.0)
+        .filter(|inst| inst.border[..3] == [r, g, b])
+        .count();
+    assert!(seams > 0);
+}
+
+#[test]
+fn crescents_pick_follows_order() {
+    let (mut scene, mut fixture, mut now) = settled_scene(Mode::Crescents, true, 24, 0);
+    narrow(&mut scene, &mut fixture, &mut now, |store| store % 2 == 0);
+    scene.set_current(2, fixture.1.len());
+    hand_frames(&mut scene, &mut fixture, &mut now, REST_FRAMES);
+    assert_eq!(fixture.1[scene.current], 4);
+    fixture.1 = (0..24).filter(|store| store % 2 == 1).collect();
+    scene.reset_to_index(0, fixture.1.len());
+    scene.filter_storm(None);
+    hand_frames(&mut scene, &mut fixture, &mut now, 1);
+    assert_eq!(fixture.1[scene.current], 5);
+}
+
+const BURST: usize = 40;
+const RATE_ITEMS: usize = 200;
+const HELD_REPEATS: usize = 60;
+const REPEAT_FRAMES: usize = 2;
+const RATE_SETTLE: usize = 300;
+
+#[derive(Clone, Copy)]
+enum Scroller {
+    Steps(Mode),
+    Glide(crate::contracts::picker::LighthouseScroll),
+}
+
+const SCROLLERS: [Scroller; 5] = [
+    Scroller::Steps(Mode::Lighthouse),
+    Scroller::Steps(Mode::Crescents),
+    Scroller::Glide(crate::contracts::picker::LighthouseScroll::Silk),
+    Scroller::Glide(crate::contracts::picker::LighthouseScroll::Coast),
+    Scroller::Glide(crate::contracts::picker::LighthouseScroll::Cog),
+];
+
+struct Paced {
+    scene: SceneCore,
+    fixture: Fixture,
+    now: Instant,
+    began: Instant,
+    start: f32,
+    low: f32,
+    high: f32,
+    excess: f32,
+}
+
+impl Paced {
+    fn new(scroller: Scroller) -> Self {
+        use crate::contracts::picker::LighthouseScroll;
+        let (mode, scroll) = match scroller {
+            Scroller::Steps(mode) => (mode, LighthouseScroll::Steps),
+            Scroller::Glide(scroll) => (Mode::Lighthouse, scroll),
+        };
+        let (mut scene, mut fixture, mut now) = settled_scene(mode, false, RATE_ITEMS, 0);
+        scene.xp.lighthouse.scroll = scroll;
+        scene.xp_target.lighthouse.scroll = scroll;
+        hand_frames(&mut scene, &mut fixture, &mut now, 2);
+        let place = paced_place(&scene);
+        Self { scene, fixture, began: now, now, start: place, low: place, high: place, excess: 0.0 }
+    }
+
+    fn press(&mut self, scroller: Scroller, input: crate::frontend::scene::glide::Input) {
+        match scroller {
+            Scroller::Steps(_) => {
+                self.scene.slice_move(-1, RATE_ITEMS, crate::frontend::nav::Ends::Loop);
+            }
+            Scroller::Glide(_) => self.scene.glide(input, self.now, RATE_ITEMS),
+        }
+    }
+
+    fn frames(&mut self, count: usize) {
+        use crate::frontend::scene::glide::SPEED_CAP;
+        for _ in 0..count {
+            hand_frames(&mut self.scene, &mut self.fixture, &mut self.now, 1);
+            let clock = (self.now - self.began).as_secs_f32();
+            let place = paced_place(&self.scene);
+            let ahead = place - SPEED_CAP * clock - self.low;
+            let behind = self.high - place - SPEED_CAP * clock;
+            self.excess = self.excess.max(ahead).max(behind);
+            self.low = self.low.min(place - SPEED_CAP * clock);
+            self.high = self.high.max(place + SPEED_CAP * clock);
+        }
+    }
+}
+
+fn paced_place(scene: &SceneCore) -> f32 {
+    match scene.mode {
+        Mode::Crescents => scene.current as f32 + scene.camera.x,
+        _ => scene.lighthouse.scroll,
+    }
+}
+
+fn paced_bound() -> f32 {
+    use crate::frontend::scene::glide::{DT, SPEED_CAP};
+    SPEED_CAP * 2.0 * DT
+}
+
+#[test]
+fn wheel_burst_paced() {
+    use crate::frontend::scene::glide::Input;
+    for scroller in SCROLLERS {
+        let mut paced = Paced::new(scroller);
+        for _ in 0..BURST {
+            paced.press(scroller, Input::Key(1.0));
+        }
+        paced.frames(RATE_SETTLE);
+        assert!(paced.excess <= paced_bound(), "excess {}", paced.excess);
+        assert_eq!(paced.scene.current, BURST);
+        assert_eq!(paced_place(&paced.scene) - paced.start, BURST as f32);
+    }
+}
+
+#[test]
+fn held_keys_paced() {
+    use crate::frontend::scene::glide::Input;
+    for scroller in SCROLLERS {
+        let mut paced = Paced::new(scroller);
+        paced.press(scroller, Input::Key(1.0));
+        for _ in 0..HELD_REPEATS {
+            paced.frames(REPEAT_FRAMES);
+            paced.press(scroller, Input::Repeat(1.0));
+        }
+        if let Scroller::Glide(_) = scroller {
+            paced.scene.glide(Input::Up, paced.now, RATE_ITEMS);
+        }
+        let owed = paced.scene.acting(RATE_ITEMS);
+        paced.frames(RATE_SETTLE);
+        assert!(paced.excess <= paced_bound(), "excess {}", paced.excess);
+        assert_eq!(paced.scene.current, owed);
+        assert_eq!(paced_place(&paced.scene) - paced.start, owed as f32);
+    }
+}
+
+#[test]
+fn held_cards_wait() {
+    let mut scene = test_scene(Mode::Grid);
+    scene.hold_cards(true);
+    scene.begin_open_fade();
+    scene.start_pending_entrance();
+    assert_eq!(scene.motion.chrome_entrance.target, 1.0);
+    assert!(scene.motion.entrance.settled());
+    assert!(scene.open_fade() < 0.05);
+    scene.motion.chrome_entrance.snap(1.0);
+    scene.motion.needs_frame = false;
+    scene.start_pending_entrance();
+    assert!(!scene.motion.needs_frame, "idle while held");
+    scene.hold_cards(false);
+    scene.start_pending_entrance();
+    assert_eq!(scene.motion.entrance.target, 1.0);
+    assert!(!scene.open_fade_settled());
+}
+
+#[test]
+fn held_open_unsettled() {
+    for fade_ms in [0.0, 200.0] {
+        let mut scene = test_scene(Mode::Slices);
+        scene.set_open_fade_ms(fade_ms);
+        scene.hold_cards(true);
+        scene.begin_open_fade();
+        scene.start_pending_entrance();
+        scene.motion.chrome_entrance.snap(1.0);
+        assert!(scene.chrome_settled());
+        assert!(!scene.open_fade_settled(), "held at {fade_ms}");
+        scene.hold_cards(false);
+        assert_eq!(scene.open_fade_settled(), fade_ms == 0.0);
+        scene.start_pending_entrance();
+        scene.motion.entrance.snap(1.0);
+        assert!(scene.open_fade_settled());
+    }
+}
+
+#[test]
+fn held_badges_wait() {
+    let mut scene = hand_scene();
+    let mut fixture = hand_fixture(20);
+    scene.hold_cards(true);
+    rebuilt(&mut scene, &mut fixture, "none", 1.0);
+    assert!(scene.render.chrome.is_empty());
+    scene.hold_cards(false);
+    rebuilt(&mut scene, &mut fixture, "none", 1.0);
+    assert_eq!(scene.render.chrome.len(), 1);
+}
+
+#[test]
+fn held_scene_idles() {
+    use crate::app::scene::FrameDemand;
+    let mut scene = test_scene(Mode::Slices);
+    scene.hold_cards(true);
+    scene.camera.retarget(scene.camera.x + 100.0);
+    scene.motion.needs_frame = false;
+    assert_eq!(scene.frame_demand(), FrameDemand::Idle);
+    scene.hold_cards(false);
+    assert_eq!(scene.frame_demand(), FrameDemand::Motion);
 }

@@ -6,7 +6,7 @@ use super::gesture::StrandMsg;
 use super::state::{Hit, Press, Strand};
 use crate::app::Message;
 use crate::domain::strand::{CORNERS, Item};
-use crate::frontend::components::{Ink, Pen, Sheet};
+use crate::frontend::components::{Ink, Sheet};
 
 pub struct StrandCanvas<'a> {
     pub strand: &'a Strand,
@@ -53,11 +53,8 @@ impl canvas::Program<Message> for StrandCanvas<'_> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut sheet = Sheet::new(renderer, Rectangle::with_size(bounds.size()));
         let (part, ink) = self.part;
-        let mut pen = Pen::new(&mut sheet, iced::Vector::ZERO, 1.0, ink);
-        draw::draw(&mut pen, self.strand, part);
-        sheet.finish()
+        Sheet::drawn(renderer, bounds.size(), ink, |pen| draw::draw(pen, self.strand, part))
     }
 
     fn mouse_interaction(

@@ -45,10 +45,30 @@ pub(super) fn theme_rows(
 ) -> Option<(f32, f32)> {
     let theme = theme?;
     let mut theme_items = theme_items(theme, scale, menu_up);
-    let (mut row, mut widest, current_x) =
-        wrap_items(&mut theme_items, max_width, bar_height, gap, *rows_height + gap);
+    let flow = flow_theme(&mut theme_items, scale, max_width, bar_height, gap, *rows_height + gap);
+    *rows_height += gap + flow.height;
+    *width = width.max(flow.widest.min(max_width.max(1.0))).max(1.0);
+    items.extend(theme_items);
+    Some(flow.swatch)
+}
+
+pub(super) struct ThemeFlow {
+    pub(super) swatch: (f32, f32),
+    pub(super) height: f32,
+    pub(super) widest: f32,
+}
+
+pub(super) fn flow_theme(
+    items: &mut [BarItem],
+    scale: f32,
+    max_width: f32,
+    bar_height: f32,
+    gap: f32,
+    top: f32,
+) -> ThemeFlow {
+    let (mut row, mut widest, current_x) = wrap_items(items, max_width, bar_height, gap, top);
     let cells_width = SWATCH_CELLS as f32 * SWATCH_CELL_SIZE * scale + SWATCH_GAP * scale;
-    let last_y = *rows_height + gap + row as f32 * (bar_height + gap);
+    let last_y = top + row as f32 * (bar_height + gap);
     let swatch = if max_width > 0.0 && current_x + cells_width > max_width {
         row += 1;
         (0.0, last_y + bar_height + gap + (bar_height - SWATCH_CELL_SIZE * scale) / 2.0)
@@ -56,10 +76,8 @@ pub(super) fn theme_rows(
         widest = widest.max(current_x + cells_width);
         (current_x + SWATCH_GAP * scale, last_y + (bar_height - SWATCH_CELL_SIZE * scale) / 2.0)
     };
-    *rows_height += gap + (row as f32 + 1.0) * bar_height + row as f32 * gap;
-    *width = width.max(widest.min(max_width.max(1.0))).max(1.0);
-    items.extend(theme_items);
-    Some(swatch)
+    let height = (row as f32 + 1.0) * bar_height + row as f32 * gap;
+    ThemeFlow { swatch, height, widest }
 }
 
 pub(super) fn menu_rows(
@@ -92,7 +110,7 @@ pub(super) fn menu_space(
     menu_height
 }
 
-fn shift_rows(items: &mut [BarItem], swatch_at: &mut Option<(f32, f32)>, delta_y: f32) {
+pub(super) fn shift_rows(items: &mut [BarItem], swatch_at: &mut Option<(f32, f32)>, delta_y: f32) {
     for item in items {
         item.y += delta_y;
     }

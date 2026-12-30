@@ -23,3 +23,6 @@ settings-paths-removed-excluded = বাদ দেওয়া ফোল্ড�
 settings-paths-watch-polling = পোলিং
 settings-paths-watch-error = পড়া যাচ্ছে না
 settings-paths-watch-error-note = মাউন্ট করা ও পড়ার যোগ্য কিনা দেখুন। পোলিং আবার চেষ্টা করতে থাকে।
+
+settings-paths-smb-share = SMB শেয়ার
+settings-paths-smb-share-desc = আগে থেকেই মাউন্ট করা SMB শেয়ারটি সাবফোল্ডারসহ স্ক্যান করার জন্য চিহ্নিত করুন। বাদ দেওয়া ফোল্ডার লাইব্রেরির বাইরে থাকবে।

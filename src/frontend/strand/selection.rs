@@ -5,7 +5,7 @@ use paper_widgets::Tones;
 
 use super::motion::Motor;
 use super::tokens::{FRAME, FRAMING, PLATE, TIMING};
-use crate::domain::strand::{Rect, zone_top};
+use crate::domain::strand::{Rect, fit, slide, zone_top};
 use crate::frontend::animation::{eased, linear};
 
 pub struct Selection<Id> {
@@ -70,13 +70,19 @@ impl<Id: Copy + PartialEq> Selection<Id> {
             self.frame = None;
             return;
         };
-        let target = bounds.padded(FRAME.pad);
-        let values = [target.x, target.y, target.w, target.h];
+        let values = framed(bounds);
         let frame =
             self.frame.get_or_insert_with(|| values.map(|value| Motor::new(value, FRAMING)));
         for (motor, value) in frame.iter_mut().zip(values) {
             motor.aim(value);
             motor.tick(dt);
+        }
+    }
+
+    pub fn jump(&mut self, bounds: Rect) {
+        let Some(frame) = self.frame.as_mut() else { return };
+        for (motor, value) in frame.iter_mut().zip(framed(bounds)) {
+            motor.jump(value);
         }
     }
 
@@ -111,15 +117,14 @@ impl<T> Bar<T> {
     pub fn place(mut plates: Vec<BarPlate<T>>, frame: Rect, output: [f32; 2]) -> Self {
         let total = plates.last().map_or(0.0, |plate| plate.rect.right());
         let [screen, high] = output;
-        let centre = (frame.x + frame.w / 2.0)
-            .clamp(total / 2.0 + FRAME.edge, screen - total / 2.0 - FRAME.edge);
+        let centre = fit(frame.x + frame.w / 2.0, total / 2.0 + FRAME.edge, screen);
         let mut y = frame.y - PLATE.lift - PLATE.height;
         let mut below = false;
         if y < FRAME.edge {
             y = frame.bottom() + PLATE.lift;
             below = true;
             if y + PLATE.height > zone_top(high) - FRAME.edge {
-                y = (frame.y + PLATE.lift).clamp(FRAME.edge, high - FRAME.edge - PLATE.height);
+                y = slide(frame.y + PLATE.lift, PLATE.height, high, FRAME.edge);
             }
         }
         for plate in &mut plates {
@@ -139,22 +144,16 @@ impl<T> Bar<T> {
     }
 }
 
-impl<T> Bar<T> {
-    pub fn at(mut self, y: f32, below: bool) -> Self {
-        for plate in &mut self.plates {
-            plate.rect.y = y;
-        }
-        self.y = y;
-        self.below = below;
-        self
-    }
-
-    pub fn overlaps(&self, others: &[Rect]) -> bool {
-        self.plates.iter().any(|plate| others.iter().any(|other| plate.rect.overlaps(*other)))
-    }
-}
-
 pub fn shake(now: f32, at: f32) -> f32 {
     let share = linear(now, at, TIMING.shake);
     (share * PI * FRAME.shake_turns).sin() * FRAME.shake * (1.0 - share)
+}
+
+#[cfg(test)]
+#[path = "selection_tests.rs"]
+mod tests;
+
+fn framed(bounds: Rect) -> [f32; 4] {
+    let target = bounds.padded(FRAME.pad);
+    [target.x, target.y, target.w, target.h]
 }

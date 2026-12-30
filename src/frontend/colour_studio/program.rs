@@ -14,6 +14,8 @@ use super::tokens::{
 };
 use crate::app::Message;
 use crate::domain::studio::Group;
+use crate::frontend::components::touch::Touch;
+use crate::frontend::ui::probe::Gesture;
 
 const NOTCH_PIXELS: f32 = 100.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -98,6 +100,7 @@ pub struct Input {
     notch: Option<(Knob, f32)>,
     clicked: Option<(Instant, Knob)>,
     pressed: Option<Plate>,
+    touch: Touch,
 }
 
 pub struct StudioCanvas<'a> {
@@ -401,12 +404,15 @@ impl StudioCanvas<'_> {
         Some(dir)
     }
 
+    fn scrolls(&self, at: Point) -> bool {
+        matches!(self.target(at), Target::Pane(_) | Target::Kid(_))
+            && draw::pane_rect(self.studio).is_some_and(|(_, rect)| rect.contains(at))
+    }
+
     fn wheel(&self, input: &mut Input, at: Point, pixels: f32) -> Option<Action<Message>> {
         let studio = self.studio;
         match self.target(at) {
-            Target::Pane(_) | Target::Kid(_)
-                if draw::pane_rect(studio).is_some_and(|(_, rect)| rect.contains(at)) =>
-            {
+            Target::Pane(_) | Target::Kid(_) if self.scrolls(at) => {
                 let (group, _) = draw::pane_rect(studio)?;
                 let max = studio.plan.opened.as_ref().map_or(0.0, layout::Opened::max_scroll);
                 let target = (studio.panes[group.index()].target() + pixels).clamp(0.0, max);
@@ -426,6 +432,119 @@ impl StudioCanvas<'_> {
             }
             _ => None,
         }
+    }
+}
+
+pub struct StudioControl {
+    pub message: StudioMsg,
+    pub bounds: Rectangle,
+    pub gesture: Gesture,
+}
+
+impl StudioCanvas<'_> {
+    fn candidates(&self) -> Vec<(Target, Rectangle)> {
+        let studio = self.studio;
+        let mut found: Vec<(Target, Rectangle)> = self
+            .plates()
+            .into_iter()
+            .map(|(plate, bounds)| (Target::Plate(plate), bounds))
+            .collect();
+        for section in &studio.plan.sections {
+            if let Head::Group(group) = section.head {
+                let top = studio.head_top(section.head);
+                let rect = Rectangle { x: 0.0, y: top, width: INDEX_WIDTH, height: SECTION_HEIGHT };
+                found.push((Target::Section(group), rect));
+            }
+        }
+        found.extend(
+            draw::saved_kids(studio).into_iter().map(|kid| (Target::Saved(kid.index), kid.rect)),
+        );
+        for kid in draw::kids(studio) {
+            if let draw::Pick::Source(source) = &kid.pick {
+                found.push((Target::Kid(source.key()), kid.rect));
+            }
+        }
+        for row in Row::ALL {
+            let tab = studio.tabs[row.index()];
+            if matches!(row, Row::View | Row::FineTune) {
+                let value = draw::value_rect(studio, row);
+                found.push((Target::Value(row), value));
+                found.push((Target::Tab(row), Rectangle { width: value.x - tab.x, ..tab }));
+            } else {
+                found.push((Target::Tab(row), tab));
+            }
+        }
+        if studio.pop_open() {
+            let row = studio.row;
+            let offset = draw::pop_offset(studio, row);
+            let pop = draw::pop(studio, row);
+            if let Some(knob) = Knob::of(row) {
+                found.push((Target::Track(knob), track_zone(studio, knob) + offset));
+            }
+            for (index, plate) in draw::options(studio, row) {
+                found.push((Target::Option(row, index), plate.bounds() + offset));
+            }
+            if row == Row::Shade {
+                let middle = pop.control.y + pop.control.height / 2.0;
+                for (index, step) in (SHADE_RANGE.0..=SHADE_RANGE.1).enumerate() {
+                    let node = Rectangle {
+                        x: draw::node_x(studio, index) - NODE_BOX / 2.0,
+                        y: middle - NODE_BOX / 2.0,
+                        width: NODE_BOX,
+                        height: NODE_BOX,
+                    };
+                    found.push((Target::Node(step), node + offset));
+                }
+            }
+            if row == Row::Compare {
+                found.push((Target::Switch, pop.control + offset));
+            }
+        }
+        if studio.picking.is_some() {
+            found.push((Target::Pick, PREVIEW));
+        } else if studio.model.compare {
+            found.push((Target::Split, PREVIEW));
+        }
+        found
+    }
+
+    fn control(&self, target: &Target, at: Point) -> Option<(StudioMsg, Gesture)> {
+        let studio = self.studio;
+        Some(match target {
+            Target::Plate(plate) => (plate_message(*plate), Gesture::Press),
+            Target::Section(group) => (StudioMsg::OpenGroup(*group), Gesture::Press),
+            Target::Kid(key) => (StudioMsg::Pick(key.clone()), Gesture::Press),
+            Target::Saved(index) => (StudioMsg::PickSaved(*index), Gesture::Press),
+            Target::Tab(row) => (StudioMsg::Row(*row), Gesture::Press),
+            Target::Value(row) => (StudioMsg::Step(*row, 1, false), Gesture::Press),
+            Target::Option(row, index) => (StudioMsg::Choose(*row, *index), Gesture::Press),
+            Target::Track(knob) => {
+                (StudioMsg::Slide(*knob, knob_value(studio, *knob, at), Phase::Down), Gesture::Drag)
+            }
+            Target::Node(step) => (StudioMsg::Shade(*step), Gesture::Press),
+            Target::Switch => (StudioMsg::Compare, Gesture::Press),
+            Target::Pick => (StudioMsg::Drag(dot_area(at), Phase::Down), Gesture::Drag),
+            Target::Split => (StudioMsg::Split(split_at(at), Phase::Down), Gesture::Drag),
+            Target::Pop | Target::Pane(_) | Target::Inside | Target::Outside => return None,
+        })
+    }
+
+    pub fn controls(&self, bounds: Rectangle) -> Vec<StudioControl> {
+        let frame = self.frame(bounds);
+        let screen = |rect: Rectangle| Rectangle {
+            x: bounds.x + frame.origin.x + rect.x * frame.scale,
+            y: bounds.y + frame.origin.y + rect.y * frame.scale,
+            width: rect.width * frame.scale,
+            height: rect.height * frame.scale,
+        };
+        self.candidates()
+            .into_iter()
+            .filter(|(target, rect)| rect.width > 0.0 && self.target(rect.center()) == *target)
+            .filter_map(|(target, rect)| {
+                let (message, gesture) = self.control(&target, rect.center())?;
+                Some(StudioControl { message, bounds: screen(rect), gesture })
+            })
+            .collect()
     }
 }
 
@@ -463,7 +582,12 @@ impl canvas::Program<Message> for StudioCanvas<'_> {
         let design = |position: Point| {
             frame.design(Point::new(position.x - bounds.x, position.y - bounds.y))
         };
-        match event {
+        let cursor = input.touch.cursor(event, cursor);
+        let event = match input.touch.translate(event, bounds, |at| !self.scrolls(design(at))) {
+            Ok(event) => event,
+            Err(action) => return Some(action),
+        };
+        match event.as_ref() {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let at = design(cursor.position()?);
                 Some(self.press(input, at))

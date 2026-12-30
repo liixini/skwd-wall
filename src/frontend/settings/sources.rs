@@ -39,6 +39,7 @@ const PHOTOS: &str = "settings-sources-photos";
 const DAILY: &str = "settings-sources-daily";
 const NOT_SET: &str = "settings-sources-not-set";
 const DETECTED: &str = "settings-sources-detected";
+const WE_ASSETS_MISSING: &str = "settings-sources-we-assets-missing";
 const METHOD_HINTS: [&str; 2] =
     ["settings-sources-method-steam-hint", "settings-sources-method-steamcmd-hint"];
 const METHODS: [(&str, &str); 2] = [
@@ -87,11 +88,6 @@ const WORKSHOP_ACCOUNT: [(&str, Option<&str>); 3] = [
     (steam::DEFAULT_NSFW, Some("settings-sources-workshop-only")),
 ];
 const WORKSHOP_APPLY: [(&str, Option<&str>); 1] = [(providers::STEAM_SHOW_APPLY_BUTTON, None)];
-const WORKSHOP_PATHS: [(&str, Option<&str>); 3] = [
-    (keys::paths::STEAM_WORKSHOP, None),
-    (keys::paths::STEAM_WE_ASSETS, None),
-    (keys::paths::STEAM, None),
-];
 const PHOTO_ROWS: [(&str, Option<&str>); 6] = [
     (providers::UNSPLASH_ENABLED, None),
     (providers::UNSPLASH_ACCESS_KEY, Some("settings-sources-unsplash-hint")),
@@ -174,7 +170,12 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
     let cfg = source.cfg;
     let mut cards = source.cards(SOURCES);
     let mut pool = unfold(take_card(&mut cards, text(PROVIDERS)), |_| true);
-    vec![wallhaven(cfg, &mut pool), workshop(cfg, &mut pool), others(cfg, &mut pool)]
+    let assets_missing = source.runtime.we_assets_missing;
+    vec![
+        wallhaven(cfg, &mut pool),
+        workshop(cfg, &mut pool, assets_missing),
+        others(cfg, &mut pool),
+    ]
 }
 
 fn pairs(group: &mut Group, pool: &mut Vec<Row>, table: &[Pair]) {
@@ -244,7 +245,7 @@ fn method(cfg: &dyn SettingsSource, pool: &mut Vec<Row>) -> Vec<Row> {
     method
 }
 
-fn workshop(cfg: &dyn SettingsSource, pool: &mut Vec<Row>) -> Section {
+fn workshop(cfg: &dyn SettingsSource, pool: &mut Vec<Row>, assets_missing: bool) -> Section {
     let master = take_control_paths(pool, &[keys::features::STEAM]).pop();
     let head = heads(pool, &WORKSHOP_SLOTS);
     let mut account = method(cfg, pool);
@@ -253,7 +254,19 @@ fn workshop(cfg: &dyn SettingsSource, pool: &mut Vec<Row>) -> Section {
     let mut folders = blank(FOLDERS, Vec::new(), DETECTED);
     pairs(&mut folders, pool, &WORKSHOP_PAIRS);
     folders.rows.extend(rows(pool, &WORKSHOP_APPLY));
-    folders.rows.extend(looked(rows(pool, &WORKSHOP_PATHS), Cell::Field));
+    let paths = [
+        (keys::paths::STEAM_WORKSHOP, None),
+        (keys::paths::STEAM_WE_ASSETS, assets_missing.then_some(WE_ASSETS_MISSING)),
+        (keys::paths::STEAM, None),
+    ];
+    folders.rows.extend(looked(rows(pool, &paths), Cell::Field));
+    let assets = folders
+        .rows
+        .iter_mut()
+        .find(|row| row.control.path() == Some(keys::paths::STEAM_WE_ASSETS));
+    if let Some(row) = assets.filter(|_| assets_missing) {
+        row.look.blank = Some(tr(NOT_SET).to_string());
+    }
     let section = Section {
         master,
         head,

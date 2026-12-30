@@ -7,6 +7,7 @@ use crate::frontend::theme::Palette;
 use super::bar::{BarItem, control_background, control_border, control_text, draw_button};
 use super::misc::{NERD_FONT, UI_FONT, mid_text, text_width};
 use super::{mirror_x_for, parallelogram, rtl, with_alpha};
+use crate::frontend::components::touch::Touched;
 
 pub struct SkwdChip<Message> {
     label: String,
@@ -34,6 +35,15 @@ impl<Message: Clone> canvas::Program<Message> for SkwdChip<Message> {
             return Some(Action::publish(self.msg.clone()).and_capture());
         }
         None
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &(),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        crate::frontend::components::pointer_when(cursor.is_over(bounds))
     }
 
     fn draw(
@@ -70,6 +80,7 @@ impl<Message: Clone> canvas::Program<Message> for SkwdChip<Message> {
             return vec![frame.into_geometry()];
         }
         let item = BarItem {
+            enabled: true,
             x: 0.0,
             y: 0.0,
             w: bounds.width,
@@ -98,7 +109,7 @@ pub fn chip_skew(height: f32) -> f32 {
     (height * 0.4).min(10.0)
 }
 
-pub fn skwd_chip<'a, Message: Clone + 'a>(
+pub fn skwd_chip<'a, Message: Clone + crate::frontend::ui::probe::Pressable + 'a>(
     label: impl Into<String>,
     nerd: bool,
     text_size: f32,
@@ -108,7 +119,8 @@ pub fn skwd_chip<'a, Message: Clone + 'a>(
     msg: Message,
     pal: &Palette,
 ) -> Element<'a, Message> {
-    iced::widget::canvas(SkwdChip {
+    let tag = msg.clone();
+    let chip = iced::widget::canvas(Touched::taps(SkwdChip {
         label: label.into(),
         nerd,
         text_size,
@@ -116,17 +128,17 @@ pub fn skwd_chip<'a, Message: Clone + 'a>(
         tint: None,
         msg,
         pal: *pal,
-    })
+    }))
     .width(width)
-    .height(iced::Length::Fixed(height))
-    .into()
+    .height(iced::Length::Fixed(height));
+    crate::frontend::ui::probe::pressable(chip, &tag, crate::frontend::ui::probe::Gesture::Press)
 }
 
 pub fn chip_width(label: &str, text_size: f32, height: f32) -> f32 {
     label.chars().count() as f32 * text_size * 0.6 + chip_skew(height) * 2.0 + 16.0
 }
 
-pub fn pl_chip<'a, Message: Clone + 'a>(
+pub fn pl_chip<'a, Message: Clone + crate::frontend::ui::probe::Pressable + 'a>(
     label: impl Into<String>,
     active: bool,
     msg: Message,
@@ -140,6 +152,19 @@ pub fn pl_chip<'a, Message: Clone + 'a>(
     skwd_chip(label, false, ts, active, iced::Length::Fixed(w), h, msg, pal)
 }
 
+struct ChipSpec {
+    h: f32,
+    gap: f32,
+    text: f32,
+    pad: f32,
+}
+
+const CLOUD_CHIPS: ChipSpec = ChipSpec { h: 27.0, gap: 6.0, text: 11.0, pad: 11.0 };
+
+const CHIP_EDGE: f32 = 1.0;
+const COUNT_GAP: f32 = 6.0;
+const COUNT_SCALE: f32 = 0.86;
+
 pub struct TagChips<'a> {
     pub entries: std::rc::Rc<Vec<crate::domain::library::search::TagEntry>>,
     pub pal: &'a Palette,
@@ -151,15 +176,10 @@ pub struct TagChips<'a> {
     pub scroll_target: f32,
 }
 
-const TAG_CHIP_H: f32 = 27.0;
-const TAG_CHIP_GAP_X: f32 = 6.0;
-const TAG_CHIP_GAP_Y: f32 = 6.0;
-pub(crate) const TAG_CHIP_TEXT: f32 = 11.0;
-
 pub(crate) const EXCLUDED_MARK: &str = "\u{2212} ";
 
 fn chip_label(entry: &crate::domain::library::search::TagEntry) -> String {
-    let up = entry.tag.to_uppercase();
+    let up = crate::i18n::capitals(&entry.tag);
     if entry.excluded { format!("{EXCLUDED_MARK}{up}") } else { up }
 }
 
@@ -169,6 +189,28 @@ fn chip_count_label(entry: &crate::domain::library::search::TagEntry) -> String 
     } else {
         entry.count.to_string()
     }
+}
+
+impl ChipSpec {
+    fn width(&self, entry: &crate::domain::library::search::TagEntry, scale: f32) -> f32 {
+        let size = self.text * scale;
+        let label = text_width(&chip_label(entry), size, false) + 2.0 * self.pad * scale;
+        label + text_width(&chip_count_label(entry), size * COUNT_SCALE, false) + COUNT_GAP * scale
+    }
+}
+
+fn chip_colours(
+    entry: &crate::domain::library::search::TagEntry,
+    pal: &Palette,
+    hovered: bool,
+) -> (Color, Color, Color) {
+    if entry.excluded {
+        let excl = pal.destructive();
+        return (with_alpha(excl, 0.16), with_alpha(excl, 0.85), excl);
+    }
+    let on = entry.selected;
+    let lit = hovered && !on;
+    (control_background(pal, on, lit), control_border(pal, on, lit), control_text(pal, on, hovered))
 }
 
 fn chip_contains(x: f32, y: f32, w: f32, h: f32, skew: f32, px: f32, py: f32) -> bool {
@@ -182,12 +224,45 @@ fn chip_contains(x: f32, y: f32, w: f32, h: f32, skew: f32, px: f32, py: f32) ->
 }
 
 impl TagChips<'_> {
+    fn chip_at(&self, pos: Point) -> Option<&crate::domain::library::search::TagEntry> {
+        let h = CLOUD_CHIPS.h * self.scale;
+        let (rects, total) = self.layout();
+        let off = self.eff_scroll(total);
+        self.entries
+            .iter()
+            .zip(&rects)
+            .find(|(_, (x, y, w))| chip_contains(*x, y - off, *w, h, 0.0, pos.x, pos.y))
+            .map(|(entry, _)| entry)
+    }
+
     fn layout(&self) -> (Vec<(f32, f32, f32)>, f32) {
         tag_cloud_chip_layout(&self.entries, self.width, self.scale, rtl())
     }
 
     fn eff_scroll(&self, total: f32) -> f32 {
         self.scroll.clamp(0.0, (total - self.max_h).max(0.0))
+    }
+
+    pub fn marks(&self) -> Vec<(super::probe::ControlTag, Rectangle)> {
+        use super::probe::{Gesture, Pressable};
+        use crate::frontend::tagcloud::{TagIntent, TagMsg};
+        let h = CLOUD_CHIPS.h * self.scale;
+        let (rects, total) = self.layout();
+        let off = self.eff_scroll(total);
+        let mut marks = Vec::new();
+        for (entry, &(x, y, w)) in self.entries.iter().zip(&rects) {
+            let chip = Rectangle { x, y: y - off, width: w, height: h };
+            if chip.y + h < 0.0 || chip.y > self.max_h {
+                continue;
+            }
+            for (exclude, gesture) in [(false, Gesture::Press), (true, Gesture::Secondary)] {
+                let click = TagIntent::Update(TagMsg::CloudClick(entry.tag.clone(), exclude));
+                if let Some(tag) = click.control() {
+                    marks.push((tag.by(gesture), chip));
+                }
+            }
+        }
+        marks
     }
 }
 
@@ -197,18 +272,15 @@ fn tag_cloud_chip_layout(
     scale: f32,
     rtl: bool,
 ) -> (Vec<(f32, f32, f32)>, f32) {
-    let h = TAG_CHIP_H * scale;
-    let size = TAG_CHIP_TEXT * scale;
-    let gap_x = TAG_CHIP_GAP_X * scale;
-    let gap_y = TAG_CHIP_GAP_Y * scale;
+    let look = &CLOUD_CHIPS;
+    let h = look.h * scale;
+    let gap_x = look.gap * scale;
+    let gap_y = look.gap * scale;
     let mut rects = Vec::with_capacity(entries.len());
     let mut x = 0.0f32;
     let mut y = 0.0f32;
     for entry in entries {
-        let w = text_width(&chip_label(entry), size, false)
-            + text_width(&chip_count_label(entry), size * 0.86, false)
-            + 6.0 * scale
-            + 22.0 * scale;
+        let w = look.width(entry, scale);
         if x > 0.0 && x + w > width.max(w) {
             x = 0.0;
             y += h + gap_y;
@@ -225,17 +297,18 @@ pub fn tag_cloud_row_count(
     width: f32,
     scale: f32,
 ) -> usize {
+    let look = &CLOUD_CHIPS;
     let (_, total) = tag_cloud_chip_layout(entries, width, scale, false);
     if total <= 0.0 {
         return 1;
     }
-    ((total + TAG_CHIP_GAP_Y * scale) / ((TAG_CHIP_H + TAG_CHIP_GAP_Y) * scale)).round().max(1.0)
-        as usize
+    ((total + look.gap * scale) / ((look.h + look.gap) * scale)).round().max(1.0) as usize
 }
 
 pub fn tag_cloud_body_height(rows: usize, scale: f32) -> f32 {
+    let look = &CLOUD_CHIPS;
     let rows = rows.clamp(1, 3);
-    rows as f32 * TAG_CHIP_H * scale + rows.saturating_sub(1) as f32 * TAG_CHIP_GAP_Y * scale
+    rows as f32 * look.h * scale + rows.saturating_sub(1) as f32 * look.gap * scale
 }
 
 impl canvas::Program<crate::frontend::tagcloud::TagIntent> for TagChips<'_> {
@@ -273,22 +346,24 @@ impl canvas::Program<crate::frontend::tagcloud::TagIntent> for TagChips<'_> {
                 return None;
             }
             let pos = cursor.position_in(bounds)?;
-            let scale = self.scale;
-            let h = TAG_CHIP_H * scale;
-            let (rects, total) = self.layout();
-            let off = self.eff_scroll(total);
-            for (entry, &(x, y, w)) in self.entries.iter().zip(&rects) {
-                if chip_contains(x, y - off, w, h, 0.0, pos.x, pos.y) {
-                    return Some(
-                        Action::publish(crate::frontend::tagcloud::TagIntent::Update(
-                            crate::frontend::tagcloud::TagMsg::CloudClick(entry.tag.clone(), right),
-                        ))
-                        .and_capture(),
-                    );
-                }
-            }
+            return self.chip_at(pos).map(|entry| {
+                Action::publish(crate::frontend::tagcloud::TagIntent::Update(
+                    crate::frontend::tagcloud::TagMsg::CloudClick(entry.tag.clone(), right),
+                ))
+                .and_capture()
+            });
         }
         None
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &(),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        let over = cursor.position_in(bounds).and_then(|pos| self.chip_at(pos)).is_some();
+        crate::frontend::components::pointer_when(over)
     }
 
     fn draw(
@@ -301,11 +376,11 @@ impl canvas::Program<crate::frontend::tagcloud::TagIntent> for TagChips<'_> {
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let scale = self.scale;
-        let h = TAG_CHIP_H * scale;
-        let size = TAG_CHIP_TEXT * scale;
-        let count_size = size * 0.86;
+        let look = &CLOUD_CHIPS;
+        let h = look.h * scale;
+        let size = look.text * scale;
+        let count_size = size * COUNT_SCALE;
         let pal = self.pal;
-        let excl = pal.destructive();
         let (rects, total) = self.layout();
         let off = self.eff_scroll(total);
         let mirrored = rtl();
@@ -320,45 +395,26 @@ impl canvas::Program<crate::frontend::tagcloud::TagIntent> for TagChips<'_> {
                 if ent >= 0.999 { 1.0 } else { smoothstep((ent - (idx as f32 / num) * 0.4) / 0.6) };
             let fade = move |color: Color| with_alpha(color, color.a * ease);
             let yy = y + (1.0 - ease) * 8.0 * scale;
-            let path = canvas::Path::rectangle(Point::new(x, yy), Size::new(w, h));
+            let chip = canvas::Path::rectangle(Point::new(x, yy), Size::new(w, h));
             let hovered = cursor
                 .position_in(bounds)
                 .is_some_and(|position| chip_contains(x, yy, w, h, 0.0, position.x, position.y));
-            let (fill, stroke, txt) = if entry.excluded {
-                (with_alpha(excl, 0.16), with_alpha(excl, 0.85), excl)
-            } else if entry.selected {
-                (
-                    control_background(pal, true, false),
-                    control_border(pal, true, false),
-                    control_text(pal, true, hovered),
-                )
-            } else if hovered {
-                (
-                    control_background(pal, false, true),
-                    control_border(pal, false, true),
-                    control_text(pal, false, true),
-                )
-            } else {
-                (
-                    control_background(pal, false, false),
-                    control_border(pal, false, false),
-                    control_text(pal, false, false),
-                )
-            };
-            frame.fill(&path, fade(fill));
-            frame.stroke(&path, Stroke::default().with_color(fade(stroke)).with_width(1.0));
+            let (fill, stroke, txt) = chip_colours(entry, pal, hovered);
+            frame.fill(&chip, fade(fill));
+            let line = Stroke::default().with_color(fade(stroke)).with_width(CHIP_EDGE);
+            frame.stroke(&chip, line);
             let name = chip_label(entry);
+            let cy = yy + h / 2.0;
             let count = chip_count_label(entry);
             let name_w = text_width(&name, size, false);
             let count_w = text_width(&count, count_size, false);
-            let gap = 6.0 * scale;
+            let gap = COUNT_GAP * scale;
             let start_x = x + w / 2.0 - (name_w + gap + count_w) / 2.0;
             let (name_x, count_x) = if mirrored {
                 (start_x + count_w + gap, start_x)
             } else {
                 (start_x, start_x + name_w + gap)
             };
-            let cy = yy + h / 2.0;
             frame.fill_text(mid_text(
                 name,
                 Point::new(name_x, cy),

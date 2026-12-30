@@ -588,7 +588,7 @@ fn daemon_result_handlers_are_typed() {
     for owner in [
         "src/app/state/daemon.rs",
         "src/app/state/tasks.rs",
-        "src/frontend/settings/folio/folio.rs",
+        "src/frontend/settings/folio/workbench.rs",
         "src/frontend/settings/tabs/builder.rs",
         "src/frontend/ui/bar/action.rs",
         "src/frontend/ui/bar/model/builder.rs",

@@ -1,5 +1,5 @@
 use crate::domain::schedule::{
-    Block, ConditionKind, ConditionNode, GroupOperator, RuleRow, WEEKDAYS,
+    Appearance, Block, ConditionKind, ConditionNode, GroupOperator, RuleRow, WEEKDAYS,
 };
 use crate::frontend::animation::{MotionProfile, MotionTier, Tween};
 
@@ -22,9 +22,10 @@ pub enum BlockKind {
     Battery,
     Output,
     OutputCount,
+    Appearance,
 }
 
-pub const BLOCK_KINDS: [(BlockKind, &str); 11] = [
+pub const BLOCK_KINDS: [(BlockKind, &str); 12] = [
     (BlockKind::Weekday, "schedule-kind-weekday"),
     (BlockKind::TimeWindow, "schedule-kind-time-range"),
     (BlockKind::TimeAfter, "schedule-kind-after-time"),
@@ -36,6 +37,7 @@ pub const BLOCK_KINDS: [(BlockKind, &str); 11] = [
     (BlockKind::Battery, "schedule-kind-battery"),
     (BlockKind::Output, "schedule-kind-output"),
     (BlockKind::OutputCount, "schedule-kind-output-count"),
+    (BlockKind::Appearance, "schedule-kind-appearance"),
 ];
 
 pub fn default_block(kind: BlockKind) -> Block {
@@ -51,9 +53,11 @@ pub fn default_block(kind: BlockKind) -> Block {
         BlockKind::Battery => Block::Battery("<=".into(), "30".into()),
         BlockKind::Output => Block::Output("DP-1".into()),
         BlockKind::OutputCount => Block::OutputCount(">=".into(), "2".into()),
+        BlockKind::Appearance => Block::Appearance(Appearance::Dark),
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 pub struct ScheduleEditor {
     pub rows: Vec<RuleRow>,
     pub enabled: bool,

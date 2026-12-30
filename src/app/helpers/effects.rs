@@ -1,5 +1,4 @@
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending};
 
 pub(crate) fn open_effects(
     app: &mut App,
@@ -51,12 +50,15 @@ fn open_effects_inner(
     effects.set_chrome(&crate::frontend::effects::dark_chrome(&app.theme.palette));
     let preview_source = effects.display_source();
     if !preview_source.is_empty()
-        && let Some((rgba, width, height)) = crate::infrastructure::preview::decode_effect_source(
+        && let Some(decoded) = crate::infrastructure::preview::decode_effect_source(
             &preview_source,
             wall_proto::EFFECT_PREVIEW_MAX_EDGE,
         )
     {
-        effects.set_source_texture(rgba, width, height);
+        if preview_source == effects.source_path() {
+            effects.set_crop_size(decoded.original);
+        }
+        effects.set_source_texture(decoded.rgba, decoded.width, decoded.height);
     }
     if !effects.source_path().is_empty() && effects.source_path() != preview_source {
         let source = effects.source_path().to_string();

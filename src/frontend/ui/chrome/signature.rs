@@ -33,6 +33,9 @@ pub fn chrome_signature(chrome: &[Chrome], back: Option<&BackPanel>, palette: &P
             for value in [panel.cx, panel.cy, panel.hw, panel.hh, panel.skew, panel.edge_tilt] {
                 hasher.write_u32(value.to_bits());
             }
+            for value in panel.unfurled.into_iter().flatten() {
+                hasher.write_u32(value.to_bits());
+            }
             for size in panel.corners.sizes {
                 hasher.write_u32(size.to_bits());
             }
@@ -47,12 +50,12 @@ pub fn chrome_signature(chrome: &[Chrome], back: Option<&BackPanel>, palette: &P
             hasher.write_u8(u8::from(panel.removal.enabled()));
             hasher.write(panel.kind_label.as_bytes());
             hasher.write_usize(panel.fields.len());
-            for (key, value) in &panel.fields {
+            for (key, value) in panel.fields.iter() {
                 hasher.write(key.as_bytes());
                 hasher.write(value.as_bytes());
             }
             hasher.write_usize(panel.tags.len());
-            for tag in &panel.tags {
+            for tag in panel.tags.iter() {
                 hasher.write(tag.as_bytes());
             }
             hasher.write_u8(panel.favourite as u8);
@@ -62,7 +65,9 @@ pub fn chrome_signature(chrome: &[Chrome], back: Option<&BackPanel>, palette: &P
             hasher.write_i32((panel.chip_pop * 256.0) as i32);
             hasher.write_i32(panel.pop_idx);
             hasher.write_u8(panel.static_img as u8);
-            panel.drawing.hash(&mut hasher);
+            panel.transition.hash(&mut hasher);
+            panel.text.hash(&mut hasher);
+            panel.prepare.hash(&mut hasher);
             hasher.write_u8(panel.overview_available as u8);
             hasher.write_u8(panel.reset_thumbnail as u8);
             hasher.write_u8(panel.revealable as u8);

@@ -26,6 +26,7 @@ fn control_value(control: &Control) -> Value {
         Control::Chips { path, options, current, disabled, background } => {
             json!({"kind":"chips","path":path,"options":options,"current":current,"disabled":disabled,"background":background.is_some()})
         }
+        Control::Fold { target, .. } => json!({"kind":"fold","target":target}),
         Control::ActionBtn { id, label } => {
             json!({"kind":"action","action":format!("{id:?}"),"label":label})
         }
@@ -46,6 +47,7 @@ fn control_value(control: &Control) -> Value {
         Control::Static => json!({"kind":"static"}),
         Control::Code { snippet } => json!({"kind":"code","snippet":snippet}),
         Control::Preview => json!({"kind":"preview"}),
+        Control::Screen(_) => json!({"kind":"screen"}),
     }
 }
 
@@ -76,6 +78,10 @@ fn fixture(
             can_enable: false,
             can_disable: true,
             can_adopt: true,
+            confirmation: None,
+            conflicting_output: None,
+            review_matches: Vec::new(),
+            review_scheme: None,
             template_path: String::new(),
             customized: false,
             can_disconnect: true,
@@ -100,11 +106,12 @@ fn fixture(
         ..Default::default()
     };
     let sddm_themes = [String::from("breeze")];
+    let ready = crate::contracts::settings::ModelTask::Done("Semantic model ready".into());
     let source = crate::frontend::settings::PlaceSource {
         cfg,
         themes: &themes,
         folders: &folders,
-        analysis: "Semantic model ready",
+        model_task: &ready,
         backends: &backends,
         runtime: RuntimeStatus {
             outputs: &outputs,
@@ -117,7 +124,19 @@ fn fixture(
             ..Default::default()
         },
     };
-    let places: Vec<_> = source.places().into_iter().map(|place| {
+    let picked = (0..statuses.len()).filter_map(|at| u8::try_from(at).ok()).map(|at| {
+        let runtime = RuntimeStatus { display: Some(at), ..source.runtime };
+        let page = crate::frontend::settings::page::WALLPAPERS_DISPLAYS;
+        let mut place = crate::frontend::settings::PlaceSource { runtime, ..source }.place(page);
+        place.sections.retain(|section| {
+            section.id.category == category::DISPLAYS && section.id.key != PICTURE
+        });
+        place
+    });
+    let places: Vec<_> = source.places().into_iter().chain(picked).map(|mut place| {
+        for section in &mut place.sections {
+            section.groups.retain(|group| !group.greyed);
+        }
         json!({"key":place.key,"sections":place.sections.iter().map(|section| json!({"title":section.title,"description":section.desc,"rows":section.rows().map(row_value).collect::<Vec<_>>()})).collect::<Vec<_>>()})
     }).collect();
     json!({"scenario":name,"places":places})
@@ -154,6 +173,10 @@ fn all_fixtures() -> Vec<Value> {
         ("default", FakeSettingsSource::default()),
         ("niri", FakeSettingsSource::default().with_niri(true)),
         ("steam_off", FakeSettingsSource::default().with_flag(keys::features::STEAM, false)),
+        (
+            "clips_off",
+            FakeSettingsSource::default().with_flag(keys::we_render::CLIP_THUMBNAILS, false),
+        ),
         ("awww", FakeSettingsSource::default().with_text(keys::paper::ENGINE, "awww")),
         ("static_theme", FakeSettingsSource::default().with_text(keys::theme::BACKEND, "static")),
         ("matugen", FakeSettingsSource::default().with_text(keys::theme::BACKEND, "matugen")),
@@ -175,6 +198,10 @@ fn all_fixtures() -> Vec<Value> {
             "collection",
             FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "collection"),
         ),
+        (
+            "lighthouse",
+            FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "lighthouse"),
+        ),
     ];
     cases.iter().map(|(name, cfg)| fixture(name, cfg, &outputs)).collect()
 }
@@ -190,7 +217,7 @@ fn dump_inventory() {
 fn control_contract(row: &Value, out: &mut Vec<Value>) {
     let control = &row["control"];
     let kind = control["kind"].as_str().unwrap_or_default();
-    if !matches!(kind, "static" | "segment" | "preview") {
+    if !matches!(kind, "static" | "segment" | "preview" | "screen" | "fold") {
         let mut record = serde_json::Map::new();
         for field in [
             "kind",
@@ -266,7 +293,11 @@ fn dissolved(control: &Value) -> bool {
     }
 }
 
-const RETIRED: [&str; 6] = [
+const REMEMBERED: [&str; 2] = ["display.fillModes.DP-3", "display.outputLocks.DP-3"];
+const FORGET: &str = "ForgetMonitor(\"offline\")";
+
+const RETIRED: [&str; 7] = [
+    keys::drawing::ENABLED,
     keys::selector::ROUND_CORNERS,
     keys::selector::GRID_ROUND_CORNERS,
     keys::selector::GRID_CORNER_RADIUS,
@@ -281,14 +312,42 @@ fn corner_group(control: &Value, baseline: &[Value]) -> bool {
         && !baseline.iter().any(|old| old["path"] == control["path"])
 }
 
-fn layout_extra(control: &Value) -> bool {
-    let action = control["action"].as_str().unwrap_or_default();
-    action.starts_with("UsePremade")
+fn pointer(control: &Value) -> bool {
+    control["action"].as_str().is_some_and(|action| action.starts_with("OpenStudio"))
+}
+
+const STUDIO_ACTIONS: [&str; 6] = [
+    "UsePremade",
+    "ArrangePicker",
+    "Nudge",
+    "CentreNudge",
+    "CreateResolutionPresetBand",
+    "RemoveResolutionPreset",
+];
+
+fn studied(control: &Value) -> bool {
+    let moved = |action: &str| STUDIO_ACTIONS.iter().any(|name| action.starts_with(name));
+    control["path"].as_str().is_some_and(crate::frontend::settings::studio::owns)
+        || control["action"].as_str().is_some_and(moved)
         || control["items"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item["action"].as_str().is_some_and(|id| id.starts_with("Nudge")))
+            items.iter().all(|item| item["action"].as_str().is_some_and(moved))
         })
+}
+
+fn bar_style(control: &Value) -> bool {
+    crate::contracts::picker::Mode::ALL.iter().any(|mode| control["path"] == mode.bar_style_key())
+}
+
+fn border_width(control: &Value) -> bool {
+    use crate::contracts::settings::borders::{ALL, BorderKeys};
+    ALL.iter().flat_map(BorderKeys::paths).any(|path| control["path"] == path)
+}
+
+fn transition_colour(control: &Value) -> bool {
+    paper_control::transitions::COLOURABLE_TRANSITIONS.iter().any(|transition| {
+        control["path"]
+            == crate::contracts::settings::colour_key(transition.id, keys::transition::COLOR_SOURCE)
+    })
 }
 
 fn values(control: &Value) -> Vec<String> {
@@ -307,17 +366,40 @@ fn contract_id(control: &Value) -> String {
     )
 }
 
+const SNIPPET: &str = "code";
+const PICTURE: &str = "settings-tab-displays";
+const LEDGER_REMOVE: &str = "RemoveFolder(";
+
+fn woken(item: &Value) -> bool {
+    let cfg = FakeSettingsSource::default();
+    let source = crate::frontend::settings::test_source::place_source(&cfg);
+    [crate::frontend::settings::place::WALLPAPERS, crate::frontend::settings::place::COLOURS]
+        .iter()
+        .flat_map(|key| {
+            let sections = source.old_place(key).sections;
+            source.asleep(key, &sections)
+        })
+        .any(|asleep| asleep.row.control.path().is_some_and(|path| item["path"] == path))
+}
+
 #[test]
 fn baseline_controls_preserved() {
     let expected: Value = serde_json::from_str(include_str!("settings_contract.json")).unwrap();
     let actual: Vec<_> = all_fixtures().iter().map(fixture_contract).collect();
     let expected = expected.as_array().unwrap();
+    let every: Vec<&Value> = expected
+        .iter()
+        .flat_map(|scenario| scenario["controls"].as_array().into_iter().flatten())
+        .collect();
     assert_eq!(actual.len(), expected.len());
     for (fixture, expected) in actual.iter().zip(expected) {
         assert_eq!(fixture["scenario"], expected["scenario"]);
         let mut remaining = fixture["controls"].as_array().unwrap().clone();
         remaining
             .retain(|item| !super::ownership_tests::ADDED.iter().any(|path| item["path"] == *path));
+        remaining.retain(|item| {
+            !super::ownership_tests::ADDED_ACTIONS.iter().any(|action| item["action"] == *action)
+        });
         let composites: Vec<_> = super::ownership_tests::COMPOSITES
             .iter()
             .filter_map(|(path, parts)| {
@@ -332,12 +414,29 @@ fn baseline_controls_preserved() {
             .collect();
         let baseline = expected["controls"].as_array().unwrap();
         remaining.retain(|item| {
-            !layout_extra(item)
+            !pointer(item)
                 && !corner_group(item, baseline)
+                && !border_width(item)
+                && !bar_style(item)
+                && !transition_colour(item)
                 && !super::ownership_tests::COMPOSITES.iter().any(|(path, _)| item["path"] == *path)
         });
         let retired = |control: &&Value| RETIRED.iter().any(|path| control["path"] == *path);
-        for control in baseline.iter().filter(|control| !dissolved(control) && !retired(control)) {
+        for path in REMEMBERED {
+            assert!(!remaining.iter().any(|item| item["path"] == path), "{path} while offline");
+        }
+        let forget = remaining.iter().position(|item| item["action"] == FORGET);
+        remaining.swap_remove(forget.expect("forget offered"));
+        let remembered = |control: &&Value| REMEMBERED.iter().any(|path| control["path"] == *path);
+        let snippet = |control: &&Value| control["kind"] == SNIPPET;
+        let kept = |control: &&Value| {
+            !dissolved(control)
+                && !retired(control)
+                && !remembered(control)
+                && !studied(control)
+                && !snippet(control)
+        };
+        for control in baseline.iter().filter(kept) {
             if let Some(index) = remaining.iter().position(|item| item == control) {
                 remaining.swap_remove(index);
                 continue;
@@ -351,6 +450,11 @@ fn baseline_controls_preserved() {
                 assert!(offered.contains(&value), "{id} needs {value}");
             }
         }
+        remaining.retain(|item| {
+            !every.contains(&item)
+                && !woken(item)
+                && !item["action"].as_str().is_some_and(|action| action.starts_with(LEDGER_REMOVE))
+        });
         assert!(remaining.is_empty(), "{remaining:?}");
     }
 }

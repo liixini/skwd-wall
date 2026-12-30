@@ -24,3 +24,6 @@ settings-paths-removed-excluded = Pasta excluída removida: { $path }
 settings-paths-watch-polling = Sondagem
 settings-paths-watch-error = Não é possível ler
 settings-paths-watch-error-note = Verifique se está montada e legível. A sondagem continua tentando.
+
+settings-paths-smb-share = Compartilhamento SMB
+settings-paths-smb-share-desc = Marque um compartilhamento SMB já montado para verificação recursiva. As pastas excluídas continuam fora da biblioteca.

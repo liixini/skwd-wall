@@ -327,10 +327,7 @@ fn sentinel_range_capped() {
 
 #[test]
 fn arabic_tokens_one_line() {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     let [_, narrow] = STRIP_WIDTHS;
     let sentence = Sentence { spec: say_on(locale("ar-SA"), SAY_SIZE, board().surface, None) };
     let mut state = State::default();
@@ -344,10 +341,7 @@ fn arabic_tokens_one_line() {
 
 #[test]
 fn arabic_fits_width() {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     for frame in STRIP_WIDTHS {
         let limit = frame - STRIP_PADDING * 2.0;
         let sentence = Sentence { spec: say_on(locale("ar-SA"), SAY_SIZE, board().surface, None) };
@@ -404,10 +398,7 @@ fn wrapped_token_lines() {
 
 #[test]
 fn overflow_breaks_before_token() {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     let [_, narrow] = STRIP_WIDTHS;
     let limit = narrow - STRIP_PADDING * 2.0;
     let sentence = Sentence { spec: say_on(locale("ar-SA"), SAY_SIZE, board().surface, None) };
@@ -419,10 +410,7 @@ fn overflow_breaks_before_token() {
 
 #[test]
 fn rtl_plain_wraps() {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     let palette = board();
     let said = "يجري البحث في Bing اليومي وYouTube. يحتاج Unsplash إلى مفتاح وصول. يحتاج Pexels إلى مفتاح API.";
     let sentence = Sentence {
@@ -451,17 +439,14 @@ fn rtl_plain_wraps() {
 #[test]
 fn plain_keeps_leading_space() {
     let sentence = battery(None);
-    let laid = sentence.spans(&[], &[]);
+    let laid = sentence.spans(&super::Wraps::default());
     let texts: Vec<_> = laid.spans.iter().map(|span| span.text.as_ref()).collect();
     assert!(texts.contains(&" in "), "{texts:?}");
 }
 
 #[test]
 fn rtl_breaks_stay_rtl() {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     let palette = board();
     let sentence = Sentence {
         spec: SentenceSpec {
@@ -486,6 +471,42 @@ fn rtl_breaks_stay_rtl() {
     assert!(state.spans.iter().any(|span| span.text == super::LINE_BREAK), "forced break");
     let runs: Vec<_> = state.paragraph.buffer().layout_runs().map(|run| run.rtl).collect();
     assert!(runs.len() > 1 && runs.iter().all(|rtl| *rtl), "{runs:?}");
+}
+
+#[test]
+fn rtl_tokens_stack() {
+    crate::shell::use_bundled_fonts(Script::Arabic);
+    let palette = board();
+    let folder =
+        "/run/media/someone/Games Library/SteamLibrary/steamapps/common/wallpaper_engine/assets";
+    let method = "steamcmd (بلا عميل Steam؛ يحتاج إلى steamcmd وتسجيل دخول لمرة واحدة)";
+    for (label, kind) in [(folder, Token::Text), (method, Token::Menu)] {
+        let sentence = Sentence {
+            spec: SentenceSpec {
+                pieces: vec![Piece::token(RATE, label, kind, Msg::Open(RATE))],
+                size: SAY_SIZE,
+                leading: SAY_LEADING,
+                scale: 1.0,
+                palette,
+                plane: palette.surface,
+                focused: None,
+                ring: false,
+                popover: None,
+                centred: false,
+            },
+        };
+        let mut state = State::default();
+        crate::i18n::with_language("ar-SA", || sentence.shape(&mut state, &limits(200.0)));
+        let buffer = state.paragraph.buffer();
+        assert!(buffer.layout_runs().all(|run| run.rtl && run.line_w <= 200.0), "{label}");
+        let drawn: usize = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .map(|glyph| glyph.end - glyph.start)
+            .sum();
+        let held: usize = buffer.lines.iter().map(|line| line.text().trim_end().len()).sum();
+        assert!(drawn >= held, "{label} {drawn} of {held}");
+    }
 }
 
 const LOOKS: [KeyLook; 5] =
@@ -665,29 +686,26 @@ fn only_keys_clip_dashes() {
 
 #[test]
 fn text_wraps_at_spaces() {
-    let wrapped = shown(&Token::<Msg>::Text, "two words", false);
+    let wrapped = shown(&Token::<Msg>::Text, "two words", false, false);
     assert!(wrapped.contains(' '));
     for kind in [Token::<Msg>::Menu, Token::Key(KeyLook::Bound), Token::Link] {
-        assert!(!shown(&kind, "two words", false).contains(' '));
+        assert!(!shown(&kind, "two words", false, false).contains(' '));
     }
 }
 
 #[test]
 fn mentions_skip_gap() {
     use super::GLYPH_GAP;
-    let plain = shown::<Msg>(&Token::Mention { underlined: false }, "Colours", false);
+    let plain = shown::<Msg>(&Token::Mention { underlined: false }, "Colours", false, false);
     assert!(!plain.ends_with(GLYPH_GAP), "{plain:?}");
-    let link = shown::<Msg>(&Token::Link, "Colours", false);
+    let link = shown::<Msg>(&Token::Link, "Colours", false, false);
     assert!(link.ends_with(GLYPH_GAP), "{link:?}");
 }
 
 const FA_LABEL: [&str; 2] = ["مسیر پیکربندی\u{2002}", "برنامه\u{200c}ی Matugen بیرونی"];
 
 fn fa_label(width: f32) -> State {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(crate::i18n::Script::Arabic).into());
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Arabic);
     let pieces = FA_LABEL.iter().map(|part| Piece::<Msg>::inked(*part, 12.0, Color::WHITE));
     let sentence = Sentence { spec: super::prose(pieces.collect(), super::PLAIN_LEADING) };
     let mut state = State::default();
@@ -745,10 +763,7 @@ fn sliver_keeps_first_line() {
 const UNITS: [&str; 7] = ["924 px", "40 %", "300 ms", "1.5 x", "90°", "Desk", "dawn_01.png"];
 
 fn units_said() -> State {
-    iced::advanced::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(Script::Arabic).into());
+    crate::shell::use_bundled_fonts(Script::Arabic);
     let mut pieces = vec![Piece::plain("گوشه\u{200c}ها ")];
     for (at, unit) in UNITS.into_iter().enumerate() {
         if at > 0 {
@@ -804,5 +819,37 @@ fn rtl_units_read_ltr() {
             run.text.get(glyph.start..glyph.end) == Some("،") && glyph.x > last && glyph.x < first
         });
         assert!(comma, "{spans:?}");
+    }
+}
+
+#[test]
+fn wide_tokens_wrap_words() {
+    let palette = board();
+    let label = "Использовать общее · Заполнение";
+    let sentence = Sentence {
+        spec: SentenceSpec {
+            pieces: vec![Piece::token(MODE, label, Token::Menu, Msg::Open(MODE))],
+            size: 12.5,
+            leading: SAY_LEADING,
+            scale: 1.0,
+            palette,
+            plane: palette.surface,
+            focused: None,
+            ring: false,
+            popover: None,
+            centred: false,
+        },
+    };
+    let mut state = State::default();
+    sentence.shape(&mut state, &limits(150.0));
+    let runs: Vec<_> = state.paragraph.buffer().layout_runs().collect();
+    assert!(runs.len() > 1, "token wraps");
+    for run in &runs[..runs.len() - 1] {
+        let end = run.glyphs.iter().map(|glyph| glyph.end).max().unwrap_or_default();
+        let rest = run.text[end..].trim_start_matches('\u{2060}');
+        let parted = rest.is_empty()
+            || rest.starts_with(char::is_whitespace)
+            || run.text[..end].ends_with(char::is_whitespace);
+        assert!(parted, "split inside a word: {}", &run.text[..end]);
     }
 }

@@ -5,29 +5,6 @@ use std::fmt::Write;
 pub struct WgpuGraphicsProbe;
 
 impl GraphicsProbe for WgpuGraphicsProbe {
-    fn devices(&self) -> Vec<crate::contracts::capabilities::GraphicsDevice> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..Default::default()
-        });
-        let mut devices = instance
-            .enumerate_adapters(wgpu::Backends::VULKAN)
-            .into_iter()
-            .filter_map(|adapter| {
-                if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-                    return None;
-                }
-                Some(crate::contracts::capabilities::GraphicsDevice {
-                    id: device_id(&adapter)?,
-                    name: adapter.get_info().name,
-                })
-            })
-            .collect::<Vec<_>>();
-        devices.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-        devices.dedup_by(|a, b| a.id == b.id);
-        devices
-    }
-
     fn probe(&self) -> GraphicsCard {
         let started = std::time::Instant::now();
         let backends = wgpu::Backends::VULKAN;
@@ -51,9 +28,25 @@ impl GraphicsProbe for WgpuGraphicsProbe {
                 let info = adapter.get_info();
                 GraphicsCard { name: info.name, tier: classify(info.device_type) }
             }
-            None => GraphicsCard { name: String::from("unknown"), tier: GraphicsTier::Other },
+            None => GraphicsCard::unknown(),
         }
     }
+}
+
+pub fn vulkan_ids() -> Vec<(String, String)> {
+    let backends = wgpu::Backends::VULKAN;
+    let instance =
+        wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+    instance
+        .enumerate_adapters(backends)
+        .iter()
+        .filter_map(|adapter| {
+            let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+            let raw = hal.shared_instance().raw_instance();
+            let pci = paper_control::gpu::vulkan_id(raw, hal.raw_physical_device())?;
+            Some((device_id(adapter)?, pci))
+        })
+        .collect()
 }
 
 fn device_id(adapter: &wgpu::Adapter) -> Option<String> {

@@ -1,7 +1,6 @@
 use log::{info, warn};
 
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::{App, version_mismatch};
 
 impl App {
     pub(in crate::app) fn on_weather(&mut self, result: crate::contracts::daemon::WeatherStatus) {

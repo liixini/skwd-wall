@@ -21,7 +21,7 @@ tags-clear-count = Borrar { $count }
 tags-search-mode-tags = Etiquetas
 tags-search-mode-describe = Describir
 tags-search-tags-placeholder = Buscar etiquetas y metadatos…
-tags-search-range-help = Rangos: width:1920..3840 · duration:<30s · size:>=10MiB · | significa O · - excluye
+tags-search-range-help = Rangos: width:1920..3840 · duration:<30s · size:>=10MiB · f:"nombre" · | significa O · - excluye
 tags-search-predicates = Filtros de metadatos
 tags-search-describe-placeholder = Describe el fondo que buscas…
 tags-search-model-default = SigLIP2 B/16

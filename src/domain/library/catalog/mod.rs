@@ -1,5 +1,4 @@
-#[allow(clippy::module_inception)]
-mod catalog;
+mod model;
 mod tests;
 
-pub use catalog::{Catalog, Wallpaper, WallpaperColor, WallpaperKind};
+pub use model::{Catalog, Still, Wallpaper, WallpaperColor, WallpaperKind};

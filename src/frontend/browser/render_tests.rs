@@ -90,7 +90,6 @@ fn render(browser: &Browser, screen: Size, grid: BrowserGrid, preview: f32, out:
     let cache = iced::widget::canvas::Cache::new();
     let render = std::sync::Arc::new(crate::frontend::scene::RenderSnapshot::default());
     let uploads = crate::contracts::preview::UploadQueue::default();
-    let pool = std::sync::Arc::new(crate::contracts::preview::BufPool::new(1, 1));
     let availability = [Source::Steam, Source::Wallhaven]
         .map(|source| SourceAvailability { source, unavailable: None });
     crate::frontend::headless::capture(screen, crate::frontend::ui::UI_FONT, out, || {
@@ -100,9 +99,11 @@ fn render(browser: &Browser, screen: Size, grid: BrowserGrid, preview: f32, out:
             false,
             (screen.width, screen.height),
             grid,
-            render.clone(),
-            uploads.clone(),
-            pool.clone(),
+            crate::app::scene::BrowserSceneProgram {
+                render: render.clone(),
+                uploads: uploads.clone(),
+                compiler: std::sync::Arc::new(crate::contracts::rendering::Inline),
+            },
             &cache,
             1.0,
             0.0,
@@ -118,13 +119,9 @@ fn render(browser: &Browser, screen: Size, grid: BrowserGrid, preview: f32, out:
 #[test]
 #[ignore = "manual offscreen render of the Workshop browser"]
 fn render_workshop() {
-    let images: Vec<String> =
-        std::env::var(IMAGES).expect(IMAGES).split(':').map(str::to_owned).collect();
-    let out = std::env::var(OUT).expect(OUT);
-    iced_wgpu::graphics::text::font_system()
-        .write()
-        .expect("font system")
-        .load_font(crate::shell::ui_font_bytes(crate::i18n::Script::Latin).into());
+    let [images, out] = crate::infrastructure::tool_env::tool_env([IMAGES, OUT]);
+    let images: Vec<String> = images.split(':').map(str::to_owned).collect();
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Latin);
     let mut browser = browser(&images);
     for (width, height, name, rows) in SCREENS {
         let screen = Size::new(width, height);

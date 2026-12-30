@@ -1,5 +1,4 @@
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::App;
 
 impl App {
     pub(super) fn on_browser_collections(

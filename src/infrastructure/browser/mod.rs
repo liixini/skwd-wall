@@ -1,7 +1,7 @@
 mod availability;
 mod links;
 mod protocol;
-pub use links::open_workshop_link;
+pub use links::{open_link, open_workshop_link};
 
 #[cfg(test)]
 mod tests;

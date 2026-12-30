@@ -1,14 +1,15 @@
 use iced::widget::text::LineHeight;
-use iced::widget::{Space, button, column, container, scrollable, stack, text_input};
+use iced::widget::{Space, button, scrollable, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::sections::{
     BODY, Paint, Staggered, TokenSide, action_button, phrase, popover, reveal, row_widget_id, rule,
-    section_identity, token_key, token_pieces,
+    section_identity, toggle, token_key, token_pieces,
 };
 use crate::app::Message;
 use crate::contracts::settings::{FolderKind, ProfileState};
 use crate::frontend::components::with_alpha;
+use crate::frontend::settings::control_id;
 use crate::frontend::settings::{
     ActionId, Control, FolderRow, PageSection, Row, SEGMENT_PREFIX, STATES, SectionId,
     SettingsFocus, SettingsMsg, TagTone, TreeNode, WORKSHOP_TAG, flash_key, folder_ledger,
@@ -18,10 +19,12 @@ use crate::frontend::settings::{
     FILTER_KEY, FOLDER_LIST, PageCtx, TREE_LIST, page_rows, profile_page, state_position,
 };
 use crate::frontend::ui::calm::{self, Piece};
+use crate::frontend::ui::probe::{ControlTag, tagged};
 use crate::frontend::ui::{
-    TWISTY_CLOSED, TWISTY_OPEN, UI_FONT, label, legible_type_scale, logical_padding, row, start,
+    TWISTY_CLOSED, TWISTY_OPEN, TipLook, UI_FONT, column, container, label, legible_type_scale,
+    logical_padding, row, start, tip,
 };
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{capitals, tr, tr_args};
 
 struct LineMetrics {
     gap: f32,
@@ -156,9 +159,6 @@ struct TreeMetrics {
     word_line: f32,
     word_pad: f32,
     ring: f32,
-    tip: f32,
-    tip_pad: f32,
-    tip_gap: f32,
     source: f32,
     source_alpha: f32,
     note: f32,
@@ -187,9 +187,6 @@ const TREE: TreeMetrics = TreeMetrics {
     word_line: 2.0,
     word_pad: 1.0,
     ring: 2.0,
-    tip: 11.0,
-    tip_pad: 6.0,
-    tip_gap: 4.0,
     source: 11.5,
     source_alpha: 0.5,
     note: 10.5,
@@ -202,6 +199,7 @@ const TREE: TreeMetrics = TreeMetrics {
 const SOURCE_KEY: &str = "settings-paths-removed-source";
 const EXCLUDED_KEY: &str = "settings-paths-removed-excluded";
 const JOINER: &str = " · ";
+const SELECTED_REASON: &str = "selected";
 const HINT_KEY: &str = "settings-library-excluded-hint";
 const FROM_KEY: &str = "settings-library-from";
 const TERMINAL_KEY: &str = "settings-library-terminal";
@@ -354,7 +352,11 @@ fn linked<'a>(
     calm::sentence(calm::SentenceSpec { size: type_size, ..spec })
 }
 
-fn folder_line<'a>(folder: FolderRow, walk: &mut Walk<'a>) -> Element<'a, Message> {
+fn folder_line<'a>(
+    kind: FolderKind,
+    folder: FolderRow,
+    walk: &mut Walk<'a>,
+) -> Element<'a, Message> {
     let paint = walk.paint;
     let (path, at) = walk.text();
     let mut copy = row![path].spacing(paint.size(LINE.gap)).align_y(Alignment::Center);
@@ -374,11 +376,21 @@ fn folder_line<'a>(folder: FolderRow, walk: &mut Walk<'a>) -> Element<'a, Messag
     let cells = row![container(copy.wrap()).width(Length::Fill), walk.button(), walk.button()]
         .spacing(paint.size(LINE.gap))
         .align_y(Alignment::Center);
+    let mut content = column![cells];
+    if kind == FolderKind::Source {
+        let (row, _, lit) = walk.next();
+        let share = toggle(row.control, true, lit, paint);
+        content = content.push(
+            row![label(row.title, LINE.note, paint.scale, hint_ink(paint, BODY.hint_alpha)), share]
+                .spacing(paint.size(LINE.gap))
+                .align_y(Alignment::Center),
+        );
+    }
     let flash = paint.focus.bar_reveals.get(&flash_key(&folder.key)).map_or(0.0, |tween| tween.x);
     let glow = calm::tint(paint.open_plane(), paint.palette.primary, LINE.flash * flash);
     let [vertical, horizontal] = BODY.line_padding.map(|px| paint.size(px));
     column![
-        container(cells)
+        container(content)
             .id(row_widget_id(walk.owner, at))
             .padding([vertical, horizontal])
             .width(Length::Fill)
@@ -425,7 +437,7 @@ fn folder_parts<'a>(
     let count = ledger.rows.len() + usize::from(ledger.rows.iter().any(|row| row.note.is_some()));
     let mut lines = column![];
     for folder in ledger.rows {
-        lines = lines.push(folder_line(folder, &mut walk));
+        lines = lines.push(folder_line(kind, folder, &mut walk));
     }
     let undone = ctx.lists.undo.filter(|(undone, _)| *undone == kind);
     let lines: Element<'a, Message> = if kind == FolderKind::Source {
@@ -440,6 +452,15 @@ fn folder_parts<'a>(
         lines.into()
     };
     let mut group = column![stagger.wrap(lines, paint)];
+    if kind == FolderKind::Source {
+        group = group.push(calm::worded(
+            tr("settings-paths-smb-share-desc"),
+            LINE.hint,
+            paint.scale,
+            hint_ink(paint, LINE.hint_alpha),
+            LINE.hint_leading,
+        ));
+    }
     if let Some((_, path)) = undone {
         group = group.push(undo_line(kind, path, &mut walk));
     }
@@ -487,6 +508,7 @@ fn disabled_add(paint: Paint<'_>) -> Element<'_, Message> {
         fade: 1.0,
         height: super::control::ButtonHeight::Compact,
         motion: paint.motion,
+        accent: false,
     })
 }
 
@@ -511,7 +533,7 @@ fn undo_line<'a>(kind: FolderKind, path: &str, walk: &mut Walk<'a>) -> Element<'
 
 fn group_label<'a>(caption: &str, paint: Paint<'a>) -> Element<'a, Message> {
     container(label(
-        caption.to_uppercase(),
+        capitals(caption),
         BODY.heading,
         paint.scale,
         hint_ink(paint, BODY.heading_alpha),
@@ -556,23 +578,18 @@ fn profile_item<'a>(
         .height(Length::Fill)
         .style(move |_| crate::frontend::ui::bg_style(marker));
     let bar = container(bar).width(Length::Fill).height(Length::Fill).align_x(start());
-    button(stack![line, bar])
+    let tag = control_id::action_tag(&id).blocked(selected.then_some(SELECTED_REASON));
+    let item = button(stack![line, bar])
         .width(Length::Fill)
         .padding(logical_padding(0.0, paint.size(PANEL.item_pad), 0.0, 0.0))
         .on_press(Message::Settings(SettingsMsg::Run(id)))
-        .style(move |_, status| calm::style::item(plane, &palette, selected || lit, status))
-        .into()
+        .style(move |_, status| calm::style::item(plane, &palette, selected || lit, status));
+    tagged(item, &tag)
 }
 
-fn tipped<'a>(content: Element<'a, Message>, tip: &str, paint: Paint<'a>) -> Element<'a, Message> {
-    let palette = *paint.palette;
-    let ground = palette.surface;
-    let bubble = container(label(tip.to_string(), TREE.tip, paint.scale, palette.surface_text))
-        .padding(paint.size(TREE.tip_pad))
-        .style(move |_| calm::style::popover(ground, &palette));
-    iced::widget::tooltip(content, bubble, iced::widget::tooltip::Position::Top)
-        .gap(paint.size(TREE.tip_gap))
-        .into()
+fn tipped<'a>(content: Element<'a, Message>, copy: &str, paint: Paint<'a>) -> Element<'a, Message> {
+    let look = TipLook { palette: paint.palette, scale: paint.scale, face: None };
+    tip(content, copy, iced::widget::tooltip::Position::Top, look)
 }
 
 fn command_row<'a>(tip: &str, walk: &mut Walk<'a>) -> Element<'a, Message> {
@@ -642,6 +659,7 @@ fn find_field<'a>(ctx: &PageCtx<'a>, lit: bool, paint: Paint<'a>) -> Element<'a,
         .font(UI_FONT)
         .size(paint.size(PANEL.find_text) * legible_type_scale(1.0))
         .padding(Padding::ZERO)
+        .align_x(start())
         .width(Length::Fill)
         .style(move |_, _| {
             let mut style =
@@ -799,15 +817,16 @@ fn words<'a>(node: &TreeNode, state: ProfileState, walk: &mut Walk<'a>) -> Eleme
     let settled = state_position(state);
     let position = paint.focus.bar_reveals.get(&key).map_or(settled, |tween| tween.x);
     let choice = lit.then(|| paint.focus.focused_choice.unwrap_or(settled as usize));
+    let path = row.control.path().unwrap_or_default().to_string();
     let mut line = row![].spacing(paint.size(TREE.word_gap));
     for (at, (candidate, name)) in STATES.iter().enumerate() {
         let on = (1.0 - (position - at as f32).abs()).clamp(0.0, 1.0);
-        let message = (*candidate != state).then(|| {
-            let path = row.control.path().unwrap_or_default().to_string();
-            Message::Settings(SettingsMsg::Pick(path, candidate.key().to_string()))
-        });
+        let message = (*candidate != state)
+            .then(|| Message::Settings(SettingsMsg::Pick(path.clone(), candidate.key().into())));
         let caption = tr(name).to_string();
-        line = line.push(word(caption, tr(TIPS[at]), message, on, choice == Some(at), paint));
+        let tag = ControlTag::new(control_id::SURFACE, &path).instance(candidate.key());
+        let shown = word(caption, tr(TIPS[at]), message, on, choice == Some(at), paint);
+        line = line.push(tagged(shown, &tag));
     }
     line.into()
 }

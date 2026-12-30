@@ -113,5 +113,5 @@ fn pending_tab_canonical() {
         pending: Some(SettingsNavigation::Page { tab: String::from("performance") }),
         ..SettingsState::default()
     };
-    assert_eq!(state.navigation_tab(), crate::frontend::settings::place::SYSTEM);
+    assert_eq!(state.navigation_tab(), crate::frontend::settings::page::SYSTEM_PERFORMANCE);
 }

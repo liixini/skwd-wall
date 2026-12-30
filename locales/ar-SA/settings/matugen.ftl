@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = يحفظ نسخة احتياطية من ا�
 
 settings-app-themes-custom-output-status = يحدد إخراج مخصص موجود في Skwd ألوان هذا التطبيق
 settings-app-themes-custom-switch = اختر السمة المُدارة أدناه للتبديل، أو اترك هذا الإعداد كما هو لمتابعة استخدام الإخراج المخصص.
+settings-app-themes-potential-conflict = إعداد ألوان خارجي محتمل
+settings-app-themes-review-action = راجع التغييرات
+settings-app-themes-confirm-desc = يحفظ Skwd إعدادات الألوان الحالية قبل تطبيق ألوانه.
+settings-app-themes-keep = احتفظ بالإعدادات الحالية
+settings-app-themes-confirm = استخدم ألوان Skwd
+settings-app-themes-confirm-title = استخدام ألوان Skwd في { $app }؟
+settings-app-themes-found-line = تم العثور على { $marker } في السطر { $line }.
+settings-app-themes-current-scheme = نظام ألوان KDE الحالي: { $scheme }.

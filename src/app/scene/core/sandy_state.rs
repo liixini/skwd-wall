@@ -235,6 +235,7 @@ impl SceneCore {
             let target =
                 if self.connected() { target } else { clamp_cam(target, ctx.filtered.len()) };
             self.camera.retarget(target);
+            self.start_held = false;
             self.motion.needs_frame = true;
         }
         if self.sandy.bfrom.is_some() && self.sandy.bmix.settled() {

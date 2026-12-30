@@ -13,3 +13,7 @@ pub fn far_block_path(thumb: &str) -> String {
 pub fn near_block_path(thumb: &str) -> String {
     format!("{}.bc7", block_base(thumb))
 }
+
+pub fn still_block_path(thumb: &str) -> String {
+    format!("{}.{}", block_base(thumb), wall_proto::blocks::STILL_EXT)
+}

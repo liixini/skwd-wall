@@ -37,6 +37,7 @@ fn p() -> SandyParams {
         swap_style: 0.0,
         skew: 12.0,
         corners: CardCorners::default(),
+        borders: CardBorders::defaults(&skwd_config::borders::SANDY),
         edge_speed: 14.0,
         ring_size: 1.0,
         ring_spin: 1.0,

@@ -21,7 +21,7 @@ tags-clear-count = Limpar { $count }
 tags-search-mode-tags = Tags
 tags-search-mode-describe = Descrever
 tags-search-tags-placeholder = Buscar tags e metadados…
-tags-search-range-help = Intervalos: width:1920..3840 · duration:<30s · size:>=10MiB · | significa OU · - exclui
+tags-search-range-help = Intervalos: width:1920..3840 · duration:<30s · size:>=10MiB · f:"nome" · | significa OU · - exclui
 tags-search-predicates = Filtros de metadados
 tags-search-describe-placeholder = Descreva o papel de parede que você quer…
 tags-search-model-default = SigLIP2 B/16

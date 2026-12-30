@@ -211,15 +211,15 @@ impl Effects {
                 .spacing(12.0 * scale)
                 .align_y(Alignment::Center)
         };
+        let toggle = Message::Effects(EffectsMsg::MonitorToggle(monitor.target.clone()));
         let selection = button(content)
             .width(Length::Fill)
             .height(if wide_rows.is_some() { Length::Fill } else { Length::Shrink })
             .padding([SELECTION_PADDING[0] * scale, SELECTION_PADDING[1] * scale])
-            .on_press(Message::Effects(EffectsMsg::MonitorToggle(monitor.target.clone())))
             .style(move |_theme, status| {
                 crate::frontend::ui::folio_line_button_style(selected, false, palette, 1.0, status)
             });
-        mouse_area(selection)
+        mouse_area(crate::frontend::ui::probe::pressing(selection, Some(toggle)))
             .on_enter(Message::Effects(EffectsMsg::MonitorHover(Some(monitor.target.clone()))))
             .on_exit(Message::Effects(EffectsMsg::MonitorHover(None)))
             .into()

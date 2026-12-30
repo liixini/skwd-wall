@@ -57,13 +57,9 @@ settings-tab-note-displays = देखें कि हर डिस्प्ल
 settings-tab-note-sources = चुनें कि नए वॉलपेपर कहाँ मिलें और कहाँ से डाउनलोड हों।
 settings-tab-note-automation = वॉलपेपर बदलावों के इर्द-गिर्द शेड्यूल और कमांड चलाएँ।
 settings-tab-note-theme = चुनें कि वॉलपेपर के रंग बाकी डेस्कटॉप पर कैसे लागू हों।
-settings-studio-preview = लेआउट का पूर्वावलोकन
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = सेटिंग खोजें
-settings-studio-title = { $mode } को आकार दें
-settings-studio-intro = एक लेआउट परिवार चुनें, फिर पूरा लेआउट या अलग-अलग कार्ड समायोजित करें।
-settings-studio-back = < सेटिंग
 settings-control-enabled = सक्षम
 settings-control-disabled = अक्षम
 settings-control-confirm = { $label } की पुष्टि करें
@@ -115,14 +111,12 @@ settings-place-bar = बार और खोज
 settings-place-wallpapers = वॉलपेपर
 settings-place-keybinds = कीबाइंड
 settings-place-system = सिस्टम
-settings-place-note-home = हर सेटिंग बस एक खोज दूर है। बदलाव करते ही सहेजे जाते हैं।
 settings-place-note-bar = पिकर के ऊपर फ़िल्टर बार और वॉलपेपर खोज कैसे शुरू होती है।
 settings-place-note-wallpapers = हर डिस्प्ले क्या दिखाता है और कैसे चलता, बजता और आराम करता है।
 settings-place-note-colours = रंग कहाँ से आता है, कैसा दिखता है और कहाँ जाता है, ऊपर से नीचे।
 settings-place-note-library = आपके फ़ोल्डर, कौन किसे देखता है, और वे फ़ाइलें जो Skwd रखता है।
 settings-place-note-automation = जो आपके बिना होता है: रोटेशन, शेड्यूल, स्टार्टअप और आपकी अपनी कमांड।
 settings-place-note-system = पिकर का प्रदर्शन, बैटरी, भाषा और सहायता।
-settings-place-index-home = हर चीज़ में खोजें, या जो सबसे ज़्यादा इस्तेमाल करते हैं वहाँ से शुरू करें।
 settings-place-index-layout = पिकर का आकार, उसकी जगह और वह कैसे खुलता है।
 settings-place-index-bar = फ़िल्टर, खोज विकल्प, सिमैंटिक मॉडल और दिखते रहने वाले पैनल चुनें।
 settings-place-index-library = स्थान, प्रोफ़ाइल, थंबनेल, कैश और रिकवरी।
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } और { $fourth }
         [many] { $first }, { $second }, { $third } और अन्य
     }
+settings-studio-open = लेआउट खोलें

@@ -3,20 +3,30 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::contracts::preview::UploadQueue;
+use crate::contracts::rendering::{FlipGate, Shutter};
 use crate::domain::library::catalog::Catalog;
-use crate::frontend::animation::{MotionProfile, MotionTier, Spring, Tween};
+use crate::frontend::animation::{MS_PER_SECOND, MotionProfile, MotionTier, Spring, Tween};
 use crate::frontend::scene::hand::{Move, PoseTween};
 use crate::frontend::scene::layout::{ExtraParams, GridParams, HexParams, Hit, Mode, SliceParams};
 use crate::frontend::scene::{
-    BackPanel, Chrome, DrawingCardState, InstanceRaw, LaunchAnim, RenderSnapshot, SandySnap,
-    Transition,
+    BackPanel, CardPrepare, CardTransition, Chrome, InstanceRaw, LaunchAnim, RenderSnapshot,
+    SandySnap, Transition,
 };
 use crate::frontend::theme::Palette;
 use crate::infrastructure::preview::DecodePool;
+use crate::infrastructure::runtime::run_in_background;
 use crate::rendering::scene::atlas::AtlasMap;
 
+use super::bias_state::BiasState;
+use super::crescents_state::CrescentsState;
+use super::detail::BackContent;
+use super::exit_state::ExitState;
 use super::flip::FlipClock;
+use super::lighthouse_state::LighthouseState;
+use super::nest_state::NestState;
+use super::peek_state::PEEK;
 use super::preview_state::PreviewState;
+use super::sharp_state::Sharp;
 
 pub struct SceneCore {
     pub mode: Mode,
@@ -33,6 +43,8 @@ pub struct SceneCore {
     pub hover: Option<usize>,
     pub kb_nav: bool,
     pub(super) user_engaged: bool,
+    pub(super) start_held: bool,
+    pub(super) starting_over: bool,
     pub(super) camera: Spring,
     pub(super) collection_open: Spring,
     pub(super) collection_card: Option<usize>,
@@ -49,6 +61,7 @@ pub struct SceneCore {
     pub(super) card: CardState,
     pub(super) sandy: SandyState,
     pub(super) hand: HandState,
+    pub(super) lighthouse: LighthouseState,
     pub(super) motion: SceneMotionState,
     pub viewport: (f32, f32),
     pub(super) picker_frame: Option<[f32; 4]>,
@@ -59,19 +72,31 @@ pub struct SceneCore {
     pub input_idle: bool,
     pub(super) direct_thumbnails: bool,
     pub(super) filter_bar_footprint: Option<(bool, f32, f32)>,
+    pub(super) filter_bar_rail: Option<(f32, f32)>,
     pub(super) reading_rtl: bool,
     pub(super) preview_state: PreviewState,
+    pub(super) sharp: Sharp,
+    pub(super) nest: NestState,
+    pub(super) crescents: CrescentsState,
+    pub(super) bias: BiasState,
+    pub(super) exit: ExitState,
+    pub flips: FlipGate,
+    pub shutter: Shutter,
 }
 
 pub(super) struct SceneMotionState {
     pub(super) profile: MotionProfile,
     pub(super) scale: f32,
     pub(super) entrance: Spring,
+    pub(super) chrome_entrance: Spring,
     pub(super) visibility: Spring,
     pub(super) open_fade_ms: f32,
     pub(super) open_fade_from: f32,
+    pub(super) peek: Tween,
     pub(super) launch_anim: LaunchAnim,
     pub(super) entrance_pending: bool,
+    pub(super) cards_held: bool,
+    pub(super) window_pending: bool,
     pub(super) center_inset: Spring,
     pub(super) last_tick: Option<Instant>,
     pub(super) last_anim_log: Option<Instant>,
@@ -91,11 +116,15 @@ impl SceneMotionState {
             profile,
             scale: 1.0,
             entrance,
+            chrome_entrance: entrance,
             visibility,
             open_fade_ms: profile.duration_ms(MotionTier::Standard),
             open_fade_from: 0.0,
+            peek: profile.override_tween(0.0, PEEK.seconds * MS_PER_SECOND),
             launch_anim: LaunchAnim::Fade,
             entrance_pending: false,
+            cards_held: false,
+            window_pending: false,
             center_inset: profile.spring(0.0, MotionTier::Standard),
             last_tick: None,
             last_anim_log: None,
@@ -109,7 +138,10 @@ impl SceneMotionState {
 
 pub(super) struct CardState {
     pub(super) removal: crate::frontend::scene::RemovalAction,
-    pub(super) drawing: Option<(String, DrawingCardState)>,
+    pub(super) transition: Option<(String, CardTransition)>,
+    pub(super) text: Option<(String, Option<String>)>,
+    pub(super) text_editing: Option<String>,
+    pub(super) prepare: Option<(String, CardPrepare)>,
     pub(super) flipped: Option<usize>,
     pub(super) flip_effect: u32,
     pub(super) flip: FlipClock,
@@ -126,6 +158,8 @@ pub(super) struct CardState {
     pub(super) chip_pop: Spring,
     pub(super) pop_idx: i32,
     pub(super) pending_back: Option<BackPanel>,
+    pub(super) turned: Option<usize>,
+    pub(super) back_content: BackContent,
     pub(super) widths: HashMap<usize, Spring>,
     pub(super) fades: HashMap<usize, Spring>,
     pub(super) hex_scales: HashMap<usize, Spring>,
@@ -143,7 +177,10 @@ impl CardState {
         let motion = MotionProfile::default();
         Self {
             removal: crate::frontend::scene::RemovalAction::Delete,
-            drawing: None,
+            transition: None,
+            text: None,
+            text_editing: None,
+            prepare: None,
             flipped: None,
             flip_effect: 0,
             flip: FlipClock::new(1500.0),
@@ -160,6 +197,8 @@ impl CardState {
             chip_pop: motion.spring(1.0, MotionTier::Slow),
             pop_idx: -1,
             pending_back: None,
+            turned: None,
+            back_content: BackContent::default(),
             widths: HashMap::new(),
             fades: HashMap::new(),
             hex_scales: HashMap::new(),
@@ -387,6 +426,8 @@ impl SceneCore {
             hover: None,
             kb_nav: false,
             user_engaged: false,
+            start_held: false,
+            starting_over: false,
             camera: MotionProfile::default().spring(
                 0.0,
                 if mode == Mode::Grid { MotionTier::Slow } else { MotionTier::Standard },
@@ -406,6 +447,7 @@ impl SceneCore {
             card: CardState::new(),
             sandy: SandyState::new(),
             hand: HandState::new(),
+            lighthouse: LighthouseState::new(),
             motion: SceneMotionState::new(),
             viewport: (0.0, 0.0),
             picker_frame: None,
@@ -416,8 +458,16 @@ impl SceneCore {
             input_idle: false,
             direct_thumbnails: false,
             filter_bar_footprint: None,
+            filter_bar_rail: None,
             reading_rtl: false,
             preview_state: PreviewState::new(),
+            sharp: Sharp::default(),
+            nest: NestState::new(),
+            crescents: CrescentsState::default(),
+            bias: BiasState::new(),
+            exit: ExitState::new(),
+            flips: FlipGate::new(run_in_background),
+            shutter: Shutter::new(run_in_background),
         };
         scene.retime_shared_motion();
         scene

@@ -3,7 +3,7 @@ use crate::frontend::scene::{InstanceRaw, roll_in_cut};
 
 use super::layout_helpers::{
     CardSpec, EDITORIAL_CARDS, EDITORIAL_HERO_COLUMNS, EDITORIAL_HERO_MAX, EDITORIAL_HERO_MIN,
-    EDITORIAL_STAGGER_GAIN, color4, vis_range, widen,
+    EDITORIAL_STAGGER_GAIN, REST_BORDER, blend, linear4, vis_range, widen,
 };
 use super::model::{RebuildCtx, RebuildSinks, SceneCore};
 
@@ -36,7 +36,7 @@ impl SceneCore {
             {
                 self.camera.snap((y + height * 0.5 - view_h * 0.5).clamp(lo, hi));
             }
-            self.layout_camera_anchor = false;
+            self.layout_camera_anchor = !self.gp.settled_to(&self.gp_target);
         }
         let target = self.camera.target.clamp(lo, hi);
         self.aim_camera(target, view_h);
@@ -264,11 +264,11 @@ impl SceneCore {
         let hw = width * focus * 0.5;
         let hh = height * focus * 0.5;
         let corners = gp.corners.clamped(hw.min(hh));
-        let border_width = gp.border_width.clamp(0.0, (hw.min(hh) - 1.0).max(0.0));
-        let roll = self.flip_roll_for(store_idx, cell_x, cell_y);
+        let borders = gp.borders.fitted(hw, hh);
+        let roll = self.flip_roll_for(cell_x, cell_y);
         let mut outer = InstanceRaw {
             rect: [cell_x, cell_y, hw, hh],
-            fill: color4(ctx.palette.surface, 0.6 * entrance),
+            fill: linear4(ctx.palette.surface, 0.6 * entrance),
             params: [0.0, 0.0, entrance, 0.0],
             misc: [0, 0, 1, 0],
             ..Default::default()
@@ -299,9 +299,13 @@ impl SceneCore {
             },
         );
         body.misc[2] = 1;
-        if border_alpha > 0.003 {
-            body.border = color4(ctx.palette.primary, border_alpha);
-            body.params[1] = border_width;
+        if borders.card > 0.0 {
+            let reach = if is_cur { 1.0 } else { border_alpha };
+            body.border = blend(REST_BORDER, linear4(ctx.palette.primary, 1.0), border_alpha);
+            body.params[1] = borders.frame(borders.card, reach);
+        } else if border_alpha > 0.003 {
+            body.border = linear4(ctx.palette.primary, border_alpha);
+            body.params[1] = borders.selected;
         }
         self.card.filter_cache.push((body, store_idx as u32, roll));
         roll_in_cut(&mut body, roll);

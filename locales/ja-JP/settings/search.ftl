@@ -10,7 +10,6 @@ settings-search-note-found = { $count ->
 settings-search-note-top = { $count } 件中の上位 { $shown } 件と現在の値。ここで変更するか、本来の場所で開けます。
 settings-search-open = 開く
 settings-search-matched = 「{ $terms }」に一致
-settings-search-depends = { $setting } によって変わります。
 settings-search-key-space = Space
 settings-search-key-enter = Enter
 settings-search-key-esc = Esc

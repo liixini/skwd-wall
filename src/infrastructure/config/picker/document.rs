@@ -1,12 +1,21 @@
-use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::SystemTime;
 
+use futures_channel::mpsc::UnboundedSender;
 use log::{info, warn};
 use serde_json::Value;
 
 use crate::contracts::picker::format_config_number as fmt_num;
 use crate::contracts::settings::OverviewMemo;
+use crate::infrastructure::runtime::Wake;
+
+use super::saver::{Job, Settled, SharedSettled, Writer, lock, on_disk};
+use super::state::{PickerState, STATE_FILE};
+use super::transaction::merge;
+
+pub(super) const CONFIG_MODE: u32 = 0o600;
 
 #[cfg(unix)]
 fn secure_config_file(path: &std::path::Path) -> bool {
@@ -25,8 +34,44 @@ fn secure_config_file(_path: &std::path::Path) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Writes {
-    held: AtomicBool,
+    holds: Arc<AtomicUsize>,
     pending: AtomicBool,
+    pub(super) wake: Option<UnboundedSender<Wake>>,
+    pub(super) layouts: Vec<super::saved_layouts::LayoutSave>,
+    pub(super) studio: super::transaction::StudioSave,
+}
+
+impl Writes {
+    pub(super) fn settled(&self) -> impl FnOnce() + Send + 'static {
+        let wake = self.wake.clone();
+        move || {
+            if let Some(wake) = wake {
+                let _ = wake.unbounded_send(Wake::Saved);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct WriteHold(Arc<AtomicUsize>);
+
+impl WriteHold {
+    fn take(holds: &Arc<AtomicUsize>) -> Self {
+        holds.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(holds))
+    }
+}
+
+impl Clone for WriteHold {
+    fn clone(&self) -> Self {
+        Self::take(&self.0)
+    }
+}
+
+impl Drop for WriteHold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -39,19 +84,74 @@ pub(crate) fn persisted() -> usize {
     PERSISTED.get()
 }
 
-#[allow(clippy::struct_field_names)]
+#[cfg(test)]
+static TEST_ROOT: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+    unsafe { libc::atexit(remove_test_root) };
+    tempfile::Builder::new().prefix("skwd-wall-tests-").tempdir().expect("test root")
+});
+
+#[cfg(test)]
+extern "C" fn remove_test_root() {
+    let _ = std::fs::remove_dir_all(TEST_ROOT.path());
+}
+
+#[cfg(test)]
+pub(crate) fn test_fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg("--mode=600").arg(path).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+}
+
+#[cfg(test)]
+pub(crate) fn test_dir() -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    TEST_ROOT.path().join(SEQ.fetch_add(1, Ordering::Relaxed).to_string())
+}
+
 pub struct Config {
     pub(super) data: Value,
-    pub(super) layout: Option<super::profiles::LayoutTarget>,
+    pub(super) layout: Option<skwd_config::picker_layout::Target>,
     pub(super) effective: OnceLock<Value>,
     pub(super) layout_cache: OnceLock<Result<skwd_config::picker_layout::Layouts, String>>,
     pub(crate) palette_previews: OnceLock<Vec<(String, Vec<String>)>>,
     pub(crate) overview: crate::contracts::settings::OverviewMemo,
-    pub config_path: PathBuf,
+    pub path: PathBuf,
+    pub state: PickerState,
     pub(super) small: bool,
     pub(super) transient: bool,
     pub(super) writes: Writes,
+    pub(super) writer: Writer,
+    pub(super) on_disk: OnDisk,
     pub(super) on_battery: bool,
+    pub(crate) probes: HostProbes,
+}
+
+#[derive(Default)]
+pub(crate) struct OnDisk {
+    settled: SharedSettled,
+    queued: Mutex<Option<SystemTime>>,
+}
+
+impl OnDisk {
+    fn holding(document: &Value) -> Self {
+        Self {
+            settled: Arc::new(Mutex::new(Settled::holding(document.clone()))),
+            queued: Mutex::new(None),
+        }
+    }
+
+    fn settled(&self) -> MutexGuard<'_, Settled> {
+        lock(&self.settled)
+    }
+
+    fn queued(&self) -> MutexGuard<'_, Option<SystemTime>> {
+        lock(&self.queued)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HostProbes {
+    pub(crate) semantic: OnceLock<bool>,
+    pub(crate) devices: OnceLock<Vec<crate::contracts::capabilities::GraphicsDevice>>,
 }
 
 impl Config {
@@ -73,13 +173,7 @@ impl Config {
         filter_bar_sticky: bool_setting(skwd_config::schema::setting::filter_bar::STICKY);
         hover_selects: bool_setting(skwd_config::schema::setting::general::HOVER_SELECTS);
         hex_arc: on_unless_off(skwd_config::keys::selector::HEX_ARC);
-        last_filter_favourites: off_unless_on(skwd_config::keys::filter_bar::LAST_FAVOURITES_ONLY);
-        last_filter_show_hidden_folders: bool_setting(skwd_config::schema::setting::filter_bar::LAST_SHOW_HIDDEN_FOLDERS);
-        last_filter_kind: str(skwd_config::keys::filter_bar::LAST_KIND, "");
         launch_animation: str(skwd_config::keys::launch::ANIMATION, "fade");
-        last_filter_orient: str(skwd_config::keys::filter_bar::LAST_ORIENT, "");
-        last_filter_resolution: str(skwd_config::keys::filter_bar::LAST_RESOLUTION, "");
-        last_filter_sort: str(skwd_config::keys::filter_bar::LAST_SORT, "color");
         loop_around: off_unless_on(skwd_config::keys::selector::LOOP_AROUND);
         main_monitor: str(skwd_config::keys::system::MONITOR, "");
         sandy_swap_loop: off_unless_on(skwd_config::keys::selector::SANDY_SWAP_LOOP);
@@ -88,10 +182,15 @@ impl Config {
         slice_parallax: off_unless_on(skwd_config::keys::selector::SLICE_PARALLAX);
         hex_parallax: off_unless_on(skwd_config::keys::selector::HEX_PARALLAX);
         slice_wobble: off_unless_on(skwd_config::keys::selector::SLICE_WOBBLE);
+        still_blocks: on_unless_off(skwd_config::keys::performance::STILL_BLOCKS);
     }
 
     pub fn filter_bar_visibility(&self) -> skwd_config::FilterBarVisibility {
         skwd_config::filter_bar_visibility(self.root())
+    }
+
+    pub fn settings_wallpaper(&self) -> skwd_config::SettingsWallpaper {
+        skwd_config::settings_wallpaper(self.root())
     }
 
     pub fn default_folder(&self) -> String {
@@ -107,23 +206,35 @@ impl Config {
     pub(crate) fn from_data(data: Value) -> Self {
         let mut data = data;
         canonicalize_picker_config(&mut data);
+        let dir = test_dir();
         Self {
+            on_disk: OnDisk::holding(&data),
             data,
             layout: None,
             effective: OnceLock::new(),
             layout_cache: OnceLock::new(),
             palette_previews: OnceLock::new(),
             overview: OverviewMemo::default(),
-            config_path: std::env::temp_dir().join("skwd_wall_test.json"),
+            path: dir.join("config.json"),
+            state: PickerState::empty(dir.join(STATE_FILE)),
             small: false,
             transient: false,
             writes: Writes::default(),
+            writer: Writer::Inline,
             on_battery: false,
+            probes: HostProbes::default(),
         }
     }
 
     pub fn load() -> Self {
-        let config_path = skwd_config::config_path();
+        Self::open(skwd_config::config_path(), skwd_config::state_dir().join(STATE_FILE))
+    }
+
+    pub(crate) fn open(config_path: PathBuf, state_path: PathBuf) -> Self {
+        Self::open_with(config_path, state_path, default_writer())
+    }
+
+    pub(crate) fn open_with(config_path: PathBuf, state_path: PathBuf, writer: Writer) -> Self {
         let _ = secure_config_file(&config_path);
         let mut data = if let Ok(text) = std::fs::read_to_string(&config_path) {
             match serde_json::from_str(&text) {
@@ -143,44 +254,78 @@ impl Config {
             info!("no config at {}, using defaults", config_path.display());
             Value::Object(serde_json::Map::new())
         };
+        let mut on_file = data.clone();
+        canonicalize_picker_config(&mut on_file);
+        let mut state = PickerState::load(state_path);
+        let migrated = state.take_legacy(&mut data);
         canonicalize_picker_config(&mut data);
-        Self {
+        let adopted = take_layout_edits(&mut data);
+        let config = Self {
             data,
             layout: None,
             effective: OnceLock::new(),
             layout_cache: OnceLock::new(),
             palette_previews: OnceLock::new(),
             overview: OverviewMemo::default(),
-            config_path,
+            path: config_path,
+            state,
             small: false,
             transient: false,
             writes: Writes::default(),
+            writer,
+            on_disk: OnDisk::holding(&on_file),
             on_battery: skwd_config::on_battery_power(),
+            probes: HostProbes::default(),
+        };
+        if migrated {
+            config.migrate_state();
+        } else if adopted {
+            config.persist();
         }
+        config
     }
 
     pub fn reload(&mut self) -> bool {
         if self.transient {
             return false;
         }
-        self.on_battery = skwd_config::on_battery_power();
-        let _ = secure_config_file(&self.config_path);
-        if let Ok(text) = std::fs::read_to_string(&self.config_path)
-            && let Ok(mut val) = serde_json::from_str::<Value>(&text)
-            && {
-                canonicalize_picker_config(&mut val);
-                true
-            }
-            && val != self.data
-        {
-            self.data = val;
-            self.palette_previews.take();
-            self.overview.take();
-            self.effective.take();
-            self.layout_cache.take();
-            return true;
+        let _ = secure_config_file(&self.path);
+        let Some((mut val, modified)) = on_disk(&self.path) else { return false };
+        let mut on_file = val.clone();
+        canonicalize_picker_config(&mut on_file);
+        let migrated = self.state.take_legacy(&mut val);
+        canonicalize_picker_config(&mut val);
+        let adopted = take_layout_edits(&mut val);
+        if self.writer.pending() {
+            val = self.merged_with(&val, modified);
+        } else {
+            *self.on_disk.settled() = Settled::holding(on_file);
         }
-        false
+        let changed = val != self.data;
+        if changed {
+            self.replace_document(val);
+        }
+        if migrated {
+            self.migrate_state();
+        } else if adopted && changed {
+            self.persist();
+        }
+        changed
+    }
+
+    fn merged_with(&self, theirs: &Value, modified: SystemTime) -> Value {
+        let mut mine = self.data.clone();
+        canonicalize_picker_config(&mut mine);
+        let settled = self.on_disk.settled().clone();
+        let edited = settled.edited_at(modified);
+        let keep_mine = self
+            .on_disk
+            .queued()
+            .is_some_and(|queued| edited.is_none_or(|edited| edited <= queued));
+        merge(Some(settled.document()), Some(&mine), Some(theirs), Some(keep_mine))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| theirs.clone())
     }
 
     pub fn set_screen_width(&mut self, width: f32) -> bool {
@@ -193,6 +338,10 @@ impl Config {
 
     pub fn on_battery_power(&self) -> bool {
         self.on_battery
+    }
+
+    pub(crate) fn forget_probes(&mut self) {
+        self.probes = HostProbes::default();
     }
 
     pub(crate) fn set_on_battery_power(&mut self, on_battery: bool) -> bool {
@@ -243,50 +392,78 @@ impl Config {
             }
         }
         put(cur, parts[parts.len() - 1], value);
+        skwd_config::picker_layout::settle(&mut self.data);
     }
 
-    pub fn hold_writes(&self) {
-        self.writes.held.store(true, Ordering::Relaxed);
+    pub fn hold_writes(&self) -> WriteHold {
+        WriteHold::take(&self.writes.holds)
     }
 
-    pub fn release_writes(&self) {
-        self.writes.held.store(false, Ordering::Relaxed);
-        if self.writes.pending.swap(false, Ordering::Relaxed) {
+    pub fn flush_writes(&self) {
+        if self.writes.holds.load(Ordering::Relaxed) == 0
+            && self.writes.pending.swap(false, Ordering::Relaxed)
+        {
             self.persist();
         }
     }
 
+    #[cfg_attr(feature = "obs-trace", tracing::instrument(name = "config_persist", skip_all))]
     pub fn persist(&self) {
-        if self.writes.held.load(Ordering::Relaxed) {
+        if self.writes.holds.load(Ordering::Relaxed) > 0 {
             self.writes.pending.store(true, Ordering::Relaxed);
             return;
         }
-        if let Err(error) = self.try_persist() {
-            warn!("config: {error}");
+        if self.transient {
+            return;
+        }
+        self.writer.queue(self.config_job());
+    }
+
+    pub(super) fn migrate_state(&self) {
+        self.writer.queue(self.state.job().then(self.config_job()));
+    }
+
+    pub(crate) fn wake_after_saves(&mut self, wake: UnboundedSender<Wake>) {
+        self.writes.wake = Some(wake);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save_through(&mut self, writer: Writer) {
+        self.writer = writer;
+    }
+
+    pub(super) fn config_job(&self) -> Job {
+        let mut data = self.data.clone();
+        canonicalize_picker_config(&mut data);
+        *self.on_disk.queued() = Some(SystemTime::now());
+        Job::new(&self.path, data, CONFIG_MODE, config_written)
+            .onto(&self.on_disk.settled)
+            .restoring(&self.state.legacy)
+    }
+
+    pub(super) fn wrote(&self, document: &Value) {
+        *self.on_disk.settled() = Settled::holding(document.clone());
+    }
+
+    fn store_state(&self) {
+        if self.transient {
+            return;
+        }
+        let migrating = self.state.holds_legacy();
+        self.writer.queue(self.state.job());
+        if migrating {
+            self.persist();
         }
     }
 
-    pub(super) fn try_persist(&self) -> Result<(), String> {
-        if self.transient {
-            return Ok(());
-        }
-        let mut data = self.data.clone();
-        canonicalize_picker_config(&mut data);
-        let json = serde_json::to_string_pretty(&data)
-            .map_err(|err| format!("serialize failed: {err}"))?;
-        if let Some(dir) = self.config_path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        skwd_config::atomic_write_mode(
-            &self.config_path,
-            format!("{json}\n").as_bytes(),
-            Some(0o600),
-        )
-        .map_err(|err| format!("write failed: {err}"))?;
-        #[cfg(test)]
-        PERSISTED.set(PERSISTED.get() + 1);
-        info!("config saved to {}", self.config_path.display());
-        Ok(())
+    pub fn save_state(&mut self, path: &str, value: Value) {
+        self.state.set(path, value);
+        self.store_state();
+    }
+
+    pub fn clear_state(&mut self, path: &str) {
+        self.state.clear(path);
+        self.store_state();
     }
 
     pub fn save_key(&mut self, path: &str, value: Value) {
@@ -299,6 +476,11 @@ impl Config {
     }
 
     pub fn begin_transient(&mut self) -> Value {
+        self.state.hold();
+        self.begin_layout()
+    }
+
+    pub fn begin_layout(&mut self) -> Value {
         self.transient = true;
         self.data.clone()
     }
@@ -314,6 +496,10 @@ impl Config {
     pub fn restore_transient(&mut self, snapshot: Value) {
         self.replace_document(snapshot);
         self.transient = false;
+        if self.state.release() {
+            return;
+        }
+        self.store_state();
     }
 
     #[cfg(test)]
@@ -346,6 +532,7 @@ impl Config {
         if let Some(obj) = cur.as_object_mut() {
             obj.remove(parts[parts.len() - 1]);
         }
+        skwd_config::picker_layout::settle(&mut self.data);
         Ok(())
     }
 
@@ -417,7 +604,6 @@ impl Config {
         (width > 0 && height > 0).then(|| format!("{width}x{height}"))
     }
 
-    #[allow(clippy::match_same_arms)]
     pub fn num_path(&self, path: &str) -> f64 {
         if let Some(value) = skwd_config::corners::number(self.root(), path) {
             return value;
@@ -503,6 +689,7 @@ impl Config {
         if let Some(arr) = cur.as_array_mut() {
             arr.push(value);
         }
+        skwd_config::picker_layout::settle(&mut self.data);
         self.persist();
     }
 
@@ -524,6 +711,7 @@ impl Config {
         {
             arr.remove(idx);
         }
+        skwd_config::picker_layout::settle(&mut self.data);
         self.persist();
     }
 
@@ -531,9 +719,38 @@ impl Config {
         let exists =
             self.get(skwd_config::keys::selector::COMPONENTS).is_some_and(Value::is_object);
         if !exists {
-            self.save_key(skwd_config::keys::selector::ENABLED, Value::Bool(true));
+            self.set_key(skwd_config::keys::selector::ENABLED, Value::Bool(true));
         }
     }
+}
+
+pub(super) fn config_written(path: &Path, result: Result<bool, String>) {
+    match result {
+        Ok(true) => {
+            #[cfg(test)]
+            PERSISTED.set(PERSISTED.get() + 1);
+            info!("config saved to {}", path.display());
+        }
+        Ok(false) => {}
+        Err(error) => {
+            #[cfg(test)]
+            lock(&FAILED).push(path.to_path_buf());
+            warn!("config: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) static FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn default_writer() -> Writer {
+    Writer::Inline
+}
+
+#[cfg(not(test))]
+pub(crate) fn default_writer() -> Writer {
+    Writer::shared()
 }
 
 pub(super) fn canonicalize_picker_config(data: &mut Value) {
@@ -543,6 +760,15 @@ pub(super) fn canonicalize_picker_config(data: &mut Value) {
     skwd_config::canonicalize_backdrop_blur(data);
     canonicalize_resolution_presets(data);
     canonicalize_browser_apply_button(data);
+}
+
+pub(super) fn take_layout_edits(data: &mut Value) -> bool {
+    let before = data.get(skwd_config::picker_layout::BASELINE).cloned();
+    let keys = skwd_config::picker_layout::adopt(data);
+    if !keys.is_empty() {
+        info!("config: outside edit of {keys:?} replaces layout profile values");
+    }
+    data.get(skwd_config::picker_layout::BASELINE) != before.as_ref()
 }
 
 fn canonicalize_browser_apply_button(data: &mut Value) {

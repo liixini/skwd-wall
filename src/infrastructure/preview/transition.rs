@@ -1,23 +1,47 @@
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use paper_control::TransitionAnalysis;
+use paper_control::transitions::{TRANSITION_COLOURS_ENV, TransitionColours};
+
 pub(crate) const PREVIEW_W: u32 = 640;
 pub(crate) const PREVIEW_H: u32 = 360;
+const ONCE: &str = "--preview-once";
+const REAPER: &str = "preview-reaper";
+
+#[cfg(test)]
+static WAITERS: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
 
 #[derive(Default)]
 struct PreviewFrame {
     generation: u64,
     pixels: Option<Vec<u8>>,
+    ended: bool,
 }
 
 type Shared = Arc<Mutex<PreviewFrame>>;
+
+pub(crate) struct PreviewRun<'a> {
+    pub(crate) from: &'a str,
+    pub(crate) to: &'a str,
+    pub(crate) shader: &'a str,
+    pub(crate) fill_mode: &'a str,
+    pub(crate) duration_ms: u64,
+    pub(crate) frame_ms: u64,
+    pub(crate) colours: &'a TransitionColours,
+    pub(crate) size: [u32; 2],
+    pub(crate) once: bool,
+    pub(crate) analysis: Option<&'a TransitionAnalysis>,
+}
 
 pub(crate) struct TransitionPreviewWorker {
     child: Option<Child>,
     latest: Shared,
     key: String,
     seen: usize,
+    size: [u32; 2],
 }
 
 impl Default for TransitionPreviewWorker {
@@ -27,27 +51,9 @@ impl Default for TransitionPreviewWorker {
             latest: Arc::new(Mutex::new(PreviewFrame::default())),
             key: String::new(),
             seen: 0,
+            size: [PREVIEW_W, PREVIEW_H],
         }
     }
-}
-
-const STOCK_A: (&str, &[u8]) =
-    ("Tori-Jade.webp", include_bytes!("../../../data/preview/Tori-Jade.webp"));
-const STOCK_B: (&str, &[u8]) =
-    ("Flower-3.webp", include_bytes!("../../../data/preview/Flower-3.webp"));
-
-pub(crate) fn stock_pair(cache_dir: &str) -> Option<(String, String)> {
-    let dir = std::path::Path::new(cache_dir).join("transition-preview");
-    let mut out = Vec::with_capacity(2);
-    for (name, bytes) in [STOCK_A, STOCK_B] {
-        let path = dir.join(name);
-        if path.metadata().map(|meta| meta.len()).ok() != Some(bytes.len() as u64) {
-            std::fs::create_dir_all(&dir).ok()?;
-            std::fs::write(&path, bytes).ok()?;
-        }
-        out.push(path.to_string_lossy().into_owned());
-    }
-    Some((out[0].clone(), out[1].clone()))
 }
 
 impl TransitionPreviewWorker {
@@ -56,59 +62,38 @@ impl TransitionPreviewWorker {
             let mut latest = self.latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             latest.generation = latest.generation.wrapping_add(1);
             latest.pixels = None;
+            latest.ended = false;
         }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = self.child.take() {
+            reap(child);
         }
         self.key.clear();
         self.seen = 0;
     }
 
-    pub(crate) fn ensure(
-        &mut self,
-        from: &str,
-        to: &str,
-        shader: &str,
-        fill_mode: &str,
-        duration_ms: u64,
-        frame_ms: u64,
-    ) {
-        let key = format!(
-            "{shader}\u{0}{fill_mode}\u{0}{duration_ms}\u{0}{frame_ms}\u{0}{from}\u{0}{to}"
-        );
+    pub(crate) fn ensure(&mut self, run: &PreviewRun<'_>) {
+        let PreviewRun { from, to, shader, duration_ms, size, .. } = *run;
+        let colours = colours_json(run.colours);
+        let key = restart_key(run, &colours);
         if self.key == key && self.child.is_some() {
             return;
         }
         self.stop();
-        if from.is_empty() || to.is_empty() {
+        if from.is_empty()
+            || to.is_empty()
+            || crate::infrastructure::handoff::intercepted(
+                crate::infrastructure::handoff::Handoff::TransitionPreview,
+            )
+        {
             return;
         }
         let bin = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("skwd-wall-vk")))
             .filter(|path| path.exists())
-            .unwrap_or_else(|| std::path::PathBuf::from("skwd-wall-vk"));
-        let spawned = Command::new(bin)
-            .arg("*")
-            .arg(to)
-            .arg("--transition-from")
-            .arg(from)
-            .arg("--shader")
-            .arg(shader)
-            .arg("--fill-mode")
-            .arg(fill_mode)
-            .arg("--preview-stream")
-            .arg("--preview-size")
-            .arg(format!("{PREVIEW_W}x{PREVIEW_H}"))
-            .arg("--duration-ms")
-            .arg(duration_ms.max(300).to_string())
-            .arg("--preview-frame-ms")
-            .arg(frame_ms.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = spawned else {
+            .unwrap_or_else(|| PathBuf::from("skwd-wall-vk"));
+        let Ok(mut child) = command(bin, run, &colours).and_then(|mut command| command.spawn())
+        else {
             log::warn!("transition preview: could not start the renderer");
             return;
         };
@@ -117,8 +102,7 @@ impl TransitionPreviewWorker {
             child.id()
         );
         let Some(mut out) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
+            reap(child);
             return;
         };
         let latest = Arc::clone(&self.latest);
@@ -131,12 +115,12 @@ impl TransitionPreviewWorker {
             }
             let w = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
             let h = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-            if (w, h) != (PREVIEW_W, PREVIEW_H) {
+            if [w, h] != size {
                 log::warn!("transition preview: rejected unexpected stream dimensions {w}x{h}");
                 return;
             }
             log::info!("transition preview: stream header {w}x{h}");
-            let mut buf = vec![0u8; PREVIEW_W as usize * PREVIEW_H as usize * 4];
+            let mut buf = vec![0u8; w as usize * h as usize * 4];
             let mut got = 0u64;
             while out.read_exact(&mut buf).is_ok() {
                 got += 1;
@@ -148,15 +132,24 @@ impl TransitionPreviewWorker {
                 }
             }
             log::info!("transition preview: stream ended after {got} frames");
+            end_stream(&latest, generation);
         });
         if let Err(error) = reader {
             log::warn!("transition preview: could not start stream reader: {error}");
-            let _ = child.kill();
-            let _ = child.wait();
+            reap(child);
             return;
         }
         self.child = Some(child);
         self.key = key;
+        self.size = size;
+    }
+
+    pub(crate) fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        self.child.is_none() || drained(&self.latest)
     }
 
     pub(crate) fn take_frame(&mut self) -> Option<Vec<u8>> {
@@ -171,6 +164,74 @@ impl TransitionPreviewWorker {
     }
 }
 
+pub(crate) fn run_key(run: &PreviewRun<'_>) -> String {
+    restart_key(run, &colours_json(run.colours))
+}
+
+fn restart_key(run: &PreviewRun<'_>, colours: &str) -> String {
+    let PreviewRun { from, to, shader, fill_mode, duration_ms, frame_ms, size, once, .. } = *run;
+    let [width, height] = size;
+    format!(
+        "{shader}\u{0}{fill_mode}\u{0}{duration_ms}\u{0}{frame_ms}\u{0}{from}\u{0}{to}\u{0}{colours}\u{0}{width}x{height}\u{0}{once}"
+    )
+}
+
+fn colours_json(colours: &TransitionColours) -> String {
+    serde_json::to_string(colours).expect("colour map json")
+}
+
+fn command(bin: PathBuf, run: &PreviewRun<'_>, colours: &str) -> std::io::Result<Command> {
+    let mut command = Command::new(bin);
+    command
+        .arg("*")
+        .arg(run.to)
+        .arg("--transition-from")
+        .arg(run.from)
+        .arg("--shader")
+        .arg(run.shader)
+        .arg("--fill-mode")
+        .arg(run.fill_mode)
+        .arg("--preview-stream")
+        .arg("--preview-size")
+        .arg(format!("{}x{}", run.size[0], run.size[1]))
+        .arg("--duration-ms")
+        .arg(run.duration_ms.max(300).to_string())
+        .arg("--preview-frame-ms")
+        .arg(run.frame_ms.to_string())
+        .env(TRANSITION_COLOURS_ENV, colours)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if run.once {
+        command.arg(ONCE);
+    }
+    if paper_control::transitions::needs_analysis(run.shader) {
+        let analysis = match run.analysis {
+            Some(analysis) => analysis.clone(),
+            None => super::stock::analysis(
+                std::path::Path::new(run.from),
+                std::path::Path::new(run.to),
+            )?,
+        };
+        command.env(
+            paper_control::ANALYSIS_ENV,
+            serde_json::to_string(&analysis).map_err(std::io::Error::other)?,
+        );
+    }
+    Ok(command)
+}
+
+fn end_stream(latest: &Shared, generation: u64) {
+    let mut slot = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.generation == generation {
+        slot.ended = true;
+    }
+}
+
+fn drained(latest: &Shared) -> bool {
+    let slot = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    slot.ended && slot.pixels.is_none()
+}
+
 fn publish_frame(latest: &Shared, generation: u64, pixels: &[u8]) -> bool {
     let mut slot = latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if slot.generation != generation {
@@ -181,6 +242,21 @@ fn publish_frame(latest: &Shared, generation: u64, pixels: &[u8]) -> bool {
         None => slot.pixels = Some(pixels.to_vec()),
     }
     true
+}
+
+fn reap(mut child: Child) {
+    let _ = child.kill();
+    let spawned = std::thread::Builder::new().name(String::from(REAPER)).spawn(move || {
+        let _ = child.wait();
+        #[cfg(test)]
+        WAITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((child.id(), std::thread::current().name().map(String::from)));
+    });
+    if let Err(error) = spawned {
+        log::warn!("transition preview: reaper thread failed: {error}");
+    }
 }
 
 impl Drop for TransitionPreviewWorker {

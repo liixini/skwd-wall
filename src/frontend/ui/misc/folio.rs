@@ -8,10 +8,12 @@ use iced::{
 };
 
 use crate::frontend::animation::{MotionProfile, MotionTier};
+use crate::frontend::components::layered;
 use crate::frontend::theme::Palette;
+use crate::frontend::ui::probe::{Gesture, Press, Pressable, pressable, with_tag};
 use crate::frontend::ui::{NERD_FONT, UI_FONT, logical_padding, mirror_x, row, with_alpha};
 
-use super::typography::legible_type_scale;
+use super::typography::{TYPE_SMALL, legible_type_scale};
 
 const BUTTON_FRAME: Duration = Duration::from_millis(16);
 pub const BUTTON_HEIGHT: f32 = 30.0;
@@ -24,6 +26,9 @@ pub const FOLIO_SCRIM_ALPHA: f32 = 0.68;
 pub const FOLIO_INDEX_BG_ALPHA: f32 = 0.9;
 pub const FOLIO_INDEX_OUTLINE_ALPHA: f32 = 0.46;
 
+const ACTION_WRAP_SCALE: f32 = 0.9;
+const ACTION_WRAP_MIN_WIDTH: f32 = 80.0;
+const ACTION_WRAP_GAP: f32 = 6.0;
 const FOLIO_ACTION_MIN_WIDTH: f32 = 52.0;
 const FOLIO_ACTION_MAX_WIDTH: f32 = 190.0;
 pub const FOLIO_BUTTON_MIN_WIDTH: f32 = 92.0;
@@ -35,9 +40,14 @@ pub(crate) const WIPE_FILL_ALPHA: f32 = 0.96;
 pub(crate) const WIPE_EDGE_ALPHA: f32 = 0.9;
 const WIPE_EDGE: f32 = 2.0;
 
+pub fn folio_label_width(label: &str, scale: f32) -> f32 {
+    let size = TYPE_SMALL * legible_type_scale(scale);
+    super::measure::cached_line_width(label, size, UI_FONT)
+}
+
 pub fn folio_action_width_in(action_label: &str, scale: f32, min: f32, max: f32) -> f32 {
-    (super::typography::text_width(action_label, 10.0, false) + FOLIO_BUTTON_INSET).clamp(min, max)
-        * scale
+    (folio_label_width(action_label, scale) + FOLIO_BUTTON_INSET * scale)
+        .clamp(min * scale, max * scale)
 }
 
 pub fn folio_action_width(action_label: &str, scale: f32) -> f32 {
@@ -113,7 +123,9 @@ pub fn folio_index_shell_tinted<'a, Message: Clone + 'a>(
         .into()
 }
 
-pub fn folio_stack_bar<'a, Message: Clone + 'a>(
+const STACK_PADDING: [f32; 2] = [3.0, 10.0];
+
+pub fn folio_stack_bar<'a, Message: Clone + Pressable + 'a>(
     content: Element<'a, Message>,
     active: bool,
     expanded: bool,
@@ -128,19 +140,21 @@ pub fn folio_stack_bar<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     use super::typography::label;
 
+    let [vertical, horizontal] = STACK_PADDING.map(|px| px * scale);
+    let floor = iced::widget::Space::new().height(bar_height * scale - 2.0 * vertical);
     let disclosure = container(label(
         if expanded { "▴" } else { "▾" },
         9.0,
         scale,
         if expanded { palette.primary } else { with_alpha(palette.surface_text, 0.58) },
     ))
-    .width(Length::Fixed(20.0 * scale))
-    .height(Length::Fixed(32.0 * scale))
-    .center(Length::Fill);
-    let select = button(row![content, disclosure].spacing(6.0 * scale).align_y(Alignment::Center))
+    .center_x(Length::Fixed(20.0 * scale))
+    .center_y(Length::Fixed(32.0 * scale));
+    let tag = on_activate.control();
+    let line = row![content, disclosure].spacing(6.0 * scale).align_y(Alignment::Center);
+    let select = button(row![floor, line].align_y(Alignment::Center))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([9.0 * scale, 10.0 * scale])
+        .padding([vertical, horizontal])
         .on_press(on_activate)
         .style(move |_theme, status| {
             super::style::folio_embedded_button_style(
@@ -150,6 +164,7 @@ pub fn folio_stack_bar<'a, Message: Clone + 'a>(
                 status,
             )
         });
+    let select = with_tag(select, tag);
     let marker = container(text("")).width(Length::Fixed(2.0 * scale)).height(Length::Fill).style(
         move |_| {
             super::style::bg_style(Background::Color(if active {
@@ -163,19 +178,16 @@ pub fn folio_stack_bar<'a, Message: Clone + 'a>(
     if let Some(trailing) = trailing {
         bar_content = bar_content.push(trailing);
     }
-    let bar = container(bar_content)
-        .width(Length::Fill)
-        .height(Length::Fixed(bar_height * scale))
-        .style(move |_| {
-            super::style::box_style(
-                if active {
-                    with_alpha(palette.primary, 0.18)
-                } else {
-                    with_alpha(palette.surface_container, 0.22)
-                },
-                with_alpha(if active { palette.primary } else { palette.outline }, 0.3),
-            )
-        });
+    let bar = container(bar_content.height(Length::Shrink)).width(Length::Fill).style(move |_| {
+        super::style::box_style(
+            if active {
+                with_alpha(palette.primary, 0.18)
+            } else {
+                with_alpha(palette.surface_container, 0.22)
+            },
+            with_alpha(if active { palette.primary } else { palette.outline }, 0.3),
+        )
+    });
     let mut layers = column![bar].spacing(0.0);
     let reveal = crate::frontend::animation::smoothstep(reveal);
     if reveal > 0.0 {
@@ -196,7 +208,7 @@ pub fn folio_stack_bar<'a, Message: Clone + 'a>(
     container(layers).width(Length::Fill).into()
 }
 
-fn folio_trailing_bar<'a, Message: Clone + 'a>(
+fn folio_trailing_bar<'a, Message: Clone + Pressable + 'a>(
     content: Element<'a, Message>,
     focused: bool,
     on_focus: Message,
@@ -214,6 +226,7 @@ fn folio_trailing_bar<'a, Message: Clone + 'a>(
             }))
         },
     );
+    let focus = on_focus.control();
     let copy = iced::widget::mouse_area(
         container(content)
             .width(Length::Fill)
@@ -222,6 +235,7 @@ fn folio_trailing_bar<'a, Message: Clone + 'a>(
             .clip(true),
     )
     .on_press(on_focus);
+    let copy = with_tag(copy, focus);
     let action = container(action).padding(logical_padding(0.0, 6.0 * scale, 0.0, 0.0));
     container(
         row![iced::widget::Space::new().height(60.0 * scale), marker, copy, action]
@@ -238,7 +252,7 @@ fn folio_trailing_bar<'a, Message: Clone + 'a>(
     .into()
 }
 
-pub fn folio_action_bar<'a, Message: Clone + 'a>(
+pub fn folio_action_bar<'a, Message: Clone + Pressable + 'a>(
     content: Element<'a, Message>,
     focused: bool,
     on_focus: Message,
@@ -250,7 +264,7 @@ pub fn folio_action_bar<'a, Message: Clone + 'a>(
     folio_trailing_bar(content, focused, on_focus, action, scale, palette, fade)
 }
 
-pub fn folio_inline_bar<'a, Message: Clone + 'a>(
+pub fn folio_inline_bar<'a, Message: Clone + Pressable + 'a>(
     content: Element<'a, Message>,
     focused: bool,
     on_focus: Message,
@@ -296,7 +310,7 @@ pub fn folio_field<'a, Message: Clone + 'a>(
     .into()
 }
 
-pub fn folio_ghost_field<'a, Message: Clone + 'a>(
+pub fn folio_ghost_field<'a, Message: Clone + Pressable + 'a>(
     value: &'a str,
     placeholder: &'a str,
     on_input: impl Fn(String) -> Message + 'a,
@@ -305,6 +319,20 @@ pub fn folio_ghost_field<'a, Message: Clone + 'a>(
     scale: f32,
     palette: &'a Palette,
 ) -> Element<'a, Message> {
+    let typed = on_input(String::new());
+    let field = folio_ghost_input(value, placeholder, on_input, on_submit, width, scale, palette);
+    pressable(field, &typed, Gesture::Type)
+}
+
+pub fn folio_ghost_input<'a, Message: Clone + 'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Message,
+    width: Length,
+    scale: f32,
+    palette: &'a Palette,
+) -> iced::widget::TextInput<'a, Message> {
     iced::widget::text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(on_submit)
@@ -313,10 +341,9 @@ pub fn folio_ghost_field<'a, Message: Clone + 'a>(
         .font(UI_FONT)
         .width(width)
         .style(move |_theme, _status| super::style::ghost_input_style(palette))
-        .into()
 }
 
-pub fn folio_details<'a, Message: Clone + 'a>(
+pub fn folio_details<'a, Message: Clone + Pressable + 'a>(
     title: String,
     summary: String,
     description: String,
@@ -328,6 +355,7 @@ pub fn folio_details<'a, Message: Clone + 'a>(
     palette: &'a Palette,
 ) -> Element<'a, Message> {
     use super::typography::label;
+    let toggle = on_toggle.control();
     let header = button(
         row![
             label(
@@ -354,7 +382,7 @@ pub fn folio_details<'a, Message: Clone + 'a>(
     .style(move |_theme, status| {
         super::style::folio_line_button_style(expanded, focused, palette, 1.0, status)
     });
-    let mut details = column![header].spacing(0.0);
+    let mut details = column![with_tag(header, toggle)].spacing(0.0);
     if expanded {
         let content = column![
             label(
@@ -380,26 +408,43 @@ pub fn folio_details<'a, Message: Clone + 'a>(
     details.into()
 }
 
-pub fn folio_action_wrap<'a, Message: Clone + 'a>(
+#[must_use]
+pub fn folio_action_rows(captions: &[String], available: f32, scale: f32) -> usize {
+    let drawn = scale * ACTION_WRAP_SCALE;
+    let sized = captions.iter().map(|caption| (folio_action_width(caption, drawn), ())).collect();
+    super::layout::wrap_rows(sized, available.max(ACTION_WRAP_MIN_WIDTH), ACTION_WRAP_GAP * scale)
+        .len()
+}
+
+pub fn folio_action_wrap<'a, Message: Clone + Pressable + 'a>(
     actions: Vec<(String, bool, Message)>,
     available: f32,
     scale: f32,
     palette: &'a Palette,
 ) -> Element<'a, Message> {
-    let sized =
-        actions.into_iter().map(|action| (folio_action_width(&action.0, scale), action)).collect();
-    let rows = super::layout::wrap_rows(sized, available.max(80.0), 6.0 * scale);
+    let drawn = scale * ACTION_WRAP_SCALE;
+    let sized = actions
+        .into_iter()
+        .map(|(label, active, message)| {
+            let width = folio_action_width(&label, drawn);
+            (width, (width, label, active, message))
+        })
+        .collect();
+    let rows = super::layout::wrap_rows(
+        sized,
+        available.max(ACTION_WRAP_MIN_WIDTH),
+        ACTION_WRAP_GAP * scale,
+    );
     let mut content = column![].spacing(6.0 * scale);
     for line_actions in rows {
         let mut line = row![].spacing(6.0 * scale).align_y(Alignment::Center);
-        for (action_label, active, message) in line_actions {
-            let width = folio_action_width(&action_label, scale);
+        for (width, action_label, active, message) in line_actions {
             line = line.push(folio_action(
                 action_label,
                 active,
                 Some(message),
                 Length::Fixed(width),
-                scale * 0.9,
+                drawn,
                 palette,
             ));
         }
@@ -542,16 +587,17 @@ impl<Message> canvas::Program<Message> for FolioButtonFill {
     }
 }
 
-fn animated_action<'a, Message: Clone + 'a>(
+fn animated_action<'a, Message: Clone + Pressable + 'a>(
     label: impl text::IntoFragment<'a>,
     font: iced::Font,
     active: bool,
     destructive: bool,
-    message: Option<Message>,
+    message: impl Into<Press<Message>>,
     width: Length,
     scale: f32,
     palette: &'a Palette,
 ) -> Element<'a, Message> {
+    let Press { message, tag } = message.into();
     let enabled = message.is_some();
     let width = if matches!(width, Length::Shrink) {
         Length::Fixed(BUTTON_HEIGHT * scale.max(1.0))
@@ -563,7 +609,7 @@ fn animated_action<'a, Message: Clone + 'a>(
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
-    let label = container(text(label).font(font).size(11.0 * legible_type_scale(scale)))
+    let label = container(text(label).font(font).size(TYPE_SMALL * legible_type_scale(scale)))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(iced::alignment::Horizontal::Center)
@@ -609,17 +655,20 @@ fn animated_action<'a, Message: Clone + 'a>(
         Some(message) => control.on_press(message),
         None => control,
     };
-    container(stack![backdrop, control])
+    let action = container(stack![layered(backdrop), control])
         .width(width)
         .height(Length::Fixed(BUTTON_HEIGHT * scale.max(1.0)))
-        .clip(true)
-        .into()
+        .clip(true);
+    match tag {
+        Some(tag) => crate::frontend::ui::probe::tagged(action, &tag),
+        None => action.into(),
+    }
 }
 
-pub fn folio_action<'a, Message: Clone + 'a>(
+pub fn folio_action<'a, Message: Clone + Pressable + 'a>(
     label: impl text::IntoFragment<'a>,
     active: bool,
-    message: Option<Message>,
+    message: impl Into<Press<Message>>,
     width: Length,
     scale: f32,
     palette: &'a Palette,
@@ -627,7 +676,7 @@ pub fn folio_action<'a, Message: Clone + 'a>(
     animated_action(label, UI_FONT, active, false, message, width, scale, palette)
 }
 
-pub fn folio_icon_action<'a, Message: Clone + 'a>(
+pub fn folio_icon_action<'a, Message: Clone + Pressable + 'a>(
     glyph: &'a str,
     message: Message,
     scale: f32,
@@ -636,10 +685,10 @@ pub fn folio_icon_action<'a, Message: Clone + 'a>(
     animated_action(glyph, NERD_FONT, false, false, Some(message), Length::Shrink, scale, palette)
 }
 
-pub fn folio_destructive_action<'a, Message: Clone + 'a>(
+pub fn folio_destructive_action<'a, Message: Clone + Pressable + 'a>(
     label: impl text::IntoFragment<'a>,
     active: bool,
-    message: Option<Message>,
+    message: impl Into<Press<Message>>,
     width: Length,
     scale: f32,
     palette: &'a Palette,
@@ -647,7 +696,7 @@ pub fn folio_destructive_action<'a, Message: Clone + 'a>(
     animated_action(label, UI_FONT, active, true, message, width, scale, palette)
 }
 
-pub fn folio_masthead<'a, Message: Clone + 'a>(
+pub fn folio_masthead<'a, Message: Clone + Pressable + 'a>(
     crumb: String,
     close_message: Message,
     scale: f32,

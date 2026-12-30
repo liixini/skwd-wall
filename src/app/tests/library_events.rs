@@ -292,7 +292,7 @@ fn browser_banner_tracks_configured_output() {
     );
     assert_eq!(app.daemon.current_wallpaper_art.as_deref(), Some("/wall/two.png"));
     assert_eq!(
-        app.daemon.output_wallpaper_art.get("DP-2").map(String::as_str),
+        app.daemon.output_wallpaper_art.get("DP-2").and_then(|art| art.image.as_deref()),
         Some("/wall/two.png")
     );
 }
@@ -317,7 +317,7 @@ fn output_art_prefers_catalog_thumb() {
         }),
     );
     assert_eq!(
-        app.daemon.output_wallpaper_art.get("DP-1").map(String::as_str),
+        app.daemon.output_wallpaper_art.get("DP-1").and_then(|art| art.image.as_deref()),
         Some("/thumb/forest.webp")
     );
 }
@@ -343,7 +343,7 @@ fn browser_banner_uses_library_art() {
     );
     assert_eq!(app.daemon.current_wallpaper_art.as_deref(), Some("/thumb/loop.jpg"));
     assert_eq!(
-        app.daemon.output_wallpaper_art.get("DP-1").map(String::as_str),
+        app.daemon.output_wallpaper_art.get("DP-1").and_then(|art| art.image.as_deref()),
         Some("/thumb/loop.jpg")
     );
 }
@@ -494,4 +494,12 @@ fn picker_monitor_apply_scopes_completed_downloads() {
         assert_eq!(apply.1["output"], "DP-2");
         assert_eq!(apply.1["type"], kind);
     }
+}
+
+#[test]
+fn empty_list_logs_info() {
+    let mut app = test_app();
+    let lines = crate::infrastructure::observability::capture::logged(|| seed(&mut app, &[]));
+    let (level, _) = lines.iter().find(|(_, text)| text.contains("EMPTY")).expect("empty line");
+    assert_eq!(*level, log::Level::Info);
 }

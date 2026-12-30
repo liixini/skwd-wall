@@ -1,8 +1,7 @@
 use crate::app::state::WeatherRefresh;
 use serde_json::{Value, json};
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending};
 
 pub(super) fn stage_value(app: &mut App, path: &str, value: &Value) {
     let Some(value) = skwd_config::schema::normalize_value(path, value) else {
@@ -12,6 +11,7 @@ pub(super) fn stage_value(app: &mut App, path: &str, value: &Value) {
     mark_deferred_reload(app, path);
     super::settings_layouts::sync_corners(app, path, &value);
     app.config.set_key(path, value);
+    recheck_assets(app, path);
     sync_picker_runtime(app, path);
     if changes_weather_members(path) {
         clear_weather_status(app);
@@ -34,6 +34,7 @@ pub(super) fn save_value(app: &mut App, path: &str, value: &Value) {
     }
     super::settings_layouts::sync_corners(app, path, &value);
     app.config.set_key(path, value.clone());
+    recheck_assets(app, path);
     normalize_picker_frame(app);
     app.config.persist();
     sync_audio(app, path, &value);
@@ -60,7 +61,7 @@ pub(super) fn save_audio_volume(app: &mut App, volume: u32, unmute: bool) {
         app.config.save_key(skwd_config::keys::wallpaper::MUTE, json!(false));
         params["mute"] = json!(false);
     }
-    app.daemon.client.call("wall.set_audio", params);
+    app.send("wall.set_audio", params);
 }
 
 pub(in crate::app) fn flush_staged(app: &mut App) {
@@ -70,6 +71,7 @@ pub(in crate::app) fn flush_staged(app: &mut App) {
     if app.panels.settings.we_dirty {
         app.panels.settings.we_dirty = false;
         app.daemon.client.call("wall.reload_we", json!({}));
+        app.check_we_assets();
     }
     if app.panels.settings.playlist_dirty {
         app.panels.settings.playlist_dirty = false;
@@ -102,7 +104,6 @@ pub(in crate::app) fn normalize_picker_frame(app: &mut App) {
     }
     if changed && app.panels.settings.open {
         app.init_settings_inputs();
-        app.invalidate_settings();
     }
 }
 
@@ -123,8 +124,18 @@ fn clear_weather_status(app: &mut App) {
 }
 
 fn requires_we_reload(path: &str) -> bool {
-    path.starts_with(skwd_config::keys::we_render::PREFIX)
+    let clips = matches!(
+        path,
+        skwd_config::keys::we_render::SCENE_CLIPS | skwd_config::keys::we_render::CLIP_THUMBNAILS
+    );
+    (path.starts_with(skwd_config::keys::we_render::PREFIX) && !clips)
         || path == skwd_config::keys::paths::STEAM_WE_ASSETS
+}
+
+fn recheck_assets(app: &mut App, path: &str) {
+    if path == skwd_config::keys::paths::STEAM || path == skwd_config::keys::paths::STEAM_WORKSHOP {
+        app.check_we_assets();
+    }
 }
 
 pub(super) fn is_schedule(path: &str) -> bool {
@@ -161,6 +172,7 @@ fn mark_deferred_reload(app: &mut App, path: &str) {
 fn reload_now(app: &mut App, path: &str) {
     if requires_we_reload(path) {
         app.daemon.client.call("wall.reload_we", json!({}));
+        app.check_we_assets();
     }
     if is_schedule(path) {
         app.daemon.client.call("schedule.reload", json!({}));
@@ -173,15 +185,16 @@ fn reload_now(app: &mut App, path: &str) {
 fn sync_audio(app: &mut App, path: &str, value: &Value) {
     if path == skwd_config::keys::wallpaper::VOLUME {
         let volume = value.as_f64().unwrap_or_default() as i64;
-        app.daemon.client.call("wall.set_audio", json!({ "volume": volume.clamp(0, 100) }));
+        app.send("wall.set_audio", json!({ "volume": volume.clamp(0, 100) }));
     } else if path == skwd_config::keys::wallpaper::MUTE {
-        app.daemon
-            .client
-            .call("wall.set_audio", json!({ "mute": value.as_bool().unwrap_or(false) }));
+        app.send("wall.set_audio", json!({ "mute": value.as_bool().unwrap_or(false) }));
     }
 }
 
 fn sync_picker_runtime(app: &mut App, path: &str) {
+    if path == skwd_config::keys::performance::GPU_DEVICE {
+        crate::app::helpers::gpu::watch(app);
+    }
     if path == skwd_config::keys::library::PROFILE {
         app.reload_library_profile();
     }

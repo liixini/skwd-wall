@@ -1,11 +1,11 @@
-theme-bar-skwd-colour = Skwd-रंग
+theme-bar-skwd-colour = Skwd-colour (पुराना)
 theme-bar-static = स्थिर
 theme-bar-off = बंद
 theme-bar-custom = कस्टम
 theme-bar-skwd-iris = Skwd-Iris
 theme-bar-skwd-pywal = Skwd-Pywal
 theme-bar-skwd-wallust = Skwd-Wallust
-theme-bar-skwd-studio = रंग स्टूडियो
+theme-bar-skwd-studio = Skwd-colour
 theme-bar-matugen = Matugen
 theme-bar-wallust = Wallust
 theme-bar-pywal = Pywal

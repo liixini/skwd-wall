@@ -1,14 +1,16 @@
 use super::App;
-use super::helpers::commit_pending_tag;
+use super::helpers::{commit_pending_tag, drop_card_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overlay {
     Help,
     CardPicker,
+    TransitionChooser,
     AudioPanel,
     Playlists,
     TagMode,
     TagEditing,
+    TransitionText,
     Detail,
     BrowserPreview,
     Browser,
@@ -22,11 +24,12 @@ pub(crate) enum Overlay {
     ThemeBar,
     TagCloud,
     FoldersMenu,
+    ClauseMenu,
     Settings,
 }
 
 impl Overlay {
-    pub(crate) const ALL: [Overlay; 20] = [
+    pub(crate) const ALL: [Overlay; 23] = [
         Overlay::Help,
         Overlay::CardPicker,
         Overlay::AudioPanel,
@@ -47,16 +50,21 @@ impl Overlay {
         Overlay::TagCloud,
         Overlay::FoldersMenu,
         Overlay::Settings,
+        Overlay::TransitionChooser,
+        Overlay::TransitionText,
+        Overlay::ClauseMenu,
     ];
 
-    pub(crate) const ESC_ORDER: [Overlay; 20] = [
+    pub(crate) const ESC_ORDER: [Overlay; 23] = [
         Overlay::Help,
         Overlay::ColourStudio,
         Overlay::CardPicker,
+        Overlay::TransitionChooser,
         Overlay::AudioPanel,
         Overlay::Playlists,
         Overlay::TagMode,
         Overlay::TagEditing,
+        Overlay::TransitionText,
         Overlay::Detail,
         Overlay::BrowserPreview,
         Overlay::Browser,
@@ -69,6 +77,7 @@ impl Overlay {
         Overlay::ThemeBar,
         Overlay::TagCloud,
         Overlay::FoldersMenu,
+        Overlay::ClauseMenu,
         Overlay::Settings,
     ];
 
@@ -76,6 +85,7 @@ impl Overlay {
         let (captures, obscures) = match self {
             Overlay::Help
             | Overlay::CardPicker
+            | Overlay::TransitionChooser
             | Overlay::AudioPanel
             | Overlay::Playlists
             | Overlay::Browser
@@ -86,8 +96,10 @@ impl Overlay {
             | Overlay::Effects
             | Overlay::ThemeAudition => (true, true),
             Overlay::TagEditing
+            | Overlay::TransitionText
             | Overlay::BackendsMenu
             | Overlay::FoldersMenu
+            | Overlay::ClauseMenu
             | Overlay::Settings => (true, false),
             Overlay::Detail
             | Overlay::BrowserPreview
@@ -109,10 +121,12 @@ impl App {
         match ov {
             Overlay::Help => self.input.help_open,
             Overlay::CardPicker => self.panels.card_picker.is_some(),
+            Overlay::TransitionChooser => self.panels.transition_chooser.is_some(),
             Overlay::AudioPanel => self.panels.audio.is_some(),
             Overlay::Playlists => self.panels.playlists.is_some(),
             Overlay::TagMode => self.tags.mode,
             Overlay::TagEditing => self.tags.editing || self.tags.card_drawer_open,
+            Overlay::TransitionText => self.panels.card_text.is_some(),
             Overlay::Detail => {
                 self.detail_open() || self.scene.flip_open() || self.scene.hand_reveal_open()
             }
@@ -134,7 +148,26 @@ impl App {
             Overlay::FoldersMenu => {
                 self.chrome.bar.menu == Some(crate::frontend::ui::MenuKind::Folders)
             }
+            Overlay::ClauseMenu => {
+                matches!(self.chrome.bar.menu, Some(crate::frontend::ui::MenuKind::Clause(_)))
+            }
             Overlay::Settings => self.panels.settings.open,
+        }
+    }
+
+    pub(super) fn close_playlists_panel(&mut self) {
+        let picker = self.panels.playlists.take().is_some_and(|pl| pl.picker);
+        let browse = self.library_session.browse_filter.take();
+        if picker {
+            return;
+        }
+        match browse {
+            Some(id) => self.restore_playlist(id),
+            None if self.library_session.playlist_filter.is_some() => {
+                self.library_session.set_playlist_filter(None);
+                self.change_filters(|_| {});
+            }
+            None => {}
         }
     }
 
@@ -146,6 +179,10 @@ impl App {
             }
             Overlay::CardPicker => {
                 self.panels.card_picker = None;
+                self.retick();
+            }
+            Overlay::TransitionChooser => {
+                self.panels.transition_chooser = None;
                 self.retick();
             }
             Overlay::AudioPanel => {
@@ -160,10 +197,7 @@ impl App {
                     self.retick();
                     return;
                 }
-                let picker = self.panels.playlists.take().is_some_and(|pl| pl.picker);
-                if !picker && self.library_session.playlist_filter.take().is_some() {
-                    self.change_filters(|_| {});
-                }
+                self.close_playlists_panel();
             }
             Overlay::TagMode => {
                 self.tags.mode = false;
@@ -180,7 +214,11 @@ impl App {
                 self.tags.editing = false;
                 self.tags.card_drawer_open = false;
                 self.scene.set_tag_editing(false);
+                self.refilter_after_tag_edit();
                 self.retick();
+            }
+            Overlay::TransitionText => {
+                drop_card_text(self);
             }
             Overlay::Detail => {
                 self.tags.editing = false;
@@ -221,7 +259,7 @@ impl App {
                 self.panels.effects = None;
                 self.retick();
             }
-            Overlay::BackendsMenu | Overlay::FoldersMenu => {
+            Overlay::BackendsMenu | Overlay::FoldersMenu | Overlay::ClauseMenu => {
                 self.chrome.bar.menu = None;
                 self.chrome.bar.cache.clear();
                 self.retick();
@@ -237,6 +275,7 @@ impl App {
             }
             Overlay::TagCloud => {
                 self.tags.cloud_open = false;
+                self.scene.search_open(false);
                 self.tags.matching_tags_open = false;
                 self.tags.semantic.search.clear();
                 self.tags.tag_search.clear();
@@ -252,6 +291,7 @@ impl App {
 
     pub(super) fn reveal_tag_cloud(&mut self) {
         self.tags.cloud_open = true;
+        self.scene.search_open(true);
         self.tags.matching_tags_open = false;
         self.tags.tag_search.clear();
         self.tags.cloud_scroll.snap(0.0);
@@ -268,7 +308,7 @@ impl App {
         if self.tags.search_mode == super::SearchMode::Tags {
             self.tags.tag_search = super::sync_library_search(
                 &self.library_session.filters.tags,
-                &self.library_session.filters.numeric,
+                &self.library_session.filters.fields,
             );
         }
         self.tags.semantic.search.clear();

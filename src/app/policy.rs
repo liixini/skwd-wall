@@ -40,17 +40,3 @@ pub(crate) fn needs_list_refresh(have: usize, changed: usize, total: Option<usiz
         None => have != changed,
     }
 }
-
-pub(crate) fn scene_visibility(
-    settings_open: bool,
-    section: Option<crate::frontend::settings::SectionId>,
-    hard_overlay: bool,
-    preview: bool,
-) -> (bool, bool) {
-    let design_mode = settings_open
-        && preview
-        && crate::frontend::settings::is_picker_layout_section(section)
-        && !hard_overlay;
-    let scene_hidden = hard_overlay || (settings_open && !design_mode);
-    (design_mode, scene_hidden)
-}

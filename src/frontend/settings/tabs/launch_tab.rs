@@ -1,5 +1,4 @@
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{Builder, keys, motion_speed_options};
 use crate::i18n::tr;
 
 pub(super) fn tab_launch(builder: &mut Builder<'_>) {

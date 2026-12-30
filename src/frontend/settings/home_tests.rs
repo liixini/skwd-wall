@@ -1,5 +1,5 @@
 use super::*;
-use crate::frontend::settings::test_source::{FakeSettingsSource, place_source, plain};
+use crate::frontend::settings::test_source::{FakeSettingsSource, place_source};
 
 fn changed_cfg() -> FakeSettingsSource {
     FakeSettingsSource::default()
@@ -25,13 +25,9 @@ fn changes_name_owner() {
             .iter()
             .find(|change| change.path == keys::wallpaper::VOLUME)
             .expect("volume");
-        assert_eq!(volume.place, place::WALLPAPERS);
-        assert_eq!(volume.spot, "Wallpapers · Sound");
+        assert_eq!(volume.place, key::WALLPAPERS_SOUND);
+        assert_eq!(volume.spot, "Wallpapers › Sound · Volume");
         assert_eq!((volume.was.as_str(), volume.now.as_str()), ("100 %", "40 %"));
-        assert_eq!(found.count(place::AUTOMATION), 1);
-        assert_eq!(badge(place::HOME, &found).as_deref(), Some("2 changed"));
-        assert_eq!(badge(place::WALLPAPERS, &found).as_deref(), Some("1"));
-        assert_eq!(badge(place::LIBRARY, &found), None);
     });
 }
 
@@ -49,38 +45,50 @@ fn undo_matches_control() {
     );
 }
 
-fn paths_of(section: &Section) -> Vec<&str> {
-    section.rows().filter_map(|row| row.control.path()).collect()
-}
-
-fn owner_paths(source: &PlaceSource<'_>, owner: &str, key: &str) -> Vec<String> {
-    let place = source.place(owner);
-    let section = place.sections.iter().find(|section| section.id.key == key).expect("owner");
-    paths_of(section).into_iter().map(String::from).collect()
+#[test]
+fn overview_lists_changes() {
+    crate::i18n::with_language("en-US", || {
+        let home = compose(&place_source(&changed_cfg()));
+        assert_eq!(home[0].id.key, CHANGED);
+        assert_eq!(
+            home[0].desc,
+            "Wallpaper volume is 40 % (default 100 %), Rotate automatically is On (default Off)."
+        );
+        let quiet = compose(&place_source(&FakeSettingsSource::default()));
+        assert_eq!(quiet[0].desc, tr(CHANGED_NONE));
+    });
 }
 
 #[test]
-fn home_mirrors_owners() {
-    let cfg = FakeSettingsSource::default().with_flag(keys::general::RANDOM_ROTATE, true);
-    let source = place_source(&cfg);
-    let home = compose(&source);
-    let sound = paths_of(&home[1]);
+fn shortcuts_open_rows() {
+    let home = compose(&place_source(&FakeSettingsSource::default()));
+    let opens: Vec<_> = home[1]
+        .head
+        .iter()
+        .map(|row| match &row.control {
+            Control::ActionBtn { id: ActionId::OpenPlace { place, setting }, .. } => {
+                (*place, *setting)
+            }
+            Control::ActionBtn { id: ActionId::OpenStudio(path), .. } => (
+                "studio",
+                Some(if path == keys::general::UI_SCALE { keys::general::UI_SCALE } else { "" }),
+            ),
+            _ => ("", None),
+        })
+        .collect();
     assert_eq!(
-        sound,
-        [keys::wallpaper::VOLUME, keys::wallpaper::MUTE, keys::playback::MUTE_ON_OTHER_AUDIO]
+        opens,
+        [
+            (key::WALLPAPERS_SOUND, Some(keys::wallpaper::MUTE)),
+            (key::SYSTEM_BATTERY, Some(keys::performance::BATTERY_SAVER)),
+            (key::COLOURS_APP_THEMES, None),
+            (key::AUTOMATION_ROTATION_AND_SCHEDULE, Some(keys::general::RANDOM_ROTATE)),
+            (key::LIBRARY_FOLDERS_AND_PROFILES, Some(keys::library::FOLDERS)),
+            (key::DESKTOP_LOCK_SCREENS, Some(keys::plasma::LOCK_SCREEN_MODE)),
+            ("studio", Some(keys::general::UI_SCALE)),
+            (key::SYSTEM_GENERAL, Some(keys::general::LANGUAGE)),
+        ]
     );
-    assert_eq!(paths_of(&home[2]), [keys::theme::POLICY]);
-    let rotation = paths_of(&home[3]);
-    assert_eq!(rotation, owner_paths(&source, place::AUTOMATION, automation::ROTATION));
-    assert!(rotation.contains(&keys::general::RANDOM_ROTATE));
-    assert!(rotation.contains(&keys::general::RANDOM_INTERVAL));
-    let mut motion = paths_of(&home[4]);
-    let mut owner = owner_paths(&source, place::WALLPAPERS, wallpapers::MOTION);
-    motion.sort_unstable();
-    owner.sort_unstable();
-    assert_eq!(motion, owner);
-    assert!(motion.contains(&keys::transition::ENABLED));
-    assert!(motion.contains(&keys::transition::DURATION_MS));
 }
 
 #[test]
@@ -88,51 +96,6 @@ fn places_skip_home() {
     let cfg = FakeSettingsSource::default();
     let places = place_source(&cfg).places();
     assert!(places.iter().all(|place| place.key != place::HOME));
-}
-
-#[test]
-fn sections_stay_drawn() {
-    for cfg in [
-        FakeSettingsSource::default(),
-        FakeSettingsSource::default().with_flag(keys::wallpaper::MUTE, true),
-        FakeSettingsSource::default().with_flag(keys::transition::ENABLED, false),
-        FakeSettingsSource::default().with_flag(keys::general::RANDOM_ROTATE, true),
-    ] {
-        for section in compose(&place_source(&cfg)) {
-            assert!(super::super::places::drawn(&section), "{}", section.title);
-        }
-    }
-}
-
-#[test]
-fn links_bound_inline() {
-    let cfg = FakeSettingsSource::default()
-        .with_flag(keys::wallpaper::MUTE, false)
-        .with_flag(keys::general::RANDOM_ROTATE, true);
-    let home = compose(&place_source(&cfg));
-    assert_eq!(home[0].say.tokens.len(), 2);
-    assert_eq!(home[5].say.tokens.len(), 0);
-    for section in &home[1..5] {
-        assert!(!section.say.tokens.is_empty(), "{}", section.title);
-    }
-    assert!(home[2].say.binds(0) && home[2].say.binds(1));
-}
-
-#[test]
-fn sentences_follow_state() {
-    crate::i18n::with_language("en-US", || {
-        let cfg = FakeSettingsSource::default()
-            .with_flag(keys::wallpaper::MUTE, true)
-            .with_flag(keys::general::RANDOM_ROTATE, true)
-            .with_text(keys::general::RANDOM_INTERVAL, "300")
-            .with_flag(keys::transition::ENABLED, false);
-        let says: Vec<_> =
-            compose(&place_source(&cfg)).iter().map(|section| plain(&section.say.text)).collect();
-        assert_eq!(says[1], "Wallpaper audio is muted.");
-        assert_eq!(says[2], "Palette behaviour is [0]. More in [1].");
-        assert_eq!(says[3], "A random wallpaper every [0].");
-        assert_eq!(says[4], "Transitions are off. Wallpapers cut straight to the next one.");
-    });
 }
 
 #[test]
@@ -163,76 +126,6 @@ fn every_change_has_words() {
 }
 
 #[test]
-fn model_status_words() {
-    crate::i18n::with_language("en-US", || {
-        let off = FakeSettingsSource::default().with_flag(keys::semantic::ENABLED, false);
-        assert_eq!(model(&off), "off");
-        let on = FakeSettingsSource::default().with_flag(keys::semantic::ENABLED, true);
-        assert_eq!(model(&on), "ready");
-        let gone = on.with_flag("test.defaultModelAvailable", false);
-        assert_eq!(model(&gone), "no model");
-    });
-}
-
-#[test]
-fn analysis_overrides_model() {
-    crate::i18n::with_language("en-US", || {
-        let cfg = FakeSettingsSource::default();
-        let source = PlaceSource { analysis: "importing 3 of 9", ..place_source(&cfg) };
-        let say = plain(&compose(&source)[0].say.text);
-        assert!(say.contains("Model status: importing 3 of 9."), "{say}");
-        let quiet = plain(&compose(&place_source(&cfg))[0].say.text);
-        assert!(quiet.contains("Model status: ready."), "{quiet}");
-    });
-}
-
-#[test]
-fn engine_reads_owner() {
-    crate::i18n::with_language("en-US", || {
-        let cfg = FakeSettingsSource::default().with_text(keys::theme::ENGINE, "wallust");
-        let source = place_source(&cfg);
-        let owner = source.place(place::COLOURS);
-        let label = leaf_at(&owner, keys::theme::ENGINE).map(|row| shown_value(row, &cfg));
-        let say = plain(&compose(&source)[0].say.text);
-        assert!(say.ends_with(&format!("come from {}.", label.expect("engine row"))), "{say}");
-    });
-}
-
-#[test]
-fn colours_summary_real() {
-    crate::i18n::with_language("en-US", || {
-        let cfg = FakeSettingsSource::default().with_text(keys::theme::ENGINE, "wallust");
-        let source = place_source(&cfg);
-        let owner = source.place(place::COLOURS);
-        let row = leaf_at(&owner, keys::theme::ENGINE).expect("engine row");
-        let label = shown_value(row, &cfg);
-        assert!(!label.is_empty());
-        assert_ne!(label, tr(NO_VALUE));
-        let sections = compose(&source);
-        let say = plain(&sections[0].say.text);
-        assert!(say.ends_with(&format!("come from {label}.")), "{say}");
-        assert!(sections.iter().any(|section| section.id.key == COLOURS.title));
-    });
-}
-
-#[test]
-fn runtime_reads_fresh() {
-    crate::i18n::with_language("en-US", || {
-        let cfg = FakeSettingsSource::default();
-        let quiet = plain(&compose(&place_source(&cfg))[0].say.text);
-        assert!(quiet.contains("[0] are showing"), "{quiet}");
-        let outputs = [crate::contracts::daemon::OutputStatus {
-            name: String::from("DP-1"),
-            current: String::from("a.png"),
-            ..Default::default()
-        }];
-        let runtime = RuntimeStatus { statuses: &outputs, ..RuntimeStatus::default() };
-        let shown = plain(&compose(&PlaceSource { runtime, ..place_source(&cfg) })[0].say.text);
-        assert!(shown.contains("[0] is showing"), "{shown}");
-    });
-}
-
-#[test]
 fn memo_follows_language() {
     let cfg = FakeSettingsSource::default().with_text(keys::wallpaper::VOLUME, "40");
     let title = |tag| {
@@ -243,7 +136,7 @@ fn memo_follows_language() {
                 .changes
                 .iter()
                 .find(|change| change.path == keys::wallpaper::VOLUME)
-                .map(|change| change.spot.clone())
+                .map(|change| change.title.clone())
         })
     };
     assert_ne!(title("en-US"), title("fr-FR"));
@@ -289,4 +182,76 @@ fn stamp_tracks_runtime() {
     assert!(!Arc::ptr_eq(&first, &second), "rescanned");
     cfg.set_niri(false);
     assert_eq!(stamp(&source), calm);
+}
+
+#[test]
+fn colour_spelling_same() {
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+    let slot = colourable(PHOTO_CUTOUT).unwrap().slots[0];
+    let path = crate::contracts::settings::colour_key(PHOTO_CUTOUT, slot.key);
+    let source =
+        crate::contracts::settings::colour_key(PHOTO_CUTOUT, keys::transition::COLOR_SOURCE);
+    let shown = super::super::colour::hex(slot.original);
+    for stored in [shown.to_uppercase(), shown.trim_start_matches('#').to_owned()] {
+        let cfg = FakeSettingsSource::default()
+            .with_text(keys::transition::SHADER, PHOTO_CUTOUT)
+            .with_text(&source, "custom")
+            .with_text(&path, &stored);
+        let found = overview(&place_source(&cfg));
+        assert!(found.changes.iter().all(|change| change.path != path), "{stored}");
+    }
+}
+
+#[test]
+fn colour_keys_forget() {
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+    crate::i18n::with_language("en-US", || {
+        let slot = colourable(PHOTO_CUTOUT).unwrap().slots[0];
+        let source =
+            crate::contracts::settings::colour_key(PHOTO_CUTOUT, keys::transition::COLOR_SOURCE);
+        let path = crate::contracts::settings::colour_key(PHOTO_CUTOUT, slot.key);
+        let cfg = FakeSettingsSource::default()
+            .with_text(keys::transition::SHADER, PHOTO_CUTOUT)
+            .with_text(&source, "custom")
+            .with_text(&path, "#102030");
+        let found = overview(&place_source(&cfg));
+        let find = |wanted: &str| {
+            found.changes.iter().find(|change| change.path == wanted).expect("colour change")
+        };
+        assert_eq!(find(&source).was, "Original");
+        assert_eq!(find(&path).was, super::super::colour::hex(slot.original));
+        assert_eq!(find(&source).undo, Undo::Forget);
+        assert_eq!(find(&path).undo, Undo::Forget);
+    });
+}
+
+#[test]
+fn listed_colours_named() {
+    use paper_control::transitions::{PHOTO_CUTOUT, SUNLIT_ARCADE};
+    let key = crate::contracts::settings::colour_key;
+    crate::i18n::with_language("en-US", || {
+        let source = key(PHOTO_CUTOUT, keys::transition::COLOR_SOURCE);
+        let backdrop = key(PHOTO_CUTOUT, "backdrop");
+        let cfg = FakeSettingsSource::default()
+            .with_text(&source, "custom")
+            .with_text(&backdrop, "#102030")
+            .with_text(&key(SUNLIT_ARCADE, keys::transition::COLOR_SOURCE), "palette");
+        let found = overview(&place_source(&cfg));
+        let shown: Vec<_> = found
+            .changes
+            .iter()
+            .filter(|change| change.path.starts_with(keys::transition::COLORS))
+            .map(|change| {
+                let forget = change.undo == Undo::Forget;
+                (change.spot.as_str(), change.title.as_str(), change.was.as_str(), forget)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Layout", "Photo cutout", "Original", true),
+                ("Layout", "Photo cutout: Backdrop", "#f1ebdc", true),
+            ]
+        );
+    });
 }

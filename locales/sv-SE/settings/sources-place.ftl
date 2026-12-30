@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam-klienten
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = Kräver skwd-deck-steamworks och att Steam körs
 settings-sources-method-steamcmd-hint = Kräver steamcmd och en engångsinloggning
+settings-sources-we-assets-missing = Hittades inte, scener spelas utan effekter
 settings-sources-unsplash-hint = Gratis från unsplash.com/developers
 settings-sources-pexels-hint = Gratis från pexels.com/api
 settings-sources-bing-hint = De senaste 8 startsidesbilderna

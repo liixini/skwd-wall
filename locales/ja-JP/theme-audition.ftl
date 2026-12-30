@@ -48,12 +48,12 @@ settings-playback-paused-process = 一時停止中: { $names } が実行中で�
 settings-playback-paused-fullscreen = 一時停止中: 全画面ウィンドウ
 settings-playback-paused-focused = 一時停止中: フォーカス中のウィンドウ
 settings-playback-resuming = 再開を待機中
-settings-playback-no-rule = 有効な自動一時停止ルールはありません
+settings-playback-no-rule = 現在、壁紙を一時停止しているものはありません
 
 settings-paper-layer-label = 壁紙のレイヤー
 settings-paper-layer-desc = 動画とシーンに使う Wayland レイヤーです。Niri の place-within-backdrop ルールと「背景」を組み合わせると、オーバービューの背後に現在の壁紙を表示できます。
-settings-paper-layer-bottom = 下層（デフォルト）
-settings-paper-layer-background = 背景
+settings-paper-layer-bottom = 下層
+settings-paper-layer-background = 背景（デフォルト）
 settings-paper-layer-top = 上層
 settings-paper-layer-overlay = オーバーレイ
 settings-paper-overview-only-label = Niri のオーバービューでのみアニメーション

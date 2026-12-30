@@ -9,6 +9,8 @@ use crate::frontend::animation::{MotionProfile, MotionTier, smoothstep};
 use crate::frontend::components::lerp_color;
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::browser_bar::{SECTION_RULE_ALPHA, SECTION_TEXT_ALPHA, SECTION_TEXT_SIZE};
+use crate::frontend::ui::probe::{ControlTag, Gesture, Press, Pressable, marked, pressing};
+use crate::frontend::ui::reason;
 use crate::frontend::ui::{
     UI_FONT, cached_line_width, diamond, folio_horizontal_rule, folio_line_button_style, label,
     mid_text, mirror_x_for, row, rtl, with_alpha,
@@ -16,6 +18,7 @@ use crate::frontend::ui::{
 use crate::i18n::tr;
 
 use crate::frontend::browser::model::{Browser, BrowserIntent, BrowserMsg, Source, TagMark};
+use crate::frontend::components::touch::Touched;
 
 const COLUMNS: usize = 2;
 const ROW_HEIGHT: f32 = 26.0;
@@ -64,7 +67,8 @@ impl Entry {
 pub(super) struct HeadingAction {
     pub(super) key: &'static str,
     pub(super) current: bool,
-    pub(super) message: Option<BrowserMsg>,
+    pub(super) message: BrowserMsg,
+    pub(super) enabled: bool,
 }
 
 pub(super) struct Section {
@@ -149,18 +153,22 @@ impl<'a> Group<'a> {
                 heading = heading.push(label(ACTION_SEPARATOR, SECTION_TEXT_SIZE, scale, idle));
             }
             let tone = if action.current { with_alpha(pal.primary, fade) } else { idle };
-            heading = heading.push(
+            heading = heading.push(pressing(
                 button(label(tr(action.key), SECTION_TEXT_SIZE, scale, tone))
                     .padding(ACTION_PADDING.map(|side| side * scale))
-                    .on_press_maybe(action.message.map(BrowserIntent::Update))
                     .style(move |_, status| {
                         folio_line_button_style(false, false, pal, fade, status)
                     }),
-            );
+                Press::when(
+                    action.enabled,
+                    BrowserIntent::Update(action.message),
+                    reason::SELECTED,
+                ),
+            ));
         }
         let columns = section.columns.max(1);
         let rows = section.entries.len().div_ceil(columns);
-        let grid = canvas_widget(OptionGrid {
+        let grid = OptionGrid {
             entries: section.entries,
             rows,
             columns,
@@ -168,9 +176,14 @@ impl<'a> Group<'a> {
             fade,
             motion: self.motion,
             palette: *pal,
-        })
-        .width(Length::Fixed(self.width))
-        .height(Length::Fixed(rows as f32 * ROW_HEIGHT * scale));
+        };
+        let marks = grid.marks(self.width);
+        let grid = marked(
+            canvas_widget(Touched::taps(grid))
+                .width(Length::Fixed(self.width))
+                .height(Length::Fixed(rows as f32 * ROW_HEIGHT * scale)),
+            marks,
+        );
         column![heading, grid].spacing(GAP * scale).into()
     }
 }
@@ -254,6 +267,34 @@ impl OptionGrid {
             state.last_frame = None;
         }
         moving
+    }
+
+    fn cell(&self, index: usize, width: f32) -> Rectangle {
+        let row_height = ROW_HEIGHT * self.scale;
+        let column_width = width / self.columns as f32;
+        let row = index / self.columns;
+        let column = index % self.columns;
+        let x = mirror_x_for(rtl(), column as f32 * column_width, column_width, width);
+        Rectangle::new(Point::new(x, row as f32 * row_height), Size::new(column_width, row_height))
+    }
+
+    fn marks(&self, width: f32) -> Vec<(ControlTag, Rectangle)> {
+        let mut marks = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let cell = self.cell(index, width);
+            let presses = [
+                (Some(&entry.press), Gesture::Press),
+                (entry.exclude.as_ref(), Gesture::Secondary),
+            ];
+            for (message, gesture) in presses {
+                let tag =
+                    message.and_then(|message| BrowserIntent::Update(message.clone()).control());
+                if let Some(tag) = tag {
+                    marks.push((tag.by(gesture), cell));
+                }
+            }
+        }
+        marks
     }
 
     fn hit(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
@@ -403,7 +444,6 @@ impl canvas::Program<BrowserIntent> for OptionGrid {
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let row_height = ROW_HEIGHT * self.scale;
-        let column_width = bounds.width / self.columns as f32;
         for row in 1..=self.rows {
             let y = row as f32 * row_height - self.scale * 0.5;
             frame.stroke(
@@ -414,13 +454,7 @@ impl canvas::Program<BrowserIntent> for OptionGrid {
             );
         }
         for (index, entry) in self.entries.iter().enumerate() {
-            let row = index / self.columns;
-            let column = index % self.columns;
-            let x = mirror_x_for(rtl(), column as f32 * column_width, column_width, bounds.width);
-            let cell = Rectangle::new(
-                Point::new(x, row as f32 * row_height),
-                Size::new(column_width, row_height),
-            );
+            let cell = self.cell(index, bounds.width);
             let mix = state.mixes.get(&entry.id).copied().unwrap_or_else(|| Mix::of(entry.mark));
             self.draw_cell(&mut frame, cell, entry, mix, state.hovered == Some(index));
         }
@@ -433,10 +467,6 @@ impl canvas::Program<BrowserIntent> for OptionGrid {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if self.hit(bounds, cursor).is_some() {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
+        crate::frontend::components::pointer_when(self.hit(bounds, cursor).is_some())
     }
 }

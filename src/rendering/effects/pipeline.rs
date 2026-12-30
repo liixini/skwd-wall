@@ -1,10 +1,25 @@
-use std::{marker::PhantomData, sync::Arc};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::Rectangle;
 use iced::widget::shader::{self, Action, Pipeline, Primitive, Viewport};
 use iced::{Element, Event, Length, mouse};
 
 use crate::contracts::rendering::{PreviewRenderer, PreviewRequest};
+use crate::rendering::programs::{
+    Blueprint, FRAGMENT, FS_MAIN, PICTURE, Program, SAMPLER, Slots, UNIFORM,
+};
+
+pub(in crate::rendering) const EFFECT: Blueprint = Blueprint {
+    label: "skwd effect preview",
+    source: include_str!("../../../shaders/effect_preview.wgsl"),
+    entry: FS_MAIN,
+    vertices: &[],
+    slots: &EFFECT_SLOTS,
+    format: None,
+    blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+};
 
 pub struct GpuPreviewRenderer;
 
@@ -90,64 +105,15 @@ impl Primitive for EffectPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let stale = pipeline.tex.is_none()
-            || pipeline.tex_version != self.version
-            || pipeline.tex_w != self.width
-            || pipeline.tex_h != self.height;
-        if stale && self.width > 0 && self.height > 0 && !self.rgba.is_empty() {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("skwd effect src"),
-                size: wgpu::Extent3d {
-                    width: self.width,
-                    height: self.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &self.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.width * 4),
-                    rows_per_image: Some(self.height),
-                },
-                wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
-            );
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            pipeline.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("skwd effect bind"),
-                layout: &pipeline.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: pipeline.uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-                    },
-                ],
-            }));
-            pipeline.tex = Some(tex);
-            pipeline.tex_version = self.version;
-            pipeline.tex_w = self.width;
-            pipeline.tex_h = self.height;
+        let frame = Held { version: self.version, size: [self.width, self.height] };
+        pipeline.slot.used = true;
+        if let Some(plan) = pipeline.slot.plan(frame, self.rgba.len()) {
+            if plan == Upload::Create {
+                pipeline.create(device, frame);
+            }
+            pipeline.write(device, queue, &self.rgba, frame);
         }
+        let [tex_w, tex_h] = pipeline.slot.sized.unwrap_or(frame.size);
 
         let sf = viewport.scale_factor();
         let uniforms = Uniforms {
@@ -157,7 +123,7 @@ impl Primitive for EffectPrimitive {
                 (bounds.width * sf).max(1.0),
                 (bounds.height * sf).max(1.0),
             ],
-            tex_size: [self.width.max(1) as f32, self.height.max(1) as f32],
+            tex_size: [tex_w.max(1) as f32, tex_h.max(1) as f32],
             effect: self.effect,
             out_srgb: u32::from(pipeline.out_srgb),
             params: self.params,
@@ -200,6 +166,48 @@ impl Primitive for EffectPrimitive {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    version: u64,
+    size: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Upload {
+    Create,
+    Write,
+}
+
+#[derive(Debug, Default)]
+struct Slot {
+    held: Option<Held>,
+    sized: Option<[u32; 2]>,
+    used: bool,
+}
+
+impl Slot {
+    fn plan(&self, frame: Held, bytes: usize) -> Option<Upload> {
+        let [width, height] = frame.size;
+        let expected = width as usize * height as usize * RGBA as usize;
+        if expected == 0 || bytes != expected {
+            return None;
+        }
+        if self.sized != Some(frame.size) {
+            return Some(Upload::Create);
+        }
+        (self.held != Some(frame)).then_some(Upload::Write)
+    }
+
+    fn trim(&mut self) -> bool {
+        let idle = !self.used && self.sized.is_some();
+        self.used = false;
+        if idle {
+            *self = Self::default();
+        }
+        idle
+    }
+}
+
 pub struct EffectPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -207,10 +215,107 @@ pub struct EffectPipeline {
     layout: wgpu::BindGroupLayout,
     out_srgb: bool,
     tex: Option<wgpu::Texture>,
-    tex_version: u64,
-    tex_w: u32,
-    tex_h: u32,
     bind: Option<wgpu::BindGroup>,
+    slot: Slot,
+    staging: Vec<(wgpu::Buffer, Arc<AtomicBool>)>,
+}
+
+impl EffectPipeline {
+    fn create(&mut self, device: &wgpu::Device, frame: Held) {
+        let [width, height] = frame.size;
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("skwd effect src"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("skwd effect bind"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        }));
+        self.tex = Some(tex);
+        self.staging.clear();
+        self.slot.sized = Some(frame.size);
+        self.slot.held = None;
+    }
+
+    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rgba: &[u8], frame: Held) {
+        let Some(tex) = &self.tex else { return };
+        let [width, height] = frame.size;
+        let stride = width * RGBA;
+        let padded = stride.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let ready = self.staging.iter().position(|(_, mapped)| mapped.load(Ordering::Acquire));
+        let (upload, mapped) = match ready {
+            Some(idx) => self.staging.swap_remove(idx),
+            None => (
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(UPLOAD),
+                    size: u64::from(padded * height),
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: true,
+                }),
+                Arc::default(),
+            ),
+        };
+        pack(rgba, [stride, padded], &mut upload.slice(..).get_mapped_range_mut());
+        upload.unmap();
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(UPLOAD) });
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &upload,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        if self.staging.len() < STAGED {
+            mapped.store(false, Ordering::Release);
+            let done = mapped.clone();
+            upload.slice(..).map_async(wgpu::MapMode::Write, move |res| {
+                done.store(res.is_ok(), Ordering::Release);
+            });
+            self.staging.push((upload, mapped));
+        }
+        self.slot.held = Some(frame);
+    }
+}
+
+const RGBA: u32 = 4;
+const STAGED: usize = 2;
+const UPLOAD: &str = "skwd effect upload";
+
+fn pack(rgba: &[u8], [stride, padded]: [u32; 2], mapped: &mut [u8]) {
+    let rows = rgba.chunks_exact(stride as usize);
+    for (into, row) in mapped.chunks_exact_mut(padded as usize).zip(rows) {
+        into[..row.len()].copy_from_slice(row);
+    }
 }
 
 impl std::fmt::Debug for EffectPipeline {
@@ -219,14 +324,13 @@ impl std::fmt::Debug for EffectPipeline {
     }
 }
 
+const EFFECT_SLOTS: Slots = Slots {
+    label: "skwd effect layout",
+    entries: &[(0, FRAGMENT, UNIFORM), (1, FRAGMENT, PICTURE), (2, FRAGMENT, SAMPLER)],
+};
+
 impl Pipeline for EffectPipeline {
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("skwd effect preview"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../../../shaders/effect_preview.wgsl").into(),
-            ),
-        });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("skwd effect uniform"),
             size: std::mem::size_of::<Uniforms>() as u64,
@@ -242,78 +346,24 @@ impl Pipeline for EffectPipeline {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("skwd effect layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skwd effect pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("skwd effect pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
         Self {
-            pipeline,
+            pipeline: Program::Effect.create(device, format),
             uniform,
             sampler,
-            layout,
+            layout: EFFECT_SLOTS.layout(device),
             out_srgb: format.is_srgb(),
             tex: None,
-            tex_version: 0,
-            tex_w: 0,
-            tex_h: 0,
             bind: None,
+            slot: Slot::default(),
+            staging: Vec::new(),
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.slot.trim() {
+            self.tex = None;
+            self.bind = None;
+            self.staging.clear();
         }
     }
 }

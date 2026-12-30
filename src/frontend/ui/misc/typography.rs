@@ -2,7 +2,9 @@ use iced::advanced::text::Alignment as TextAlignment;
 use iced::widget::canvas::Text;
 use iced::{Alignment, Color, Font, Point, alignment};
 
-pub const NERD_FONT: Font = Font::with_name("Symbols Nerd Font");
+pub const NERD_FONT_FAMILY: &str = "Symbols Nerd Font";
+
+pub const NERD_FONT: Font = Font::with_name(NERD_FONT_FAMILY);
 
 pub const UI_FONT_FAMILY: &str = "Roboto Condensed";
 
@@ -55,6 +57,68 @@ pub(crate) fn ellipsize_text(label: &str, size: f32, max_width: f32) -> String {
     let mut fitted: String = label.chars().take(keep).collect();
     fitted.push(ellipsis);
     fitted
+}
+
+const WORD_BREAK: char = ' ';
+const SEPARATORS: [char; 4] = ['_', '-', '.', '/'];
+
+pub(crate) fn wrap_text(label: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    if measure(label) <= max_width {
+        return vec![label.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in label.split(WORD_BREAK).filter(|word| !word.is_empty()) {
+        let joined =
+            if line.is_empty() { word.to_owned() } else { format!("{line}{WORD_BREAK}{word}") };
+        if measure(&joined) <= max_width {
+            line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if measure(word) <= max_width {
+            word.clone_into(&mut line);
+        } else {
+            line = break_word(word, max_width, &measure, &mut lines);
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn break_word(
+    word: &str,
+    max_width: f32,
+    measure: &impl Fn(&str) -> f32,
+    lines: &mut Vec<String>,
+) -> String {
+    let mut line = String::new();
+    for piece in word.split_inclusive(SEPARATORS) {
+        if measure(&format!("{line}{piece}")) <= max_width {
+            line.push_str(piece);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if measure(piece) <= max_width {
+            line.push_str(piece);
+            continue;
+        }
+        for ch in piece.chars() {
+            let mut grown = line.clone();
+            grown.push(ch);
+            if measure(&grown) > max_width && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(ch);
+        }
+    }
+    line
 }
 
 pub fn mid_text(

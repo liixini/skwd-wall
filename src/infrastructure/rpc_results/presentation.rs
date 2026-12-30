@@ -163,6 +163,7 @@ fn map_output(output: wall_proto::OutputStatus) -> OutputStatus {
         height: output.height,
         logical_width: output.logical_width,
         logical_height: output.logical_height,
+        position: output.position,
         current: output.current,
         kind: MediaKind::from_key(&output.kind),
         path: output.path,
@@ -173,6 +174,7 @@ fn map_output(output: wall_proto::OutputStatus) -> OutputStatus {
         audio_shared: output.audio_shared,
         paused: output.paused,
         manual_paused: output.manual_paused,
+        playhead: output.playhead,
     }
 }
 

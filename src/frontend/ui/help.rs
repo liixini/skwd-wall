@@ -73,12 +73,14 @@ pub fn help_overlay(
     let body = row![key_col(help_rows(map), tr("help-keyboard")), key_col(mouse, tr("help-mouse"))]
         .spacing(30.0 * scale);
     let close_palette = *pal;
-    let close = button(text("×").font(UI_FONT).size(16.0 * scale))
-        .padding([3.0 * scale, 9.0 * scale])
-        .on_press(HelpIntent::Close)
-        .style(move |_theme, status| {
-            crate::frontend::ui::folio_button_style(false, false, &close_palette, status)
-        });
+    let close = super::probe::pressing(
+        button(text("×").font(UI_FONT).size(16.0 * scale))
+            .padding([3.0 * scale, 9.0 * scale])
+            .style(move |_theme, status| {
+                crate::frontend::ui::folio_button_style(false, false, &close_palette, status)
+            }),
+        Some(HelpIntent::Close),
+    );
     let panel_w = 560.0 * scale;
     let content = container(
         column![

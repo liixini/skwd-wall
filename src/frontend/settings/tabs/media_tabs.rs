@@ -44,8 +44,8 @@ pub(super) fn tab_paper(builder: &mut Builder<'_>) {
         tr("settings-paper-layer-desc"),
         keys::paper::WALLPAPER_LAYER,
         &[
-            ("bottom", tr("settings-paper-layer-bottom")),
             ("background", tr("settings-paper-layer-background")),
+            ("bottom", tr("settings-paper-layer-bottom")),
             ("top", tr("settings-paper-layer-top")),
             ("overlay", tr("settings-paper-layer-overlay")),
         ],
@@ -63,6 +63,11 @@ pub(super) fn tab_paper(builder: &mut Builder<'_>) {
         tr("settings-paper-multi-process-label"),
         tr("settings-paper-multi-process-desc"),
         keys::paper::VIDEO_MULTI_PROCESS,
+    );
+    builder.toggle(
+        tr("settings-paper-software-decode-label"),
+        tr("settings-paper-software-decode-desc"),
+        keys::paper::SOFTWARE_VIDEO_DECODE,
     );
     builder.toggle(
         tr("settings-paper-performance-mode-label"),

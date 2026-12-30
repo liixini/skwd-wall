@@ -180,6 +180,17 @@ pub fn field_input_style(pal: &Palette) -> iced::widget::text_input::Style {
     }
 }
 
+pub fn folio_entry_style(
+    pal: &Palette,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    let mut style = field_input_style(pal);
+    if matches!(status, iced::widget::text_input::Status::Focused { .. }) {
+        style.border.color = pal.primary;
+    }
+    style
+}
+
 pub fn workbench_input_style(foreground: Color, accent: Color) -> iced::widget::text_input::Style {
     iced::widget::text_input::Style {
         background: with_alpha(Color::BLACK, 0.58).into(),

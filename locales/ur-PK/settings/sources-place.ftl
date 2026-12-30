@@ -29,6 +29,7 @@ settings-sources-method-steam = Steam کلائنٹ
 settings-sources-method-steamcmd = steamcmd
 settings-sources-method-steam-hint = skwd-deck-steamworks اور چلتا ہوا Steam درکار
 settings-sources-method-steamcmd-hint = steamcmd اور ایک بار لاگ ان درکار
+settings-sources-we-assets-missing = نہیں ملی، اس لیے مناظر ایفیکٹس کے بغیر چلتے ہیں
 settings-sources-unsplash-hint = unsplash.com/developers سے مفت
 settings-sources-pexels-hint = pexels.com/api سے مفت
 settings-sources-bing-hint = ہوم پیج کی آخری 8 تصاویر

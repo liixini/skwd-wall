@@ -4,9 +4,7 @@ use paper_widgets::Tones;
 use super::super::labels::shown;
 use super::super::tokens::{FILL_SHOWN, PLATE, RIM, THREAD};
 use crate::domain::strand::Rect;
-use crate::frontend::components::{Pen, Words};
-
-const SLIT_CORNERS: usize = 6;
+use crate::frontend::components::{Pen, SLIT_CORNERS, Words};
 
 pub fn color(ink: paper_widgets::Ink) -> Color {
     let [red, green, blue] = ink.rgb;
@@ -27,16 +25,8 @@ pub fn diamond(centre: Point, reach: f32) -> [Point; 4] {
 }
 
 pub fn slit(rect: Rect) -> [Point; SLIT_CORNERS] {
-    let cut = (rect.h / 2.0).min(rect.w / 2.0);
-    let middle = rect.y + rect.h / 2.0;
-    [
-        Point::new(rect.x + cut, rect.y),
-        Point::new(rect.right() - cut, rect.y),
-        Point::new(rect.right(), middle),
-        Point::new(rect.right() - cut, rect.bottom()),
-        Point::new(rect.x + cut, rect.bottom()),
-        Point::new(rect.x, middle),
-    ]
+    let bounds = iced::Rectangle::new(Point::new(rect.x, rect.y), iced::Size::new(rect.w, rect.h));
+    crate::frontend::components::slit(bounds, (rect.h / 2.0).min(rect.w / 2.0))
 }
 
 pub fn knot(pen: &mut Pen<'_>, centre: Point, reach: f32, tones: &Tones) {

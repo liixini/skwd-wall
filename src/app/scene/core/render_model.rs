@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::contracts::rendering::{CHAMFER, INSTANCE_FLAGS, RendererSnapshot};
+use crate::contracts::rendering::{CHAMFER, FOOTAGE, INSTANCE_FLAGS, RendererSnapshot};
 use crate::domain::library::catalog::WallpaperKind;
 use crate::frontend::scene::layout::{self, CardCorners, Hit, Mode};
 use crate::frontend::scene::{
-    Chrome, InstanceRaw, RenderSnapshot, TransSnap, apply_entrance_motion,
+    Chrome, InstanceRaw, LaunchAnim, RenderSnapshot, TransSnap, apply_entrance_motion,
 };
 use crate::infrastructure::preview::is_thumb;
 use crate::rendering::scene::atlas::AtlasMap;
@@ -14,7 +14,7 @@ use super::super::widget::shimmer_eligible;
 use super::atlas_helpers::{atlas_debug_enabled, audit_atlas, enqueue_far, enqueue_near};
 use super::frame::{edges, from_edges};
 use super::layout_helpers::{
-    CardSpec, STORM_CUTOFF, THUMB_H, THUMB_W, chrome_kind, near_qualifies,
+    CardSpec, STORM_CUTOFF, THUMB_H, THUMB_W, chrome_kind, linear4, near_qualifies,
 };
 use super::model::{RebuildCtx, RebuildSinks, SceneCore};
 
@@ -29,12 +29,10 @@ impl SceneCore {
         if let Some(atlas) = ctx.atlas.as_mut() {
             atlas.near.begin_frame();
             atlas.far.begin_frame();
-            for (_, store_idx, _) in &self.card.filter_old {
-                atlas.near.pin(*store_idx as usize);
-                atlas.far.pin(*store_idx as usize);
-            }
+            atlas.hold(self.outgoing());
         }
         self.card.pending_back = None;
+        self.card.turned = None;
         let mut instances = Vec::with_capacity(96);
         let mut hits = Vec::with_capacity(48);
         let mut chrome = Vec::with_capacity(48);
@@ -65,6 +63,18 @@ impl SceneCore {
                 self.rebuild_hand(&mut ctx, &mut sinks, entrance);
                 (Some(self.screen_frame()), None)
             }
+            Mode::Lighthouse => {
+                self.rebuild_lighthouse(&mut ctx, &mut sinks);
+                (Some(self.screen_frame()), None)
+            }
+            Mode::Crescents => {
+                self.rebuild_crescents(&mut ctx, &mut sinks);
+                (Some(self.screen_frame()), None)
+            }
+            Mode::Bias => {
+                self.rebuild_bias(&mut ctx, &mut sinks);
+                (Some(self.screen_frame()), None)
+            }
         };
         self.camera_jump = false;
         self.rebuild_flip_overlay(&mut ctx, sinks.instances, sinks.wanted);
@@ -85,7 +95,11 @@ impl SceneCore {
             origin: trans.origin,
             accent,
         });
-        apply_entrance_motion(&mut instances, self.motion.launch_anim, entrance, vw, vh);
+        let launch = match self.mode {
+            Mode::Lighthouse | Mode::Crescents | Mode::Bias => LaunchAnim::None,
+            _ => self.motion.launch_anim,
+        };
+        apply_entrance_motion(&mut instances, launch, entrance, vw, vh);
         let mut back = self.card.pending_back.take();
         let sandy = self.sandy.snap.take();
         if let Some((placement, target)) = self.frame_placement(natural) {
@@ -102,16 +116,23 @@ impl SceneCore {
                 clip = Some(edges(target));
             }
         }
-        if atlas_debug_enabled() {
-            audit_atlas(
-                &instances,
-                ctx.atlas.as_ref(),
-                self.card.filter_old.len(),
-                self.scroll_vel,
-            );
+        if self.motion.cards_held {
+            chrome.clear();
+        }
+        if let Some(panel) = &mut back {
+            crate::frontend::ui::fit_back(panel, self.render.back.as_ref());
+        }
+        if atlas_debug_enabled()
+            && let Some(atlas) = ctx.atlas.as_ref()
+        {
+            for fault in audit_atlas(&instances, &hits, ctx.filtered, &self.card.filter_old, atlas)
+            {
+                log::warn!("ATLAS_DBG {fault}");
+            }
         }
         let placeholders = instances.iter().any(|inst| inst.misc[3] & 2 != 0);
         let now_t = (crate::infrastructure::observability::elapsed_ms() as f32) / 1000.0;
+        let (frames, frame_layout) = self.frame_snapshot();
         let renderer = Arc::new(RendererSnapshot {
             instances,
             far_layers,
@@ -121,6 +142,13 @@ impl SceneCore {
             sandy,
             time: now_t,
             vis: self.motion.visibility.value().clamp(0.0, 1.0),
+            sharp: self.sharp_snapshot(),
+            sharp_layers: self.sharp_layers(),
+            frames,
+            frame_layout,
+            playing: self.footage_playing(),
+            still: self.still_under_live(),
+            keep_planes: self.keep_planes(),
         });
         self.render = Arc::new(RenderSnapshot {
             renderer,
@@ -128,7 +156,10 @@ impl SceneCore {
             chrome,
             placeholders,
             back,
-            overlay: !matches!(self.mode, Mode::Slices | Mode::Depth) && self.card.det_p > 0.05,
+            overlay: !matches!(
+                self.mode,
+                Mode::Slices | Mode::Depth | Mode::Lighthouse | Mode::Crescents | Mode::Bias
+            ) && self.card.det_p > 0.05,
         });
     }
 
@@ -157,7 +188,7 @@ impl SceneCore {
         let pv = ctx.palette.surface_variant;
         let mut inst = InstanceRaw {
             rect,
-            fill: [pv.r, pv.g, pv.b, 0.8],
+            fill: linear4(pv, 0.8),
             params: [skew, 0.0, 1.0, 0.0],
             shape: [edge_tilt, 0.0, 0.0, 0.0],
             ..Default::default()
@@ -186,7 +217,7 @@ impl SceneCore {
             enqueue_far(ctx.pool, atlas, item, store_idx, true, self.direct_thumbnails);
         }
         let (mode, uv_o, uv_s, layer) = if preview_idx == Some(store_idx) {
-            (3u32, [0.0, 0.0], [1.0, 1.0], 0)
+            (FOOTAGE, [0.0, 0.0], [1.0, 1.0], 0)
         } else if let Some(id) = near_candidate.then(|| atlas.near.ready(store_idx)).flatten() {
             let (off, scale, layer) = AtlasMap::near_uv(id);
             (1u32, off, scale, layer)
@@ -266,6 +297,8 @@ impl SceneCore {
             hex_shape: layout::HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         };
         (body, hit)
     }

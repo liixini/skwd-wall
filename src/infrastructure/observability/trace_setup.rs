@@ -96,9 +96,9 @@ pub fn init_tracing(debug: bool) {
 
 pub fn flush_chrome() {
     #[cfg(feature = "obs-chrome")]
-    if let Some(mutex) = CHROME_GUARD.get() {
-        if let Ok(mut guard) = mutex.lock() {
-            drop(guard.take());
-        }
+    if let Some(mutex) = CHROME_GUARD.get()
+        && let Ok(mut guard) = mutex.lock()
+    {
+        drop(guard.take());
     }
 }

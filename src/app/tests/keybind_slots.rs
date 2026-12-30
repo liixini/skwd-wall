@@ -9,7 +9,7 @@ const PICKER: crate::domain::input::ActiveScopes =
 
 fn capture(app: &mut App, path: &str, slot: usize, key: keyboard::Key) {
     let _ = update(app, Message::Settings(SettingsMsg::KeybindCapture(path.into(), slot)));
-    let _ = update(app, Message::KeyPressed(key, Modifiers::default()));
+    let _ = update(app, Message::KeyPressed(key, Modifiers::default(), None));
 }
 
 fn char_action(app: &App, text: &str) -> Option<InputAction> {
@@ -106,13 +106,25 @@ fn vim_keys_take_a_letter_from_another_action() {
 }
 
 #[test]
+fn vim_keeps_studio() {
+    let mut app = settings_app();
+    for keys in [NavKeys::Vim, NavKeys::Wasd] {
+        let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::SetNavKeys(keys))));
+    }
+    assert_eq!(app.config.str_path("keys.layoutStudio"), "");
+    let studio = KeyId::Char("l".into());
+    let lookup = app.input.bindings.lookup_key(&studio, Mods::new(false, false, true), PICKER);
+    assert_eq!(lookup, Some(InputAction::LayoutStudio));
+}
+
+#[test]
 fn keyboard_activation_picks_a_slot() {
     use crate::frontend::settings::{Control, SettingsKey};
     let mut app = settings_app();
     let mut now = Instant::now();
     let _ = update(&mut app, Message::SetSettingsTab(String::from("keybinds")));
     tick_frames(&mut app, &mut now, 60);
-    let section = open_section(&mut app, "Controls");
+    let section = open_section(&mut app, "Every action");
     let control = section
         .rows()
         .position(|row| {
@@ -154,17 +166,31 @@ fn symbols_drop_shift() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::KeybindCapture("keys.help".into(), 1)));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("!".into()), Modifiers::SHIFT),
+        Message::KeyPressed(keyboard::Key::Character("!".into()), Modifiers::SHIFT, None),
     );
     assert_eq!(app.config.str_path("keys.help"), "?, !");
+}
+
+#[test]
+fn capture_records_shifted_symbol() {
+    let mut app = settings_app();
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::KeybindCapture("keys.navLeft".into(), 1)));
+    let slash = keyboard::Key::Character("/".into());
+    let question = keyboard::Key::Character("?".into());
+    let _ = update(&mut app, Message::KeyPressed(slash.clone(), Modifiers::SHIFT, Some(question)));
+    let _ = update(&mut app, Message::KeyReleased(slash));
+    assert_eq!(app.config.str_path("keys.navLeft"), "left, ?");
 }
 
 #[test]
 fn modifiers_keep_listening() {
     let mut app = settings_app();
     let _ = update(&mut app, Message::Settings(SettingsMsg::KeybindCapture("keys.help".into(), 1)));
-    let _ =
-        update(&mut app, Message::KeyPressed(keyboard::Key::Named(Named::Shift), Modifiers::SHIFT));
+    let _ = update(
+        &mut app,
+        Message::KeyPressed(keyboard::Key::Named(Named::Shift), Modifiers::SHIFT, None),
+    );
     assert!(app.panels.settings.keybind_capture.is_some());
 }
 
@@ -211,7 +237,7 @@ fn find_clears_on_escape() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::KeysFind("tag".into())));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Named(Named::Escape), Modifiers::default()),
+        Message::KeyPressed(keyboard::Key::Named(Named::Escape), Modifiers::default(), None),
     );
     assert!(app.panels.settings.keys_query.is_empty());
     assert!(app.panels.settings.open);
@@ -235,8 +261,8 @@ fn tab_reaches_every_chip() {
     let _ = update(&mut app, Message::SetSettingsTab(String::from("keybinds")));
     let mut now = Instant::now();
     tick_frames(&mut app, &mut now, 60);
-    let place = app.place_source().place("keybinds");
-    let rows: Vec<_> = place.sections[0].rows().cloned().collect();
+    let rows: Vec<_> = open_section(&mut app, "Every action").rows().cloned().collect();
+    tick_frames(&mut app, &mut now, 60);
     let mut seen = Vec::new();
     for _ in 0..=rows.len() * crate::domain::input::SLOTS {
         let _ = update(
@@ -264,10 +290,11 @@ fn tab_reaches_every_chip() {
 fn enter_opens_second_menu() {
     use crate::frontend::settings::{Control, SettingsKey, second_keys_row, second_keys_token};
     let mut app = settings_app();
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("keybinds")));
+    let page = crate::frontend::settings::page::KEYBINDS_SECOND_KEYS_AND_RESET;
+    let _ = update(&mut app, Message::SetSettingsTab(String::from(page)));
     let mut now = Instant::now();
     tick_frames(&mut app, &mut now, 60);
-    let place = app.place_source().place("keybinds");
+    let place = app.place_source().place(page);
     let row = place.sections[0].rows().position(|row| second_keys_row(&row.control)).expect("row");
     let _ = update(&mut app, Message::Settings(SettingsMsg::FocusControl(row)));
     let _ = update(&mut app, Message::Settings(SettingsMsg::OpenPop(second_keys_token())));
@@ -297,8 +324,8 @@ fn enter_focuses_find() {
     assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
     let _ = update(&mut app, Message::SetSettingsTab(String::from("system")));
     app.panels.settings.focus = SettingsFocus::Sections;
-    let task = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
-    assert_eq!(task.units(), 0, "other places move focus");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
+    assert_eq!(app.panels.settings.focus, SettingsFocus::Controls, "other places move focus");
 }
 
 fn slots_of(app: &App, action: InputAction) -> [Vec<crate::domain::input::Trigger>; 2] {
@@ -425,7 +452,7 @@ fn keys_row_app() -> (App, Instant) {
     let mut now = Instant::now();
     let _ = update(&mut app, Message::SetSettingsTab(String::from("keybinds")));
     tick_frames(&mut app, &mut now, 60);
-    let section = open_section(&mut app, "Controls");
+    let section = open_section(&mut app, "Every action");
     let control = section
         .rows()
         .position(|row| {
@@ -438,7 +465,7 @@ fn keys_row_app() -> (App, Instant) {
 }
 
 fn press(app: &mut App, key: keyboard::Key) {
-    let _ = update(app, Message::KeyPressed(key, Modifiers::default()));
+    let _ = update(app, Message::KeyPressed(key, Modifiers::default(), None));
 }
 
 fn release(app: &mut App, key: keyboard::Key) {
@@ -515,10 +542,10 @@ fn search_close_ends_capture() {
 #[test]
 fn focus_loss_ends_capture() {
     let mut app = listening();
-    app.input.down = Some(arrow(Named::Enter));
+    app.input.down.insert(arrow(Named::Enter));
     let _ = update(&mut app, Message::WindowUnfocused);
     assert!(app.panels.settings.keybind_capture.is_none());
-    assert!(app.input.down.is_none());
+    assert!(app.input.down.is_empty());
 }
 
 #[test]
@@ -536,14 +563,10 @@ fn place_switch_ends_capture() {
 }
 
 fn bar_hint(app: &App) -> String {
-    let sections = app.place_source().place(crate::frontend::settings::place::BAR).sections;
-    sections
-        .iter()
-        .flat_map(|section| &section.groups)
-        .flat_map(|group| &group.rows)
-        .find(|row| row.control.path() == Some(skwd_config::keys::general::FILTER_BAR_VISIBILITY))
-        .map(|row| row.hint().replace(['\u{2068}', '\u{2069}'], ""))
-        .expect("visibility row")
+    let cards = crate::frontend::settings::STUDIO_PAGES
+        [crate::frontend::arrange::Object::Bar.page()](&app.place_source());
+    let look = cards.first().and_then(|card| card.settings.first()).expect("look note");
+    look.row.title.replace(['\u{2068}', '\u{2069}'], "")
 }
 
 #[test]

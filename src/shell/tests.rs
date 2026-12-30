@@ -4,14 +4,22 @@ use std::io::ErrorKind;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 
-use super::shell::{
+use super::launch::{
     ARABIC_UI_FONT_BYTES, BENGALI_UI_FONT_BYTES, DEVANAGARI_UI_FONT_BYTES, JAPANESE_UI_FONT_BYTES,
     NERD_FONT_BYTES, NVIDIA_COMPILER_RECLAIM_ADVICE, SIMPLIFIED_UI_FONT_BYTES, UI_FONT_BYTES,
-    attach_reply, cold_nvidia_compiler_mapping, compressed_thumbnail_profile,
+    attach_reply, cold_nvidia_compiler_mapping, compressed_thumbnail_profile, copied_frames,
     layer_shell_global_usable, layershell_error_message, layershell_run_error_message,
     parse_control_command, picker_power_preference, remove_ui_faces, startup_control_command,
-    startup_fonts, ui_font_bytes,
+    startup_fonts, ui_font_bytes, use_bundled_fonts,
 };
+
+pub(super) const RERUN: &str = "SKWD_SHELL_TEST_RERUN";
+
+pub(super) fn rerun(test: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test, "--nocapture"]).env(RERUN, "1");
+    command
+}
 
 #[test]
 fn parse_control_lines() {
@@ -41,13 +49,24 @@ fn panel_startup() {
 
 #[test]
 fn socket_name_namespaced() {
-    let base = super::shell::control_socket_name();
+    let base = super::launch::control_socket_name();
     assert!(base.starts_with("skwd-wall-v2."));
     unsafe { std::env::set_var("SKWD_WALL_V2_INSTANCE", "e2e") };
-    let tagged = super::shell::control_socket_name();
+    let tagged = super::launch::control_socket_name();
     unsafe { std::env::remove_var("SKWD_WALL_V2_INSTANCE") };
     assert_eq!(tagged, format!("{base}.e2e"));
-    assert_eq!(super::shell::control_socket_name(), base);
+    assert_eq!(super::launch::control_socket_name(), base);
+}
+
+#[test]
+fn every_query_verb_replies() {
+    for verb in wall_proto::picker_control::QUERY_VERBS {
+        let (local, _peer) = UnixStream::pair().unwrap();
+        assert!(matches!(
+            attach_reply(parse_control_command(&format!("{verb}\n")), local),
+            crate::infrastructure::runtime::Wake::Query(..)
+        ));
+    }
 }
 
 #[test]
@@ -239,6 +258,15 @@ fn abstract_socket_single() {
 }
 
 #[test]
+fn functions_query_replies() {
+    let (local, _peer) = UnixStream::pair().unwrap();
+    assert!(matches!(
+        attach_reply(parse_control_command("functions\n"), local),
+        crate::infrastructure::runtime::Wake::Query(line, _) if line == "functions"
+    ));
+}
+
+#[test]
 fn queued_control_before_listener() {
     use std::io::Write;
 
@@ -251,7 +279,7 @@ fn queued_control_before_listener() {
     }
     for expected in ["", "open mixer", "profile games", "state"] {
         let (conn, _) = listener.accept().unwrap();
-        let wake = super::shell::read_control_command(conn);
+        let wake = super::launch::read_control_command(conn).expect("accepted");
         match wake {
             crate::infrastructure::runtime::Wake::Toggle => assert_eq!(expected, ""),
             crate::infrastructure::runtime::Wake::Command(line)
@@ -279,6 +307,14 @@ fn thumbnail_profile_bc_default() {
     assert!(compressed_thumbnail_profile(Some("unexpected")));
     assert!(!compressed_thumbnail_profile(Some("rgba-poc")));
     assert!(!compressed_thumbnail_profile(Some("RGBA-POC")));
+}
+
+#[test]
+fn frame_route_switch() {
+    assert!(!copied_frames(None));
+    assert!(!copied_frames(Some("shared")));
+    assert!(copied_frames(Some("copy")));
+    assert!(copied_frames(Some("COPY")));
 }
 
 #[test]
@@ -337,8 +373,29 @@ fn startup_fonts_match_language() {
 #[test]
 fn ui_faces_shape_symbols() {
     for language in crate::i18n::LANGUAGES {
-        assert_eq!(shaped_glyphs(language.script, "✓ ⚠ ◆ ◇").len(), 7);
+        assert_eq!(shaped_glyphs(language.script, "✓⚠◆◇←→↑↓↕≡⌕⌨▧▴▶▸▾✎＋").len(), 19);
     }
+}
+
+#[test]
+fn nerd_glyph_bundled() {
+    use iced_wgpu::graphics::text::{
+        cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, fontdb},
+        font_system,
+    };
+    use_bundled_fonts(crate::i18n::Script::Latin);
+    let mut system = font_system().write().unwrap();
+    let raw = system.raw();
+    let mut buffer = Buffer::new(raw, Metrics::new(14.0, 20.0));
+    let attrs = Attrs::new().family(Family::Name(crate::frontend::ui::NERD_FONT_FAMILY));
+    buffer.set_text(raw, crate::frontend::ui::EYE_CLOSED, &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(raw, false);
+    let ids: Vec<fontdb::ID> =
+        buffer.layout_runs().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id)).collect();
+    assert_eq!(ids.len(), 1);
+    let face = raw.db().face(ids[0]).unwrap();
+    let bundled = matches!(&face.source, fontdb::Source::Binary(data) if data.as_ref().as_ref() == NERD_FONT_BYTES);
+    assert!(bundled, "system face");
 }
 
 #[test]
@@ -388,7 +445,7 @@ fn initialized_face_wins() {
     }
     let mut system = font_system().write().unwrap();
     match super::fonts::database() {
-        Ok(catalog) => super::shell::merge_catalog(&mut system, catalog),
+        Ok(catalog) => super::launch::merge_catalog(&mut system, catalog),
         Err(_) => remove_ui_faces(system.raw().db_mut()),
     }
     for font in startup_fonts() {
@@ -421,4 +478,117 @@ fn initialized_face_wins() {
             .count(),
         1
     );
+}
+
+fn received(bytes: &[u8]) -> (Option<crate::infrastructure::runtime::Wake>, UnixStream) {
+    use std::io::Write;
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(bytes).unwrap();
+    peer.shutdown(std::net::Shutdown::Write).unwrap();
+    (super::launch::read_control_command(local), peer)
+}
+
+fn padded(len: usize) -> String {
+    let mut line = String::from("ui set ");
+    line.extend(std::iter::repeat_n('x', len - line.len()));
+    line
+}
+
+#[test]
+fn long_commands_whole() {
+    for len in [300, 5000, super::launch::CTRL_LINE_MAX] {
+        let line = padded(len);
+        match received(format!("{line}\n").as_bytes()).0 {
+            Some(crate::infrastructure::runtime::Wake::Command(got)) => {
+                assert_eq!(got.len(), len);
+                assert!(got == line, "{len} bytes");
+            }
+            other => panic!("expected command, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn over_limit_refused() {
+    use std::io::Read;
+    let line = padded(super::launch::CTRL_LINE_MAX + 1);
+    for bytes in [format!("{line}\n"), line] {
+        let (wake, mut peer) = received(bytes.as_bytes());
+        assert!(wake.is_none(), "{} bytes", bytes.len());
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(reply.trim()).unwrap();
+        assert!(reply["error"].is_string());
+    }
+}
+
+#[test]
+fn unterminated_short_command() {
+    match received(b"mode hex").0 {
+        Some(crate::infrastructure::runtime::Wake::Command(got)) => assert_eq!(got, "mode hex"),
+        other => panic!("expected command, got {other:?}"),
+    }
+    assert!(matches!(received(b"").0, Some(crate::infrastructure::runtime::Wake::Toggle)));
+}
+
+const RIVAL_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+const SHARE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn font_owner_waits() {
+    use iced_wgpu::graphics::text::{cosmic_text::fontdb, font_system};
+    let (owned, ready) = std::sync::mpsc::channel();
+    let (done, finish) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        use_bundled_fonts(crate::i18n::Script::Bengali);
+        owned.send(()).unwrap();
+        finish.recv().unwrap();
+        let mut system = font_system().write().unwrap();
+        let ui = |face: &&fontdb::FaceInfo| {
+            face.families.iter().any(|(family, _)| family == crate::frontend::ui::UI_FONT_FAMILY)
+        };
+        let bengali = |face: &fontdb::FaceInfo| {
+            let fontdb::Source::Binary(data) = &face.source else { return false };
+            data.as_ref().as_ref() == BENGALI_UI_FONT_BYTES
+        };
+        system.raw().db().faces().filter(ui).all(bengali)
+    });
+    ready.recv().unwrap();
+    let rival = std::thread::spawn(|| use_bundled_fonts(crate::i18n::Script::Latin));
+    std::thread::sleep(RIVAL_WAIT);
+    assert!(!rival.is_finished(), "rival swapped fonts");
+    done.send(()).unwrap();
+    assert!(owner.join().unwrap(), "owner face replaced");
+    rival.join().unwrap();
+}
+
+#[test]
+fn same_face_shares() {
+    let (held, ready) = std::sync::mpsc::channel();
+    let (done, finish) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        use_bundled_fonts(crate::i18n::Script::Japanese);
+        held.send(()).unwrap();
+        finish.recv().unwrap();
+    });
+    ready.recv().unwrap();
+    let (shared, joined) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use_bundled_fonts(crate::i18n::Script::Japanese);
+        shared.send(()).unwrap();
+    });
+    assert!(joined.recv_timeout(SHARE_WAIT).is_ok(), "same face waited");
+    done.send(()).unwrap();
+    owner.join().unwrap();
+}
+
+#[test]
+fn gpu_ids_round_trip() {
+    let ids = vec![
+        (String::from("uuid:11d5340aca29cd2ff52256bcd66ab356"), String::from("pci:0000:01:00.0")),
+        (String::from("uuid:6d65736132362e322e362d6172636800"), String::from("pci:0000:c5:00.0")),
+    ];
+    let text = super::format_ids(&ids);
+    assert_eq!(super::gpu::parse_ids(&text), ids);
+    assert!(super::gpu::parse_ids("garbage\n").is_empty());
 }

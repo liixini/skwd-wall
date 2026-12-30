@@ -1,19 +1,29 @@
-use std::time::Instant;
-
 use iced::Task;
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{
+    App, Message, Pending, SearchMode, arrange, browser, colour_studio, commit_mass_tags, effects,
+    filters, lifecycle, navigation, panels, picker, playlists, post_update, run_ui_command,
+    scene_properties, schedule, settings, strand, tag_query_id, tags, theme, ui_controls_json,
+    ui_query,
+};
 
 const COPY_IMAGE_ERROR: &str = "card-back-copy-image-failed";
 const COPY_PATH_ERROR: &str = "card-back-copy-path-failed";
 const WORKSHOP_LINK_ERROR: &str = "browser-link-failed";
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
-    let output = app.runtime_state.overlay.and_then(crate::shell::picker_output);
+    if matches!(
+        &message,
+        Message::Daemon(
+            crate::infrastructure::runtime::Wake::Toggle
+                | crate::infrastructure::runtime::Wake::Command(_)
+        )
+    ) {
+        crate::shell::request_handled();
+    }
+    let output = app.runtime_state.overlay_output();
     super::warm::sync_output(app, output);
-    if (app.panels.strand.is_some()
-        || app.panels.arrange.is_some() && !arrange::preview::active(app))
+    if app.panels.strand.is_some()
         && (steps_cards(&message)
             || matches!(
                 &message,
@@ -25,11 +35,27 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     {
         return Task::none();
     }
+    if app.scene.exiting()
+        && (navigates(&message)
+            || filters::reshapes(&message)
+            || matches!(
+                &message,
+                Message::BarPress(..)
+                    | Message::ApplyCurrent
+                    | Message::ApplyRandom
+                    | Message::KeyFlip
+                    | Message::KeyFavourite
+                    | Message::CycleMode { .. }
+            ))
+    {
+        return Task::none();
+    }
     let detail_was_open = app.detail_open();
     let flip_was_open = app.scene.flip_open();
-    let drawing_card_before = app.flipped_drawing_key().map(str::to_owned);
+    let drawing_card_before = app.flipped_pin_key().map(str::to_owned);
+    let coverage_before = app.coverage_wanted();
+    let chooser_shown = app.panels.transition_chooser.is_some();
     let stashed = app.runtime_state.stashed;
-    let steam_client_selected = app.config.steam_uses_client();
     let audio_view = app.panels.audio_view();
     let frame = matches!(&message, Message::Daemon(crate::infrastructure::runtime::Wake::Frame(_)));
     let sync_settings_preview = !frame
@@ -37,31 +63,41 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             &message,
             Message::Viewport(..)
                 | Message::MouseMoved(..)
+                | Message::Grab { .. }
                 | Message::MouseLeft
                 | Message::KeyReleased(_)
         );
     let sync_filter_bar = !frame
         && !matches!(
             &message,
-            Message::MouseMoved(..) | Message::MouseLeft | Message::KeyReleased(_)
+            Message::MouseMoved(..)
+                | Message::Grab { .. }
+                | Message::MouseLeft
+                | Message::KeyReleased(_)
         );
+    if matches!(&message, Message::KeyPressed(..) | Message::Wheel(_) | Message::Swipe(_)) {
+        picker::note_activity(app);
+    }
     app.input.held = false;
+    if !settings::keeps_index(&message) {
+        app.panels.settings.search_index = None;
+        app.panels.settings.page_shape = None;
+        app.panels.settings.empty_pages = None;
+    }
     let navigates = navigates(&message);
     let target_before = app.scene.theme_target();
     let task = update_inner(app, message);
-    if navigates && app.scene.theme_target() != target_before {
+    app.flush_deferred();
+    if app.panels.settings.open {
+        settings::empty_pages(app);
+    }
+    let glided = app.scene.take_glided();
+    if (navigates || glided) && app.scene.theme_target() != target_before {
         app.theme.armed = true;
     }
-    let task = Task::batch([task, arrange::inventory::resume(app)]);
-    let drawing_card_after = app.flipped_drawing_key().map(str::to_owned);
-    if drawing_card_after.is_some() && (!flip_was_open || drawing_card_after != drawing_card_before)
-    {
-        app.scene.set_card_drawing(
-            drawing_card_after.as_deref().expect("opened drawing card"),
-            crate::frontend::scene::DrawingCardState::Checking,
-        );
-        app.request_drawing_status();
-    }
+    let scroll = if chooser_shown { picker::scroll_chooser(app) } else { Task::none() };
+    let task = Task::batch([task, arrange::inventory::resume(app), scroll]);
+    sync_drawing_card(app, flip_was_open, drawing_card_before.as_deref());
     let subscribed_card_opened = app.scene.flip_open()
         && !flip_was_open
         && app
@@ -70,24 +106,48 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             .and_then(|index| app.library_session.filtered.get(index))
             .and_then(|&index| app.library_session.library.catalog().items.get(index as usize))
             .is_some_and(|item| item.steam_subscribed);
-    if subscribed_card_opened
-        || (stashed && !app.runtime_state.stashed)
-        || steam_client_selected != app.config.steam_uses_client()
-    {
+    if subscribed_card_opened || (stashed && !app.runtime_state.stashed) {
         app.refresh_unsubscribe_status();
     }
     if audio_view != app.panels.audio_view() && !app.panels.audio_volumes.is_empty() {
         app.panels.audio_volumes.clear();
         app.call_tracked("wall.outputs", serde_json::json!({}), Pending::Outputs);
     }
-    post_update::finish(app, task, detail_was_open, sync_settings_preview, sync_filter_bar)
+    crate::app::helpers::handover::seek_plan(app);
+    app.fail_unsent();
+    let task =
+        post_update::finish(app, task, detail_was_open, sync_settings_preview, sync_filter_bar);
+    if app.coverage_wanted() && !coverage_before {
+        app.request_coverage();
+    }
+    let task = Task::batch([task, super::warm::sync_input(app)]);
+    match crate::app::helpers::modal::answered(app) {
+        Some(answer) => Task::batch([task, update(app, answer)]),
+        None => task,
+    }
 }
 
-fn steps_cards(message: &Message) -> bool {
+fn sync_drawing_card(app: &mut App, flip_was_open: bool, before: Option<&str>) {
+    let after = app.flipped_pin_key().map(str::to_owned);
+    if app.panels.card_text.as_ref().is_some_and(|edit| after.as_deref() != Some(edit.key.as_str()))
+    {
+        crate::app::save_card_text(app);
+    }
+    if after.is_some() && (!flip_was_open || after.as_deref() != before) {
+        let opened = after.as_deref().expect("opened drawing card");
+        app.scene.set_card_transition(opened, crate::frontend::scene::CardTransition::Checking);
+        app.scene.set_card_prepare(opened, crate::frontend::scene::CardPrepare::Checking);
+        app.request_drawing_status();
+    }
+}
+
+pub(in crate::app::update) fn steps_cards(message: &Message) -> bool {
     matches!(
         message,
         Message::Click(..)
             | Message::Wheel(_)
+            | Message::Swipe(_)
+            | Message::Lift
             | Message::KeyPrev
             | Message::KeyNext
             | Message::KeyUp
@@ -102,7 +162,13 @@ fn navigates(message: &Message) -> bool {
 }
 
 pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
-    if arrange::preview::active(app) && !arrange::preview::allows(&message) {
+    if crate::app::helpers::modal::blocks(app)
+        && let Message::KeyPressed(key, ..) = &message
+    {
+        crate::app::helpers::modal::key(app, key);
+        return Task::none();
+    }
+    if app.panels.arrange.is_some() && !arrange::live::allows(&message) {
         return Task::none();
     }
     match message {
@@ -129,16 +195,18 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Daemon(crate::infrastructure::runtime::Wake::Command(command)) => {
             run_ui_command(app, &command)
         }
-        Message::Daemon(crate::infrastructure::runtime::Wake::Query(_, reply)) => {
-            app.retick();
-            reply.send(&ui_state_json(app));
+        Message::Daemon(crate::infrastructure::runtime::Wake::Query(query, reply)) => {
+            ui_query(app, &query, reply)
+        }
+        Message::ControlsProbed(found, reply) => {
+            reply.send(&ui_controls_json(app, found));
             Task::none()
         }
         Message::Daemon(crate::infrastructure::runtime::Wake::Frame(sent_at)) => {
             let (width, height) = app.scene.viewport;
             if !app.runtime_state.stashed && width > 0.0 && height > 0.0 {
-                let now = Instant::now().max(sent_at);
-                lifecycle::tick(app, now, width, height)
+                let now = app.runtime_state.clock.frame(sent_at);
+                lifecycle::tick(app, now)
             } else {
                 Task::none()
             }
@@ -156,7 +224,12 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.scene.viewport = (width, height);
             let output = app.runtime_state.picker_output.clone();
             super::arrange::placement::select(app, output);
+            let resized = app.config.set_screen_width(width);
             app.apply_layout();
+            if resized {
+                app.snap_layout();
+            }
+            app.refit_start_position();
             app.scene.touch();
             app.retick();
             Task::none()
@@ -167,19 +240,47 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.leave_filter_bar();
             Task::none()
         }
+        Message::Click(..) | Message::ApplyCurrent if app.scene.cards_held() => Task::none(),
         Message::Click(x, y, button) => picker::click(app, x, y, button),
-        Message::Wheel(amount) => navigation::wheel(app, amount),
+        Message::Grab { from, to } => picker::grab(app, from, to),
+        Message::Wheel(amount) => navigation::wheel(app, amount, false),
+        Message::Swipe(amount) => navigation::wheel(app, amount, true),
+        Message::Lift => {
+            navigation::glide_lift(app);
+            Task::none()
+        }
         Message::KeyPrev => navigation::key_step(app, -1),
         Message::KeyNext => navigation::key_step(app, 1),
         Message::ApplyCurrent => navigation::apply_current(app),
         Message::KeyFavourite => navigation::key_favourite(app),
         Message::KeyFlip => navigation::key_flip(app),
         Message::KeyReveal => navigation::key_reveal(app),
+        Message::Peek(held) => navigation::peek(app, held),
         Message::KeyEffects => navigation::key_effects(app),
         Message::KeyStudio => navigation::key_studio(app),
         Message::KeyColourStudio => colour_studio::open(app),
         Message::Studio(msg) => colour_studio::update(app, &msg),
         Message::Strand(msg) => strand::update(app, msg),
+        Message::GpuRestart(choice) => {
+            crate::app::helpers::gpu::answered(app, choice);
+            Task::none()
+        }
+        Message::DrawingUpgrade(reply) => {
+            match crate::app::helpers::upgrade::answered(app, reply) {
+                Some(then) => update(app, then),
+                None => Task::none(),
+            }
+        }
+        Message::LayerNotice(reply) => {
+            match crate::app::helpers::layer_notice::answered(app, reply) {
+                Some(then) => update(app, then),
+                None => Task::none(),
+            }
+        }
+        Message::Modal(choice) => {
+            crate::app::helpers::modal::choose(app, choice);
+            Task::none()
+        }
         Message::OpenWidgets => strand::open(app),
         Message::StudioPixels(key, decoded) => {
             colour_studio::pixels(app, &key, decoded);
@@ -200,6 +301,8 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             {
                 app.tags.semantic.sort_override = true;
             }
+            app.library_session.lifted = None;
+            app.scene.start_over();
             app.change_filters(|filters| filters.sort = sort);
             Task::none()
         }
@@ -239,10 +342,28 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.chrome.bar.cache.repaint();
             Task::none()
         }
+        Message::BarPress(cell, action) => {
+            app.chrome.bar.flash = Some(crate::frontend::ui::CellFlash { cell, age: 0.0 });
+            app.chrome.bar.cache.repaint();
+            app.retick();
+            Task::done(crate::app::view::bar_intent_message(
+                crate::frontend::ui::BarIntent::Activate(action),
+            ))
+        }
         Message::FolderMenuToggle => {
             panels::toggle_bar_menu(app, crate::frontend::ui::MenuKind::Folders)
         }
         Message::FolderMenuScroll(delta) => panels::folder_menu_scroll(app, delta),
+        Message::ClauseMenu(clause) => {
+            panels::toggle_bar_menu(app, crate::frontend::ui::MenuKind::Clause(clause))
+        }
+        Message::BarChoose(action) => {
+            app.chrome.bar.menu = None;
+            app.chrome.bar.menu_scroll.snap(0.0);
+            app.chrome.bar.cache.clear();
+            let intent = crate::frontend::ui::BarIntent::Activate(action);
+            update_inner(app, crate::app::view::bar_intent_message(intent))
+        }
         Message::ToggleSettings => panels::toggle_settings(app),
         Message::ToggleAudio => panels::toggle_audio(app),
         Message::TaskControl { id, action } => {
@@ -264,10 +385,7 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             theme::select_theme_audition(app, &backend, &key, &value)
         }
         Message::Theme(message) => theme::update(app, message),
-        Message::SceneProps(message) => {
-            scene_properties::update(app, message);
-            Task::none()
-        }
+        Message::SceneProps(message) => scene_properties::update(app, message),
         Message::ResetThumbnail(index) => picker::reset_thumbnail(app, index),
         Message::RevealInFiles(index) => picker::reveal_in_files(app, index),
         Message::Revealed(Ok(())) => crate::app::warm::stash(app),
@@ -315,37 +433,42 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::KeyReleased(key) => {
-            if app.input.down.as_ref() == Some(&key) {
-                app.input.down = None;
+            if app.input.steers(&key) {
+                navigation::glide_up(app);
             }
+            if app.input.peeks(&key) {
+                let _ = update_inner(app, Message::Peek(false));
+            }
+            app.input.release(&key);
             if app.input.quiet.as_ref() == Some(&key) {
                 app.input.quiet = None;
             }
             Task::none()
         }
         Message::WindowUnfocused => {
-            app.input.down = None;
+            navigation::glide_up(app);
+            let _ = update_inner(app, Message::Peek(false));
+            app.input.clear();
             app.input.quiet = None;
             if app.panels.settings.keybind_capture.take().is_some() {
                 app.retick();
             }
             Task::none()
         }
-        Message::KeyPressed(key, modifiers) => {
-            app.input.held = app.input.down.replace(key.clone()).as_ref() == Some(&key);
+        Message::KeyPressed(key, modifiers, modified) => {
+            app.input.held = app.input.press(&key);
             if app.input.held && app.input.quiet.as_ref() == Some(&key) {
+                return Task::none();
+            }
+            if app.input.held
+                && matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape))
+            {
                 return Task::none();
             }
             if app.panels.strand.is_some() {
                 return strand::key(app, &key, modifiers);
             }
-            if app.panels.arrange.is_some()
-                && (!arrange::preview::active(app)
-                    || matches!(
-                        key,
-                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
-                    ))
-            {
+            if app.panels.arrange.is_some() && !arrange::browsing(app, &key, modifiers) {
                 return arrange::key(app, &key, modifiers);
             }
             if app.panels.colour_studio.is_some() {
@@ -361,7 +484,7 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 if app.input.held {
                     return Task::none();
                 }
-                return settings::keybind_capture_key(app, &key, modifiers);
+                return settings::keybind_capture_key(app, &key, modified.as_ref(), modifiers);
             }
             if app.panels.settings.open
                 && let Some(message) = super::input::settings_key_message(&key, modifiers)
@@ -380,15 +503,24 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 return update_inner(app, message);
             }
             if app.tags.cloud_open
-                && matches!(&key, iced::keyboard::Key::Character(_))
+                && matches!(
+                    &key,
+                    iced::keyboard::Key::Character(_)
+                        | iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)
+                )
                 && !modifiers.control()
                 && !modifiers.alt()
             {
                 return iced::widget::operation::focus(tag_query_id());
             }
-            let Some(message) =
-                super::input::key_message(&app.input.bindings, &key, modifiers, app.input_scopes())
-            else {
+            let Some(message) = super::input::key_message(
+                &app.input.bindings,
+                &key,
+                modifiers,
+                app.input_scopes(),
+                app.input.held,
+                modified.as_ref(),
+            ) else {
                 return Task::none();
             };
             update_inner(app, message)
@@ -400,20 +532,35 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::CycleMode { backwards } => settings::cycle_view_mode(app, backwards),
         Message::Settings(message) => {
             let changes = message.changes_config();
+            let typed = app.panels.settings.edit.is_some();
+            let studio = app.panels.arrange.is_some().then(|| message.clone());
             let task = settings::update(app, message);
             if changes {
                 settings::reread_search(app);
+            }
+            if let Some(message) = studio {
+                super::arrange::edited(app, &message, typed);
             }
             task
         }
         Message::FolderChosen(kind, index, result) => {
             super::settings_folders::folder_chosen(app, kind, index, result)
         }
+        Message::ConfigurationExportChosen(result, target) => {
+            settings::configuration_export_chosen(app, result, target)
+        }
         Message::ConfigurationExported(result) => settings::configuration_exported(app, result),
-        Message::ConfigurationImported(result) => settings::configuration_imported(app, result),
-        Message::SemanticModelImported(result) => settings::semantic_model_imported(app, result),
+        Message::ConfigurationChosen(result) => settings::configuration_chosen(app, result),
+        Message::ConfigurationImported(result, hold) => {
+            settings::configuration_imported(app, result, hold)
+        }
+        Message::SemanticModelImported(result) => {
+            app.config.forget_probes();
+            settings::semantic_model_imported(app, result)
+        }
         Message::DrawingPackChosen(result) => settings::drawing_pack_chosen(app, result),
         Message::SemanticModelDeleted(manifest, selected, result) => {
+            app.config.forget_probes();
             settings::semantic_model_deleted(app, &manifest, selected.as_deref(), result)
         }
         Message::SettingsPreviewAllocated(path, allocation) => {
@@ -428,6 +575,17 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Tag(message) => tags::update(app, message),
         Message::ToggleTagMode => tags::toggle_tag_mode(app),
         Message::MassTagInput(text) => tags::mass_tag_input(app, text),
+        Message::CardTextInput(text) => {
+            if let Some(edit) = app.panels.card_text.as_mut() {
+                edit.input = text.chars().take(paper_control::MAX_TITLE).collect();
+                app.retick();
+            }
+            Task::none()
+        }
+        Message::CardTextSubmit => {
+            crate::app::save_card_text(app);
+            Task::none()
+        }
         Message::MassTagAdd(tag) => tags::mass_tag_add(app, &tag),
         Message::MassTagRemove(index) => tags::mass_tag_remove(app, index),
         Message::MassTagApply => {
@@ -454,6 +612,7 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::ClosePlaylists => playlists::close_playlists(app),
         Message::Pl(message) => playlists::update(app, message),
         Message::CardPicker(message) => playlists::card_picker_update(app, message),
+        Message::TransitionChooser(message) => picker::transition_chooser_update(app, message),
         Message::Browser(message) => browser::update(app, message),
         Message::Noop => Task::none(),
         Message::Exit => lifecycle::exit(app),
@@ -465,8 +624,8 @@ pub(crate) fn update_inner(app: &mut App, message: Message) -> Task<Message> {
     }
 }
 
-pub(super) fn control_task(app: &App, id: &str, action: crate::contracts::daemon::TaskControl) {
-    app.daemon.client.call(
+pub(super) fn control_task(app: &mut App, id: &str, action: crate::contracts::daemon::TaskControl) {
+    app.send(
         wall_proto::rpc::TASK_CONTROL,
         serde_json::json!({"id": id, "action": action.as_str()}),
     );

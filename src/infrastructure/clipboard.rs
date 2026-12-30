@@ -32,6 +32,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_POLL: Duration = Duration::from_millis(10);
 
 pub fn copy_image(path: &Path) -> Result<(), String> {
+    if super::handoff::intercepted(super::handoff::Handoff::CopyImage) {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     {
         let source = std::fs::read(path).map_err(|err| format!("cannot read image: {err}"))?;
@@ -45,6 +48,9 @@ pub fn copy_image(path: &Path) -> Result<(), String> {
 }
 
 pub fn copy_path(path: &Path) -> Result<(), String> {
+    if super::handoff::intercepted(super::handoff::Handoff::CopyPath) {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     {
         copy(&path_bytes(path)?, TEXT_MIME)

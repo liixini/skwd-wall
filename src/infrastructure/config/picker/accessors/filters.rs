@@ -6,6 +6,15 @@ use crate::domain::library::filter::ResolutionPreset;
 use super::super::Config;
 
 const PERCENT: f32 = 100.0;
+const BAR_STYLES: [&str; 5] = [
+    crate::contracts::picker::Mode::Slices.as_key(),
+    crate::contracts::picker::Mode::Hex.as_key(),
+    crate::contracts::picker::Mode::Grid.as_key(),
+    crate::contracts::picker::BAR_FACETS,
+    crate::contracts::picker::BAR_SENTENCE,
+];
+const BAR_ONLY_STYLES: [&str; 2] =
+    [crate::contracts::picker::BAR_FACETS, crate::contracts::picker::BAR_SENTENCE];
 
 impl Config {
     pub fn filter_bar_position(&self) -> Option<(f32, f32)> {
@@ -81,11 +90,19 @@ impl Config {
 
     pub fn filter_bar_visual_style(&self) -> String {
         use crate::contracts::picker::Mode;
+        let shown = Mode::from_key(&self.display_mode());
+        let pinned = self.str_path(shown.bar_style_key());
+        if BAR_STYLES.contains(&pinned.as_str()) {
+            return pinned;
+        }
         let configured = skwd_config::schema::setting::filter_bar::VISUAL_STYLE.read(self.root());
-        let mode =
-            Mode::try_from_key(&configured).unwrap_or_else(|| Mode::from_key(&self.display_mode()));
+        if BAR_ONLY_STYLES.contains(&configured.as_str()) {
+            return configured;
+        }
+        let mode = Mode::try_from_key(&configured).unwrap_or(shown);
         String::from(match mode {
             Mode::Sandy | Mode::Hand | Mode::Depth | Mode::Collection => Mode::Slices.as_key(),
+            Mode::Lighthouse => Mode::Grid.as_key(),
             mode => mode.as_key(),
         })
     }
@@ -94,13 +111,12 @@ impl Config {
         self.get(&format!("filterBar.show.{key}")).and_then(Value::as_bool) != Some(false)
     }
 
-    pub fn last_filter_color(&self) -> i64 {
-        self.num_at(skwd_config::keys::filter_bar::LAST_COLOR, -1.0) as i64
-    }
-
     pub fn last_filter_folder(&self) -> String {
-        let folder =
-            self.str_at(skwd_config::keys::filter_bar::LAST_FOLDER, &self.default_folder());
+        let folder = skwd_config::str_at(
+            self.state.root(),
+            skwd_config::keys::filter_bar::LAST_FOLDER,
+            &self.default_folder(),
+        );
         if folder.is_empty() {
             String::from(crate::domain::library::filter::ALL_WALLPAPERS)
         } else {

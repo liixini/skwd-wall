@@ -1,8 +1,9 @@
 use super::*;
 
 fn select_resolution_settings(app: &mut App) {
-    let _ = update(app, Message::SetSettingsTab(String::from("search")));
-    let _ = open_section(app, crate::i18n::tr("settings-bar-sizes"));
+    use crate::frontend::arrange::{ArrangeMsg, Object, StudioMsg};
+    let _ = update(app, Message::Arrange(ArrangeMsg::Begin));
+    let _ = update(app, Message::Arrange(ArrangeMsg::Studio(StudioMsg::Object(Object::Bar))));
 }
 
 #[test]
@@ -46,7 +47,7 @@ fn sticky_filters() {
     let mut app = test_app();
     seed(&mut app, &[wall("a.png", "static", 1, 0), wall("vids/v.mp4", "video", 2, 0)]);
     let _ = update(&mut app, Message::SetFolder(String::from("vids")));
-    assert!(app.config.root().pointer("/filterBar/last").is_none());
+    assert!(app.config.state.root().pointer("/filterBar/last").is_none());
 
     app.config.save_key("filterBar.sticky", json!(true));
     let _ = update(&mut app, Message::SetFolder(String::from("vids")));
@@ -54,19 +55,19 @@ fn sticky_filters() {
     let _ = update(&mut app, Message::SetOrient(String::from("landscape")));
     let _ = update(&mut app, Message::SetResolution(String::from("1920x1080")));
     assert_eq!(
-        app.config.root().pointer("/filterBar/last/folder").and_then(Value::as_str),
+        app.config.state.root().pointer("/filterBar/last/folder").and_then(Value::as_str),
         Some("vids")
     );
     assert_eq!(
-        app.config.root().pointer("/filterBar/last/sort").and_then(Value::as_str),
+        app.config.state.root().pointer("/filterBar/last/sort").and_then(Value::as_str),
         Some("date")
     );
     assert_eq!(
-        app.config.root().pointer("/filterBar/last/orient").and_then(Value::as_str),
+        app.config.state.root().pointer("/filterBar/last/orient").and_then(Value::as_str),
         Some("landscape")
     );
     assert_eq!(
-        app.config.root().pointer("/filterBar/last/resolution").and_then(Value::as_str),
+        app.config.state.root().pointer("/filterBar/last/resolution").and_then(Value::as_str),
         Some("1920x1080")
     );
 
@@ -161,7 +162,7 @@ fn resolution_preset_dimensions_store_a_width_and_height_pair() {
         skwd_config::keys::filter_bar::RESOLUTION_PRESETS,
         json!({"label": "Custom", "orientation": "wide", "from": "1920x1080", "to": ""}),
     );
-    app.init_settings_inputs();
+    crate::app::update::arrange::sync(&mut app);
     assert_eq!(app.panels.settings.inputs[&format!("{base}.from")], "1920x1080");
     let _ = update(
         &mut app,
@@ -222,8 +223,11 @@ fn resolution_presets_reject_invalid_drafts_and_keep_the_saved_range() {
         Message::Settings(SettingsMsg::Input(format!("{base}.label"), "2160".into())),
     );
     let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
+    let _ = update(&mut app, Message::Arrange(crate::frontend::arrange::ArrangeMsg::Done));
+    refresh_arrange_outputs(&mut app);
+    run_frames(&mut app, 240);
     let persisted: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(persisted["filterBar"]["resolutionPresets"][0]["label"], "2160");
     assert_eq!(persisted["filterBar"]["resolutionPresets"][0]["from"], "4000x2160");
 }

@@ -121,3 +121,75 @@ fn entry_hides_picker() {
     }
     assert_eq!(crate::app::view::scene_fade(&app), 0.0);
 }
+
+pub(super) fn two_widgets(app: &mut crate::app::App) {
+    let widget = |offset| paper_control::Widget {
+        face: paper_control::Face::Clock(paper_control::ClockStyle::Aperture),
+        depth: paper_control::Depth::Behind,
+        pin: paper_control::Pin { anchor: [0.0, 0.0], offset },
+        height: Some(0.2),
+        output: None,
+    };
+    loading(app);
+    let strand = app.panels.strand.as_mut().unwrap();
+    strand.adopt(vec![widget([100.0, 100.0]), widget([400.0, 300.0])], scenery(), None);
+    for _ in 0..240 {
+        strand.tick(1.0 / 60.0);
+    }
+    let id = strand.snapshot()[0].id;
+    strand.select(id);
+}
+
+fn hold_twice(app: &mut crate::app::App, named: iced::keyboard::key::Named) {
+    let key = iced::keyboard::Key::Named(named);
+    let press = |app: &mut crate::app::App| {
+        let _ =
+            update(app, Message::KeyPressed(key.clone(), iced::keyboard::Modifiers::empty(), None));
+    };
+    press(app);
+    let strand = app.panels.strand.as_mut().unwrap();
+    for _ in 0..240 {
+        strand.tick(1.0 / 60.0);
+    }
+    press(app);
+}
+
+#[test]
+fn held_escape_deselects_once() {
+    let mut app = test_app();
+    two_widgets(&mut app);
+    hold_twice(&mut app, iced::keyboard::key::Named::Escape);
+    let strand = app.panels.strand.as_ref().expect("editor open");
+    assert!(strand.selected().is_none());
+    assert!(!strand.reverting);
+}
+
+#[test]
+fn held_delete_removes_once() {
+    let mut app = test_app();
+    two_widgets(&mut app);
+    let first = app.panels.strand.as_ref().unwrap().snapshot().len();
+    hold_twice(&mut app, iced::keyboard::key::Named::Delete);
+    let left = app.panels.strand.as_ref().unwrap().snapshot().len();
+    assert_eq!(left, first - 1);
+    assert_eq!(app.panels.strand.as_ref().unwrap().cancel_count(), 1);
+}
+
+#[test]
+fn rotated_output_scale() {
+    let mut app = test_app();
+    app.scene.viewport = (1440.0, 2560.0);
+    app.runtime_state.picker_output = Some("DP-2".to_owned());
+    app.daemon.output_statuses = vec![crate::contracts::daemon::OutputStatus {
+        name: "DP-2".to_owned(),
+        width: 3840,
+        height: 2160,
+        logical_width: 1440,
+        logical_height: 2560,
+        ..Default::default()
+    }];
+    let _ = crate::app::update::strand::open(&mut app);
+    let strand = app.panels.strand.as_ref().expect("strand");
+    assert_eq!(strand.output, [1440.0, 2560.0]);
+    assert_eq!(strand.scale, 1.5);
+}

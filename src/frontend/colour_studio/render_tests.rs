@@ -66,8 +66,8 @@ fn render(studio: &ColourStudio, out: &str) {
 #[test]
 #[ignore = "manual offscreen render of the colour studio"]
 fn render_studio() {
-    let image = std::env::var(IMAGE).expect("SKWD_STUDIO_IMAGE");
-    let out = std::env::var(OUT).expect("SKWD_STUDIO_OUT");
+    let [image, out] = crate::infrastructure::tool_env::tool_env([IMAGE, OUT]);
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Latin);
     for (source, view, name) in [
         ("subject", View::Desktop, "desktop"),
         ("theme:nord", View::Browser, "browser"),

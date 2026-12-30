@@ -5,6 +5,14 @@ use crate::domain::effects::{
     EffectValues,
 };
 
+const EFFECT: &str = "effect";
+const PARAMS: &str = "params";
+
+#[must_use]
+pub fn encode_crop(crop: wall_proto::ImageCrop) -> Value {
+    serde_json::json!([{ (EFFECT): wall_proto::CROP_EFFECT, (PARAMS): crop }])
+}
+
 #[must_use]
 pub fn decode_definitions(values: &[Value]) -> Vec<EffectDefinition> {
     values.iter().filter_map(decode_definition).collect()
@@ -24,8 +32,8 @@ pub fn encode_steps(steps: &[EffectStep]) -> Value {
             .iter()
             .map(|step| {
                 Value::Object(Map::from_iter([
-                    ("effect".to_string(), Value::String(step.effect.clone())),
-                    ("params".to_string(), encode_values(&step.params)),
+                    (EFFECT.to_string(), Value::String(step.effect.clone())),
+                    (PARAMS.to_string(), encode_values(&step.params)),
                 ]))
             })
             .collect(),

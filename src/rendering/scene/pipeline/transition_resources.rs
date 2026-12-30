@@ -1,49 +1,28 @@
-use super::bindings::vsfs_pipeline;
 use super::model::{ScenePipeline, TransUniformRaw, TransitionTargets};
+use super::shaders::TRANSITION_WGSL;
+use crate::rendering::programs::{
+    Blueprint, EVERY_STAGE, FRAGMENT, FS_MAIN, PICTURE, Program, SAMPLER, Slots, UNIFORM,
+};
 
-pub(super) fn make_transition_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("skwd transition layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
+pub(in crate::rendering) const TRANSITION: Blueprint = Blueprint {
+    label: "skwd transition",
+    source: TRANSITION_WGSL,
+    entry: FS_MAIN,
+    vertices: &[],
+    slots: &TRANSITION_SLOTS,
+    format: None,
+    blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+};
+
+pub(super) const TRANSITION_SLOTS: Slots = Slots {
+    label: "skwd transition layout",
+    entries: &[
+        (0, EVERY_STAGE, UNIFORM),
+        (1, FRAGMENT, PICTURE),
+        (2, FRAGMENT, PICTURE),
+        (3, FRAGMENT, SAMPLER),
+    ],
+};
 
 pub(super) fn make_transition_uniform(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -61,22 +40,9 @@ impl ScenePipeline {
     }
 
     pub(super) fn ensure_transition_pipeline(&mut self, device: &wgpu::Device) {
-        if self.trans_pipeline.is_some() {
-            return;
+        if self.trans_pipeline.is_none() {
+            self.trans_pipeline = Some(Program::Transition.create(device, self.format));
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("skwd transition"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../../../../shaders/transition.wgsl").into(),
-            ),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skwd transition pipeline layout"),
-            bind_group_layouts: &[&self.trans_layout],
-            push_constant_ranges: &[],
-        });
-        self.trans_pipeline =
-            Some(vsfs_pipeline(device, "skwd transition pipeline", &layout, &shader, self.format));
     }
 
     pub(super) fn ensure_transition_targets(

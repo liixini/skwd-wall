@@ -1,6 +1,6 @@
 use glam::{Mat4, Quat, Vec3};
 
-use super::layout::{CardCorners, feq, lerp};
+use super::layout::{CardBorders, CardCorners, feq, lerp};
 
 pub const DESIGN_W: f32 = 1440.0;
 pub const DESIGN_H: f32 = 900.0;
@@ -90,6 +90,7 @@ pub struct HandParams {
     pub fan_roll: f32,
     pub arch: f32,
     pub corners: CardCorners,
+    pub borders: CardBorders,
     pub skew: f32,
     pub blur: f32,
     pub axis: Axis,
@@ -120,6 +121,7 @@ impl Default for HandParams {
             fan_roll: 8.5,
             arch: 20.0,
             corners: CardCorners::default(),
+            borders: CardBorders::defaults(&crate::contracts::settings::borders::HAND),
             skew: 0.0,
             blur: 1.0,
             axis: Axis::Rows,
@@ -150,6 +152,7 @@ impl HandParams {
         self.fan_roll = lerp(self.fan_roll, target.fan_roll, amount);
         self.arch = lerp(self.arch, target.arch, amount);
         self.corners.morph_toward(&target.corners, amount);
+        self.borders.morph_toward(target.borders, amount);
         self.skew = lerp(self.skew, target.skew, amount);
         self.blur = lerp(self.blur, target.blur, amount);
         self.count = target.count;
@@ -178,6 +181,7 @@ impl HandParams {
             && feq(self.fan_roll, target.fan_roll)
             && feq(self.arch, target.arch)
             && self.corners.settled_to(&target.corners)
+            && self.borders.settled_to(target.borders)
             && feq(self.skew, target.skew)
             && feq(self.blur, target.blur)
             && self.count == target.count

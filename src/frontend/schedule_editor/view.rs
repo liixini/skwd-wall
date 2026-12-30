@@ -1,17 +1,19 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, scrollable, text};
 use iced::{Alignment, Background, Element, Length, Padding, mouse};
 
 use crate::app::Message;
 use crate::domain::schedule::{
-    Block, ConditionKind, ConditionNode, GroupOperator, RuleRow, WEATHER, WEEKDAYS,
+    Appearance, Block, ConditionKind, ConditionNode, GroupOperator, RuleRow, WEATHER, WEEKDAYS,
 };
 use crate::frontend::schedule_editor::{BLOCK_KINDS, Editing, SchedMsg, ScheduleEditor};
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::{
-    UI_FONT, folio_horizontal_rule, label, legible_type_scale, logical_padding, row, with_alpha,
+    UI_FONT, folio_horizontal_rule, label, logical_padding, row, with_alpha,
 };
 use crate::i18n::{tr, tr_args};
 
+const APPEARANCE_SENTENCE: &str = "schedule-sentence-appearance";
 const SCHEDULE_INDEX_WIDTH: f32 = 360.0;
 const SCHEDULE_ROOMY_SCALE: f32 = 1.18;
 const SCHEDULE_ROOMY_MIN_WIDTH: f32 = 1280.0;
@@ -95,7 +97,16 @@ fn block_kind_name(block: &Block) -> &'static str {
         Block::Battery(..) => tr("schedule-kind-battery"),
         Block::Output(_) => tr("schedule-kind-output"),
         Block::OutputCount(..) => tr("schedule-kind-output-count"),
+        Block::Appearance(_) => tr("schedule-kind-appearance"),
         Block::Raw(_) => tr("schedule-kind-unsupported"),
+    }
+}
+
+fn appearance_label(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => tr("schedule-theme-dark"),
+        Appearance::Light => tr("schedule-theme-light"),
+        Appearance::NoPreference => tr("schedule-appearance-none"),
     }
 }
 
@@ -246,6 +257,10 @@ fn condition_sentence(block: &Block) -> String {
             relation => comparison_label(op),
             count => count,
         ),
+        Block::Appearance(appearance) => tr_args!(
+            APPEARANCE_SENTENCE,
+            appearance => appearance_label(*appearance),
+        ),
         Block::Raw(raw) if raw.starts_with("condition:") => {
             tr("schedule-sentence-needs-setup").to_string()
         }
@@ -322,26 +337,18 @@ impl ScheduleEditor {
             let selected = self.selected == position;
             let dragging = self.drag == Some(position);
             let rule_enabled = rule.enabled;
-            let detail = crate::frontend::ui::ellipsize_text(
-                &format!(
-                    "{}  ·  {}",
-                    condition_summary(rule),
-                    if rule.set.trim().is_empty() {
-                        tr("schedule-random-wallpaper")
-                    } else {
-                        rule.set.trim()
-                    }
-                ),
-                8.5 * legible_type_scale(scale),
-                190.0 * scale,
+            let detail = format!(
+                "{}  ·  {}",
+                condition_summary(rule),
+                if rule.set.trim().is_empty() {
+                    tr("schedule-random-wallpaper")
+                } else {
+                    rule.set.trim()
+                }
             );
             let content = column![
                 label(
-                    crate::frontend::ui::ellipsize_text(
-                        rule_name(rule),
-                        12.0 * legible_type_scale(scale),
-                        190.0 * scale,
-                    ),
+                    rule_name(rule),
                     12.0,
                     scale,
                     if rule_enabled {
@@ -349,17 +356,20 @@ impl ScheduleEditor {
                     } else {
                         with_alpha(palette.surface_text, 0.5)
                     },
-                ),
+                )
+                .wrapping(Wrapping::WordOrGlyph),
                 label(
                     detail,
                     8.5,
                     scale,
                     with_alpha(palette.surface_text, if rule_enabled { 0.44 } else { 0.28 }),
-                ),
+                )
+                .wrapping(Wrapping::WordOrGlyph),
             ]
             .spacing(3.0 * scale)
             .width(Length::Fill);
-            let drag = container(
+            let grab = Message::Sched(SchedMsg::DragStart(position as u16));
+            let drag = container(crate::frontend::ui::probe::pressable(
                 mouse_area(
                     container(label(
                         "≡",
@@ -375,9 +385,11 @@ impl ScheduleEditor {
                     .height(Length::Fill)
                     .center(Length::Fill),
                 )
-                .on_press(Message::Sched(SchedMsg::DragStart(position as u16)))
+                .on_press(grab.clone())
                 .interaction(mouse::Interaction::Grab),
-            )
+                &grab,
+                crate::frontend::ui::probe::Gesture::Drag,
+            ))
             .width(Length::Fixed(26.0 * scale))
             .height(Length::Fill);
             let options = row![
@@ -600,6 +612,23 @@ impl ScheduleEditor {
                 .collect();
             crate::frontend::ui::folio_action_wrap(actions, available, scale, palette)
         };
+        let choices = |selected: &str, options: &[(&str, &str)]| {
+            let actions = options
+                .iter()
+                .map(|&(value, action_label)| {
+                    (
+                        action_label.to_string(),
+                        selected == value,
+                        Message::Sched(SchedMsg::BlockChoice(
+                            rule_idx as u16,
+                            message_path.clone(),
+                            value.to_string(),
+                        )),
+                    )
+                })
+                .collect();
+            crate::frontend::ui::folio_action_wrap(actions, available, scale, palette)
+        };
         let comparisons = |selected: &str| {
             let actions = [
                 ("", tr("schedule-comparison-exact")),
@@ -761,26 +790,18 @@ impl ScheduleEditor {
                     ));
             }
             Block::Power(source) => {
-                let actions = [
-                    ("battery", tr("schedule-power-battery")),
-                    ("external", tr("schedule-power-external")),
-                ]
-                .into_iter()
-                .map(|(value, action_label)| {
-                    (
-                        action_label.to_string(),
-                        source == value,
-                        Message::Sched(SchedMsg::BlockChoice(
-                            rule_idx as u16,
-                            message_path.clone(),
-                            value.to_string(),
-                        )),
-                    )
-                })
-                .collect();
-                body = body.push(crate::frontend::ui::folio_action_wrap(
-                    actions, available, scale, palette,
+                body = body.push(choices(
+                    source,
+                    &[
+                        ("battery", tr("schedule-power-battery")),
+                        ("external", tr("schedule-power-external")),
+                    ],
                 ));
+            }
+            Block::Appearance(appearance) => {
+                let options =
+                    Appearance::ALL.map(|choice| (choice.name(), appearance_label(choice)));
+                body = body.push(choices(appearance.name(), &options));
             }
             Block::Battery(op, percent) => {
                 body = body
@@ -1032,18 +1053,14 @@ impl ScheduleEditor {
         .spacing(8.0 * scale)
         .align_y(Alignment::Center);
         let mut branch = column![
-            container(
-                button(content)
-                    .width(Length::Fill)
-                    .padding([8.0 * scale, 9.0 * scale])
-                    .on_press(Message::Sched(SchedMsg::EditNode(
-                        rule_idx as u16,
-                        path_message(path),
-                    )))
-                    .style(move |_theme, status| {
+            container(crate::frontend::ui::probe::pressing(
+                button(content).width(Length::Fill).padding([8.0 * scale, 9.0 * scale]).style(
+                    move |_theme, status| {
                         crate::frontend::ui::folio_button_style(selected, false, palette, status)
-                    }),
-            )
+                    }
+                ),
+                Some(Message::Sched(SchedMsg::EditNode(rule_idx as u16, path_message(path)))),
+            ))
             .padding(logical_padding(0.0, 0.0, 0.0, depth as f32 * 13.0 * scale)),
         ]
         .spacing(4.0 * scale);
@@ -1470,16 +1487,11 @@ impl ScheduleEditor {
                 ),
             ]
             .align_y(Alignment::Center),
-            label(
-                crate::frontend::ui::ellipsize_text(
-                    rule_name(rule),
-                    31.0 * legible_type_scale(scale),
-                    available * 0.72,
-                ),
-                31.0,
-                scale,
-                palette.surface_text,
-            ),
+            container(
+                label(rule_name(rule), 31.0, scale, palette.surface_text)
+                    .wrapping(Wrapping::WordOrGlyph)
+            )
+            .max_width(available * 0.72),
             row![
                 label(tr("schedule-summary-when-label"), 8.5, scale, palette.primary),
                 label(
@@ -1493,16 +1505,16 @@ impl ScheduleEditor {
             .align_y(Alignment::Center),
             row![
                 label(tr("schedule-summary-then-label"), 8.5, scale, palette.primary),
-                label(
-                    crate::frontend::ui::ellipsize_text(
-                        &tr_args!("schedule-apply-label", target => target),
-                        10.5 * legible_type_scale(scale),
-                        available * 0.34,
-                    ),
-                    10.5,
-                    scale,
-                    with_alpha(palette.surface_text, 0.74),
-                ),
+                container(
+                    label(
+                        tr_args!("schedule-apply-label", target => target),
+                        10.5,
+                        scale,
+                        with_alpha(palette.surface_text, 0.74),
+                    )
+                    .wrapping(Wrapping::WordOrGlyph)
+                )
+                .max_width(available * 0.34),
                 text("·").font(UI_FONT).color(with_alpha(palette.surface_text, 0.42)),
                 label(
                     match rule.mode.as_str() {

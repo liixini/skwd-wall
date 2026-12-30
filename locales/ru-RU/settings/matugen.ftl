@@ -77,3 +77,11 @@ settings-app-themes-reconnect-desc = Сохраняет резервную ко�
 
 settings-app-themes-custom-output-status = Пользовательский вывод Skwd задаёт цвета этого приложения
 settings-app-themes-custom-switch = Выберите управляемую тему ниже, чтобы переключиться, или оставьте всё как есть, чтобы продолжить использовать пользовательский вывод.
+settings-app-themes-potential-conflict = Возможная внешняя настройка цветов
+settings-app-themes-review-action = Проверить изменения
+settings-app-themes-confirm-desc = Skwd сохраняет текущие настройки цветов перед применением своих цветов.
+settings-app-themes-keep = Сохранить текущие настройки
+settings-app-themes-confirm = Использовать цвета Skwd
+settings-app-themes-confirm-title = Использовать цвета Skwd в { $app }?
+settings-app-themes-found-line = Найдено { $marker } в строке { $line }.
+settings-app-themes-current-scheme = Текущая цветовая схема KDE: { $scheme }.

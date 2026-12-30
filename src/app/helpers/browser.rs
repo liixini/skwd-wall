@@ -4,8 +4,7 @@ use crate::frontend::nav::{Ends, grid_step, step};
 use crate::frontend::scene::layout::GridParams;
 use crate::infrastructure::config::Config;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, update};
 
 pub(crate) fn browser_wall_params(config: &Config) -> GridParams {
     let layout = config.browser_grid(false);
@@ -21,7 +20,7 @@ pub(crate) fn browser_wall_params(config: &Config) -> GridParams {
         gap_x: 0.0,
         gap_y: 0.0,
         corners: crate::frontend::scene::layout::CardCorners::default(),
-        border_width: 0.0,
+        borders: crate::frontend::scene::layout::CardBorders::default(),
         ..GridParams::default()
     }
 }

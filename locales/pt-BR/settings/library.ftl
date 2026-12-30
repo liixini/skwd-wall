@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = Estado do monitoramento indisponível
 settings-library-watch-unknown-desc = Este daemon não informa o estado do monitoramento da biblioteca. Atualize ou reinicie o skwd-walld.
 settings-library-watch-poll-failed-label = A varredura não consegue ler uma pasta da biblioteca
 settings-library-watch-poll-failed-desc = Verifique se todas as pastas configuradas da biblioteca estão montadas e legíveis. A varredura tentará de novo em { $interval } segundos.
-settings-library-watch-polling-label = Varredura de reserva ativa
-settings-library-watch-polling-desc = O monitoramento nativo falhou em { $count ->
-    [one] { $count } pasta da biblioteca
-   *[other] { $count } pastas da biblioteca
-    }. Até { $budget } entradas são verificadas a cada { $interval } segundos. Última convergência bem-sucedida: { $convergence }.
+settings-library-watch-polling-label = Verificação periódica ativa
+settings-library-watch-polling-desc = Até { $budget } entradas são verificadas a cada { $interval } segundos. Última sincronização concluída: { $convergence }.
 settings-library-watch-recovering-label = Monitoramento nativo recuperado
 settings-library-watch-recovering-desc = O monitoramento nativo está ativo de novo. Uma varredura completa de transição ainda está em andamento antes de a biblioteca ser considerada atualizada.
 settings-library-watch-unavailable-label = Monitoramento da biblioteca indisponível
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] { $count } oculta dentro
    *[other] { $count } ocultas dentro
     }
+settings-profiles-copy-name = { $name } cópia
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Copiar
 settings-profiles-helm-desc = Torna este o perfil ativo, então a rotação e as programações o seguem.
 settings-profiles-flag-desc = Abre um seletor neste perfil e deixa o ativo como está.

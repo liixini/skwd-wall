@@ -5,4 +5,7 @@ pub(crate) const LOCKSCREEN_ERROR: &str = "settings-lockscreens-error";
 pub(crate) const LOCKSCREEN_ROLLBACK_ERROR: &str = "settings-lockscreens-rollback-error";
 pub(crate) const DRAWING_ERROR: &str = "settings-drawing-error";
 pub(crate) const DRAWING_CARD_FAILED: &str = "card-back-drawing-failed";
+pub(crate) const TRANSITION_PIN_FAILED: &str = "card-back-transition-failed";
+pub(crate) const TRANSITION_TEXT_FAILED: &str = "card-back-transition-text-failed";
 pub(crate) const DRAWING_CARD_STOPPED: &str = "card-back-drawing-stopped";
+pub(crate) const DAEMON_LOST: &str = "status-daemon-lost";

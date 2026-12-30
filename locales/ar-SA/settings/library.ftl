@@ -7,15 +7,8 @@ settings-library-watch-unknown-label = حالة المراقبة غير متاح
 settings-library-watch-unknown-desc = لا تبلّغ هذه الخدمة عن حالة مراقبة المكتبة. حدّث skwd-walld أو أعد تشغيله.
 settings-library-watch-poll-failed-label = يتعذر على الفحص الدوري قراءة مجلد مكتبة
 settings-library-watch-poll-failed-desc = تأكد من أن كل مجلد مكتبة مضبوط مركّب وقابل للقراءة. سيعيد الفحص الدوري المحاولة بعد { $interval } ثانية.
-settings-library-watch-polling-label = الفحص الدوري الاحتياطي نشط
-settings-library-watch-polling-desc = تعذّرت المراقبة الأصلية في { $count ->
-    [zero] صفر من مجلدات المكتبة
-    [one] مجلد مكتبة واحد
-    [two] مجلدي مكتبة
-    [few] { $count } مجلدات مكتبة
-    [many] { $count } مجلدًا من مجلدات المكتبة
-   *[other] { $count } مجلدٍ من مجلدات المكتبة
-    }. يُفحص ما يصل إلى { $budget } إدخال كل { $interval } ثانية. آخر مزامنة ناجحة: { $convergence }.
+settings-library-watch-polling-label = الفحص الدوري نشط
+settings-library-watch-polling-desc = يُفحص حتى { $budget } إدخال كل { $interval } ثانية. آخر مزامنة ناجحة: { $convergence }.
 settings-library-watch-recovering-label = تعافت المراقبة الأصلية
 settings-library-watch-recovering-desc = المراقب الأصلي نشط من جديد. لا يزال فحص التسليم الكامل جاريًا قبل اعتبار المكتبة محدّثة.
 settings-library-watch-unavailable-label = مراقبة المكتبة غير متاحة
@@ -74,6 +67,8 @@ settings-profiles-hidden-inside = { $count ->
     [many] { $count } عنصرًا مخفيًا بالداخل
    *[other] { $count } عنصر مخفي بالداخل
     }
+settings-profiles-copy-name = نسخة { $name }
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = نسخ
 settings-profiles-helm-desc = يجعله الملف الشخصي النشط، فيتبعه التدوير والجداول.
 settings-profiles-flag-desc = يفتح منتقيًا واحدًا في هذا الملف الشخصي ويترك النشط كما هو.

@@ -1,12 +1,17 @@
 #[cfg(test)]
 mod tests;
 
+use super::sections::REVIEW_KEY;
 use crate::contracts::daemon::{
-    APP_THEME_BUSY as BUSY, APP_THEME_CONFLICT as CONFLICT, APP_THEME_INTERRUPTED as INTERRUPTED,
-    AppThemeStatus,
+    APP_THEME_BUSY as BUSY, APP_THEME_CONFIRM, APP_THEME_CONFLICT as CONFLICT,
+    APP_THEME_INTERRUPTED as INTERRUPTED, AppThemeStatus,
 };
 use crate::frontend::settings::ActionId;
-use crate::i18n::tr;
+use crate::frontend::settings::places::LINE_BREAK;
+use crate::i18n::{tr, tr_args};
+
+const FOUND_LINE: &str = "settings-app-themes-found-line";
+const CURRENT_SCHEME: &str = "settings-app-themes-current-scheme";
 
 pub(in crate::frontend::settings) fn state_label(state: &str, detail: &str) -> &'static str {
     if state == CONFLICT && detail == "custom-output" {
@@ -18,6 +23,7 @@ pub(in crate::frontend::settings) fn state_label(state: &str, detail: &str) -> &
         "ready" => "settings-app-themes-ready",
         "not-installed" => "settings-app-themes-not-installed",
         CONFLICT => "settings-app-themes-conflict",
+        APP_THEME_CONFIRM => "settings-app-themes-potential-conflict",
         "needs-review" => "settings-app-themes-review",
         "changed" => "settings-app-themes-changed",
         INTERRUPTED => "settings-app-themes-interrupted",
@@ -56,6 +62,30 @@ fn help(app: &AppThemeStatus) -> &'static str {
     }
 }
 
+pub fn review(app: &AppThemeStatus) -> Option<String> {
+    app.confirmation.as_ref()?;
+    Some(review_lines(app).join(LINE_BREAK))
+}
+
+fn review_lines(app: &AppThemeStatus) -> Vec<String> {
+    let scheme =
+        app.review_scheme.iter().map(|scheme| tr_args!(CURRENT_SCHEME, scheme => scheme.as_str()));
+    let found = app.review_matches.iter().map(|found| {
+        tr_args!(
+            FOUND_LINE,
+            marker => found.marker.as_str(),
+            line => found.line
+        )
+    });
+    scheme
+        .chain(found)
+        .chain([
+            format!("{}: {}", tr("settings-app-themes-config"), app.config_path),
+            tr("settings-app-themes-confirm-desc").to_string(),
+        ])
+        .collect()
+}
+
 pub(super) fn panel_parts(app: &AppThemeStatus, index: u8) -> PanelParts {
     let idle = app.state != BUSY;
     let installed = tr(if app.installed {
@@ -68,6 +98,10 @@ pub(super) fn panel_parts(app: &AppThemeStatus, index: u8) -> PanelParts {
     } else {
         "settings-app-themes-config-create"
     });
+    if app.confirmation.is_some() {
+        let review = (ActionId::ReviewAppTheme(index), tr(REVIEW_KEY).to_string());
+        return PanelParts { lines: review_lines(app), actions: vec![review] };
+    }
     let mut lines = vec![format!("{installed} · {config}"), help(app).to_string()];
     let mut actions = Vec::new();
     for (title, value) in [
@@ -106,6 +140,9 @@ pub(super) fn panel_parts(app: &AppThemeStatus, index: u8) -> PanelParts {
         lines.push(tr("settings-app-themes-reconnect-desc").to_string());
         let reconnect = tr("settings-app-themes-reconnect").to_string();
         actions.push((ActionId::CustomizeAppTheme(index, "reconnect"), reconnect));
+    }
+    if let Some(output) = &app.conflicting_output {
+        lines.push(format!("{}: {output}", tr("settings-app-themes-custom")));
     }
     if app.can_adopt {
         lines.push(tr("settings-app-themes-adopt-desc").to_string());

@@ -5,7 +5,8 @@ use crate::frontend::scene::layout::{self, CardCorners, HexCurve, HexShape, Hit}
 use crate::frontend::scene::{InstanceRaw, roll_in_cut};
 
 use super::layout_helpers::{
-    CardSpec, THUMB_H, THUMB_W, TOP_BAR, apply_position_parallax, color4, vis_range, widen,
+    CardSpec, HEX_HOVER_BORDER, REST_BORDER, THUMB_H, THUMB_W, TOP_BAR, apply_position_parallax,
+    linear4, vis_range, widen,
 };
 use super::model::{RebuildCtx, RebuildSinks, SceneCore};
 
@@ -235,7 +236,7 @@ impl SceneCore {
             .get(&idx)
             .map_or(if is_selected { 1.0 } else { 0.0 }, |sp| sp.x.clamp(0.0, 1.0));
         let ps = scale;
-        let roll = self.flip_roll_for(store_idx, col_center, item_cy);
+        let roll = self.flip_roll_for(col_center, item_cy);
         let (mut body, mut hit) = self.place_card(
             ctx,
             sinks.wanted,
@@ -282,15 +283,16 @@ impl SceneCore {
             ];
         }
         body.misc[3] |= shape_code << 8;
+        let borders = hp.borders.fitted(hp.item_half_w() * ps, hp.item_half_h() * ps);
         if sel_t > 0.01 {
-            body.border = color4(ctx.palette.primary, 0.55 + 0.45 * sel_t);
-            body.params[1] = 1.5 + 1.5 * sel_t;
+            body.border = linear4(ctx.palette.primary, 0.55 + 0.45 * sel_t);
+            body.params[1] = borders.frame(borders.card, sel_t);
         } else if is_hover {
-            body.border = color4(ctx.palette.primary, 0.55);
-            body.params[1] = 2.0;
+            body.border = linear4(ctx.palette.primary, 0.55);
+            body.params[1] = borders.hover(HEX_HOVER_BORDER);
         } else {
-            body.border = [0.0, 0.0, 0.0, 0.5];
-            body.params[1] = 1.5;
+            body.border = REST_BORDER;
+            body.params[1] = borders.card;
         }
         self.card.filter_cache.push((body, store_idx as u32, roll));
         roll_in_cut(&mut body, roll);

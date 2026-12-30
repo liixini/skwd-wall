@@ -7,6 +7,7 @@ use skwd_config::keys;
 use crate::app::{App, Message};
 use crate::contracts::settings::{SettingChange, Undo};
 use crate::frontend::settings::SettingsFocus;
+use crate::infrastructure::config::WriteHold;
 
 use super::settings::{
     clamp_keyboard_control, open_settings_search_result, set_settings_tab, settings_input,
@@ -19,9 +20,18 @@ pub(super) fn open_place(
     place: &'static str,
     setting: Option<&'static str>,
 ) -> Task<Message> {
+    let ctx = app.page_ctx();
+    let spots = |path: &str, row: &crate::frontend::settings::Row| {
+        let own = row.control.path();
+        own == Some(path)
+            || own
+                .and_then(crate::frontend::settings::folder_draft)
+                .is_some_and(|kind| kind.key() == path)
+    };
     let target = setting.and_then(|path| {
         settings_place(app, place).sections.iter().enumerate().find_map(|(section, candidate)| {
-            let row = candidate.rows().position(|row| row.control.path() == Some(path))?;
+            let lines = crate::frontend::settings::page_rows(candidate.id, &ctx);
+            let row = candidate.rows().chain(&lines).position(|row| spots(path, row))?;
             Some((section, row))
         })
     });
@@ -85,7 +95,6 @@ fn settle(app: &mut App) {
         app.panels.settings.close_sections();
     }
     clamp_keyboard_control(app);
-    app.invalidate_settings();
     app.retick();
 }
 
@@ -95,12 +104,26 @@ pub(super) fn reset(app: &mut App, change: &SettingChange) -> Task<Message> {
     task
 }
 
-struct Held<'a>(&'a mut App);
+pub(super) fn undo_last(app: &mut App) -> Task<Message> {
+    let Some(path) = app.panels.settings.last_change.take() else {
+        return Task::none();
+    };
+    let changes = crate::frontend::settings::fresh_changes(&app.place_source());
+    let Some(change) = changes.into_iter().find(|change| change.path == path) else {
+        return Task::none();
+    };
+    reset(app, &change)
+}
+
+struct Held<'a> {
+    app: &'a mut App,
+    hold: Option<WriteHold>,
+}
 
 impl<'a> Held<'a> {
     fn new(app: &'a mut App) -> Self {
-        app.config.hold_writes();
-        Self(app)
+        let hold = Some(app.config.hold_writes());
+        Self { app, hold }
     }
 }
 
@@ -108,19 +131,20 @@ impl std::ops::Deref for Held<'_> {
     type Target = App;
 
     fn deref(&self) -> &App {
-        self.0
+        self.app
     }
 }
 
 impl std::ops::DerefMut for Held<'_> {
     fn deref_mut(&mut self) -> &mut App {
-        self.0
+        self.app
     }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.0.config.release_writes();
+        self.hold.take();
+        self.app.config.flush_writes();
     }
 }
 

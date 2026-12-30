@@ -1,10 +1,19 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::contracts::preview::{PREVIEW_HEIGHT, PREVIEW_WIDTH};
 
 use super::decode::{DecodePool, Job};
-use super::live_stream::scanner_bin;
+
+const SCANNER: &str = "skwd-wall-scan";
+
+fn scanner_bin() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(|directory| directory.join(SCANNER)))
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from(SCANNER))
+}
 
 pub fn tall_thumb_path(thumb: &str) -> String {
     let stem = thumb.strip_suffix(".webp").unwrap_or(thumb);

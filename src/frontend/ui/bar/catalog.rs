@@ -1,6 +1,6 @@
 use crate::contracts::settings::wallpaper_kind::{STATIC, VIDEO, WE};
 use crate::domain::library::filter::ResolutionPreset;
-use crate::i18n::tr;
+use crate::i18n::{capitals, tr};
 
 pub const TYPES: [&str; 4] = ["", STATIC, VIDEO, WE];
 
@@ -86,7 +86,7 @@ pub fn resolution_label(current: &str, presets: &[ResolutionPreset]) -> String {
     presets
         .iter()
         .find(|preset| preset.key() == current)
-        .map_or_else(|| current.to_uppercase(), |preset| preset.label.to_uppercase())
+        .map_or_else(|| capitals(current), |preset| capitals(&preset.label))
 }
 
 pub(crate) const ICON_FAV: &str = "\u{f02d1}";
@@ -95,7 +95,9 @@ pub(super) const ICON_COLOUR_STUDIO: &str = "\u{f03d8}";
 pub(super) const ICON_WIDGETS: &str = "\u{f072c}";
 pub(super) const ICON_FOLDER: &str = "\u{f024b}";
 pub(crate) const ICON_HIDDEN: &str = "\u{f05f9}";
+pub(crate) const HIDDEN_BADGE_ALPHA: f32 = 0.75;
 
+pub(super) const SWATCH_HUES: [i64; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99];
 pub(super) const SWATCH_CELL_SIZE: f32 = 14.0;
 pub(super) const SWATCH_RADIUS: f32 = 3.0;
 pub(super) const SWATCH_GAP: f32 = 10.0;

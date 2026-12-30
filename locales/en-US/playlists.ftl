@@ -12,7 +12,7 @@ playlists-every = Every
 playlists-seconds-minimum = seconds (min 5)
 playlists-all = All
 playlists-favourites = Favourites
-playlists-filter-example = e.g. type:video color:blue tag:cat,-anime
+playlists-filter-example = e.g. type:video colour:blue tag:cat,-anime
 playlists-empty-smart = No wallpapers match this filter yet.
 playlists-empty-curated = This playlist is empty. Open a wallpaper card and choose Playlist to add it.
 playlists-stop-all = ■ Stop all
@@ -96,9 +96,9 @@ playlists-help-type = type:image / type:video / type:we
     Images, videos, or Wallpaper Engine wallpapers. Also accepts static, picture, pic, img; vid, mp4; scene, wallpaperengine, wallpaper-engine.
 playlists-help-tag = tag:cat,night / tag:cat|dog,-anime
     Commas require every tag; | accepts either tag; - excludes a tag. Include at least one positive tag. Tags ignore letter case.
-playlists-help-colour = color:blue,cyan / colour:gray
-    Commas accept any listed colour. Colours: red, orange, yellow, lime, green, spring, cyan, azure, blue, violet, magenta, pink, gray. Numeric buckets 0-11 and 99 also work.
-    Aliases: chartreuse; mint, emerald; teal, aqua; sky; purple, indigo; fuchsia; rose; grey, mono, monochrome, grayscale, greyscale, black, white.
+playlists-help-colour = colour:blue,cyan / colour:grey
+    Commas accept any listed colour. Colours: red, orange, yellow, lime, green, spring, cyan, azure, blue, violet, magenta, pink, grey. Numeric buckets 0-11 and 99 also work.
+    Aliases: chartreuse; mint, emerald; teal, aqua; sky; purple, indigo; fuchsia; rose; gray, mono, monochrome, grayscale, greyscale, black, white.
 playlists-help-ratio = ratio:portrait / ratio:landscape / ratio:square
     Tall, wide, or nearly square (within 0.05 of 1:1). Use decimal ratios for comparisons, such as ratio:>1.7.
 playlists-help-width = width:>=1920
@@ -109,5 +109,5 @@ playlists-help-resolution = res:>=1920x1080
     Both dimensions must satisfy the comparison.
 playlists-help-comparison = Comparisons: >=, <=, >, <, =
     With no operator, numbers mean at least. Numeric = allows a difference below 0.5, including ratios. Use lowercase filter keywords.
-playlists-help-example = Example: favourites type:video ratio:landscape color:blue
+playlists-help-example = Example: favourites type:video ratio:landscape colour:blue
     Blue, wide videos from your favourites.

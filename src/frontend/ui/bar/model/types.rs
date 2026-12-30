@@ -1,9 +1,15 @@
 use super::super::super::misc::{glyph_width, text_width};
-use super::super::action::BarAction;
-use super::super::catalog::{DROP_ARROW, DROP_ARROW_UP, MENU_ROW_H, SORTS, TYPES, sort_label_key};
+use super::super::super::theme_bar::ThemeBar;
+use super::super::action::{BarAction, CLAUSE};
+use super::super::catalog::{DROP_ARROW, DROP_ARROW_UP, MENU_ROW_H, sort_label_key};
 use super::super::edit_id;
+use super::super::menu::MenuKind;
+use super::super::view::split_icon_label;
+use super::sentence::SENTENCE;
+use crate::contracts::daemon::TaskStatus;
+use crate::contracts::picker::{BAR_FACETS, BAR_SENTENCE};
 use crate::contracts::settings::wallpaper_kind::{STATIC, VIDEO, WE};
-use crate::domain::library::filter::ResolutionPreset;
+use crate::domain::library::filter::{FacetAxes, FacetCounts, Filters, ResolutionPreset};
 use crate::i18n::tr;
 
 const EDIT_ALL_KEY: &str = "settings-filter-type-all";
@@ -24,12 +30,16 @@ const EDIT_SEARCH_KEY: &str = "settings-filter-show-tag-cloud-label";
 const EDIT_THEME_KEY: &str = "settings-filter-show-theme-label";
 const EDIT_AUDIO_KEY: &str = "settings-group-playback-audio";
 const EDIT_MIXER_KEY: &str = "audio-mixer-heading";
+const EDIT_SETTINGS_KEY: &str = "keybind-settings";
+const EDIT_STASH_KEY: &str = "filter-bar-stash";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarVisualStyle {
     Slices,
     Hex,
     Wall,
+    Facets,
+    Sentence,
 }
 
 impl BarVisualStyle {
@@ -37,6 +47,8 @@ impl BarVisualStyle {
         match key {
             "hex" => Self::Hex,
             "wall" => Self::Wall,
+            BAR_FACETS => Self::Facets,
+            BAR_SENTENCE => Self::Sentence,
             _ => Self::Slices,
         }
     }
@@ -60,12 +72,15 @@ pub struct BarShow {
     pub download: bool,
     pub playlists: bool,
     pub colour_studio: bool,
+    pub colour_studio_enabled: bool,
     pub widgets: bool,
     pub hidden: Option<bool>,
 }
 
 impl BarShow {
+    #[cfg(test)]
     pub fn all() -> Self {
+        use super::super::catalog::{SORTS, TYPES};
         Self {
             order: Vec::new(),
             hidden_buttons: Vec::new(),
@@ -83,6 +98,7 @@ impl BarShow {
             download: true,
             playlists: true,
             colour_studio: true,
+            colour_studio_enabled: true,
             widgets: true,
             hidden: Some(false),
         }
@@ -98,7 +114,58 @@ impl BarShow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarAudio {
+    Hidden,
+    Playing,
+    Muted,
+}
+
+impl BarAudio {
+    pub fn new(shown: bool, playing: bool) -> Self {
+        match (shown, playing) {
+            (false, _) => Self::Hidden,
+            (true, true) => Self::Playing,
+            (true, false) => Self::Muted,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct BarFacets<'a> {
+    pub axes: &'a FacetAxes,
+    pub counts: &'a FacetCounts,
+    pub style: BarVisualStyle,
+}
+
+#[derive(Clone, Copy)]
+pub struct BarInput<'a> {
+    pub filters: &'a Filters,
+    pub folders: &'a [String],
+    pub show: &'a BarShow,
+    pub theme: Option<&'a ThemeBar>,
+    pub tasks: &'a [&'a TaskStatus],
+    pub menu: Option<MenuKind>,
+    pub audio: BarAudio,
+    pub downloads: bool,
+    pub random_on: bool,
+    pub menu_up: bool,
+    pub scale: f32,
+    pub max_width: f32,
+    pub facets: Option<BarFacets<'a>>,
+}
+
+pub(super) fn type_title_key(key: &str) -> &'static str {
+    match key {
+        STATIC => EDIT_IMAGES_KEY,
+        VIDEO => EDIT_VIDEOS_KEY,
+        WE => EDIT_WE_KEY,
+        _ => EDIT_ALL_KEY,
+    }
+}
+
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub struct BarItem {
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -111,6 +178,7 @@ pub struct BarItem {
     pub(crate) swatch: Option<usize>,
     pub(crate) notice: Option<BarNotice>,
     pub(crate) active: bool,
+    pub(crate) enabled: bool,
     pub(crate) action: Option<BarAction>,
     pub(crate) z: i32,
 }
@@ -118,18 +186,10 @@ pub struct BarItem {
 impl BarItem {
     pub fn edit_title(&self) -> String {
         if let Some(index) = self.swatch {
-            return crate::frontend::ui::color_bucket_name(crate::frontend::ui::strip_bucket(
-                index,
-            ))
-            .to_owned();
+            return crate::frontend::ui::swatch_title(index).to_owned();
         }
         let key = match self.action.as_ref() {
-            Some(BarAction::SetType { key, .. }) => match *key {
-                STATIC => EDIT_IMAGES_KEY,
-                VIDEO => EDIT_VIDEOS_KEY,
-                WE => EDIT_WE_KEY,
-                _ => EDIT_ALL_KEY,
-            },
+            Some(BarAction::SetType { key, .. }) => type_title_key(key),
             Some(BarAction::Sort(mode)) => sort_label_key(mode),
             Some(BarAction::Orient(_)) => EDIT_SHAPE_KEY,
             Some(BarAction::Resolution(_)) => EDIT_RESOLUTION_KEY,
@@ -145,6 +205,8 @@ impl BarItem {
             Some(BarAction::ThemePanel) => EDIT_THEME_KEY,
             Some(BarAction::Audio) => EDIT_AUDIO_KEY,
             Some(BarAction::AudioPanel) => EDIT_MIXER_KEY,
+            Some(BarAction::Settings) => EDIT_SETTINGS_KEY,
+            Some(BarAction::Stash) => EDIT_STASH_KEY,
             _ => return self.label.clone(),
         };
         tr(key).to_owned()
@@ -186,9 +248,35 @@ impl BarItem {
             | BarAction::TaskControl { .. }
             | BarAction::ThemeBackendToggle
             | BarAction::ThemeOpt(_, _)
-            | BarAction::ThemePinSettings => return None,
+            | BarAction::ThemePinSettings
+            | BarAction::Clause(_) => return None,
         };
         Some(id.to_string())
+    }
+
+    pub fn control_name(&self) -> Option<String> {
+        let kind = self.action.as_ref()?;
+        if let Some(id) = self.edit_id() {
+            return Some(id);
+        }
+        Some(match kind {
+            BarAction::TaskControl { id, action } => {
+                format!("{}:{id}:{}", kind.function(), action.as_str())
+            }
+            BarAction::ThemeOpt(key, value) => format!("{}:{key}:{value}", kind.function()),
+            BarAction::Clause(clause) => format!("{CLAUSE}:{}", clause.key()),
+            other => other.function().to_owned(),
+        })
+    }
+
+    pub fn tip(&self) -> Option<String> {
+        let bare =
+            self.swatch.is_some() || (self.nerd && split_icon_label(&self.label).1.is_empty());
+        bare.then(|| self.edit_title())
+    }
+
+    pub(crate) fn is_task(&self) -> bool {
+        self.notice.is_some() || matches!(self.action, Some(BarAction::TaskControl { .. }))
     }
 
     pub fn hideable(&self) -> bool {
@@ -197,6 +285,7 @@ impl BarItem {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct BarNotice {
     pub(crate) state: crate::contracts::daemon::TaskState,
     pub(crate) progress: Option<f32>,
@@ -209,14 +298,38 @@ pub struct BarModel {
     pub height: f32,
     pub menu_up: bool,
     pub menu_visible_rows: usize,
+    pub menu_slot: Option<iced::Rectangle>,
     pub swatch_at: Option<(f32, f32)>,
     pub rtl: bool,
+    pub ring: Option<super::ring::RingLayout>,
+    pub facets: Option<super::facets::FacetsLayout>,
 }
 
 impl BarModel {
+    pub fn drawn_style(&self, wanted: BarVisualStyle) -> BarVisualStyle {
+        if matches!(wanted, BarVisualStyle::Facets | BarVisualStyle::Sentence)
+            && self.facets.is_none()
+        {
+            BarVisualStyle::Slices
+        } else {
+            wanted
+        }
+    }
+
+    pub fn sentence(&self) -> Option<&super::sentence::Sentence> {
+        self.facets.as_ref()?.sentence.as_ref()
+    }
+
+    pub fn menu_pitch(&self, scale: f32) -> f32 {
+        let popup = self.sentence().is_some_and(|sentence| sentence.open.is_some());
+        let pitch = if popup { SENTENCE.list.row } else { MENU_ROW_H };
+        pitch * scale
+    }
+
     pub fn fit_menu_rows(&mut self, rows: usize, scale: f32) {
         let visible = rows.clamp(1, self.menu_visible_rows.max(1));
-        let removed = self.menu_visible_rows.saturating_sub(visible) as f32 * MENU_ROW_H * scale;
+        let removed =
+            self.menu_visible_rows.saturating_sub(visible) as f32 * self.menu_pitch(scale);
         self.height -= removed;
         if self.menu_up {
             for item in &mut self.items {
@@ -224,6 +337,9 @@ impl BarModel {
             }
             if let Some((_, y)) = &mut self.swatch_at {
                 *y -= removed;
+            }
+            if let Some(facets) = self.facets.as_mut() {
+                facets.translate(0.0, -removed);
             }
         }
         self.menu_visible_rows = visible;
@@ -249,6 +365,7 @@ pub(super) fn dropdown_item(
     let arrow = if menu_up { DROP_ARROW_UP } else { DROP_ARROW };
     let width = dropdown_width(current, scale);
     items.push(BarItem {
+        enabled: true,
         x: *x,
         y: 0.0,
         w: width,

@@ -1,3 +1,4 @@
+use crate::contracts::settings::SHADER_BLANK;
 use crate::frontend::animation::window;
 
 const SHADER_END: f32 = 0.82;
@@ -52,7 +53,7 @@ pub(crate) fn card_flip_shader_payload(
     card_index: usize,
     effect: u32,
 ) -> [f32; 4] {
-    if shader_progress <= 0.001 {
+    if shader_progress <= SHADER_BLANK {
         return [0.0; 4];
     }
     [shader_progress, (card_index as f32 % 7.0) * 1.3 + 0.5, effect as f32, 0.0]

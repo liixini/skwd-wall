@@ -86,7 +86,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = এই অনুসন্ধানের সঙ্গে কোনো প্লেলিস্ট মেলেনি।
 playlists-picker-hint = কোন ওয়ালপেপার ব্রাউজ করবেন তা বেছে নিন। প্লেব্যাক আগের মতোই থাকবে।
-playlists-filter-help = Filter reference
+playlists-filter-help = ফিল্টার নির্দেশিকা
 playlists-help-combine = ফিল্টারগুলো ফাঁকা স্থান দিয়ে আলাদা করুন। ফোল্ডার নিয়ম ছাড়া প্রতিটি ফিল্টার মিলতে হবে; তালিকাভুক্ত যেকোনো ফোল্ডারের আইটেম গণ্য হয়। ফাঁকা স্থানযুক্ত পথ উদ্ধৃতিচিহ্নে রাখুন।
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

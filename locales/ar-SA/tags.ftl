@@ -25,7 +25,7 @@ tags-clear-count = مسح { $count }
 tags-search-mode-tags = الوسوم
 tags-search-mode-describe = وصف
 tags-search-tags-placeholder = ابحث في الوسوم والبيانات الوصفية…
-tags-search-range-help = النطاقات: width:1920..3840 · duration:<30s · size:>=10MiB · | تعني أو · - تستبعد
+tags-search-range-help = النطاقات: width:1920..3840 · duration:<30s · size:>=10MiB · f:"name"‎ · | تعني أو · - تستبعد
 tags-search-predicates = مرشحات البيانات الوصفية
 tags-search-describe-placeholder = صِف الخلفية التي تريدها…
 tags-search-model-default = SigLIP2 B/16

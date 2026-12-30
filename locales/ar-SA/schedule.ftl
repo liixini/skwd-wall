@@ -194,3 +194,7 @@ schedule-weather-snowy = مثلج
 schedule-weather-stormy = عاصف
 schedule-weather-foggy = ضبابي
 schedule-weather-windy = كثير الرياح
+
+schedule-kind-appearance = مظهر النظام
+schedule-sentence-appearance = مظهر النظام هو { $appearance }
+schedule-appearance-none = بلا تفضيل

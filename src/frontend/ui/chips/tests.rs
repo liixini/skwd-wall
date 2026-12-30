@@ -75,24 +75,28 @@ fn tag_cloud_body_cap() {
     assert_eq!(super::tag_cloud_body_height(20, 1.0), 93.0);
 }
 
-#[test]
-fn tag_chip_click_emits_consumer_intent_and_captures() {
-    let pal = crate::frontend::theme::Palette::default();
-    let chips = super::TagChips {
+fn nature_chips(pal: &crate::frontend::theme::Palette) -> super::TagChips<'_> {
+    super::TagChips {
         entries: std::rc::Rc::new(vec![crate::domain::library::search::TagEntry {
             tag: "nature".into(),
             count: 1,
             selected: false,
             excluded: false,
         }]),
-        pal: &pal,
+        pal,
         width: 300.0,
         max_h: 100.0,
         scale: 1.0,
         entrance: 1.0,
         scroll: 0.0,
         scroll_target: 0.0,
-    };
+    }
+}
+
+#[test]
+fn tag_chip_click_emits_consumer_intent_and_captures() {
+    let pal = crate::frontend::theme::Palette::default();
+    let chips = nature_chips(&pal);
     let event = iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
     let cursor = iced::mouse::Cursor::Available(iced::Point::new(10.0, 10.0));
     let action = iced::widget::canvas::Program::update(
@@ -111,6 +115,44 @@ fn tag_chip_click_emits_consumer_intent_and_captures() {
         )) if tag == "nature"
     ));
     assert_eq!(status, iced::event::Status::Captured);
+}
+
+#[test]
+fn tag_chip_touch() {
+    use crate::frontend::components::touch::LONG_PRESS;
+    use iced::touch::{Event as Finger, Finger as Id};
+    let pal = crate::frontend::theme::Palette::default();
+    let chips = crate::frontend::components::touch::Touched::taps(nature_chips(&pal));
+    let at = iced::Point::new(10.0, 10.0);
+    let bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(300.0, 100.0));
+    let mut touch = Default::default();
+    let mut feed = |event: Finger| {
+        let event = iced::Event::Touch(event);
+        let cursor = iced::mouse::Cursor::Available(at);
+        iced::widget::canvas::Program::update(&chips, &mut touch, &event, bounds, cursor)
+            .and_then(|action| action.into_inner().0)
+    };
+    let clicked = |right| {
+        move |message: Option<crate::frontend::tagcloud::TagIntent>| {
+            matches!(message, Some(crate::frontend::tagcloud::TagIntent::Update(
+                crate::frontend::tagcloud::TagMsg::CloudClick(tag, pressed_right)
+            )) if tag == "nature" && pressed_right == right)
+        }
+    };
+    assert!(feed(Finger::FingerPressed { id: Id(0), position: at }).is_none());
+    assert!(clicked(false)(feed(Finger::FingerLifted { id: Id(0), position: at })));
+    assert!(feed(Finger::FingerPressed { id: Id(0), position: at }).is_none());
+    let due = iced::Event::Window(iced::window::Event::RedrawRequested(
+        std::time::Instant::now() + LONG_PRESS,
+    ));
+    let held = iced::widget::canvas::Program::update(
+        &chips,
+        &mut touch,
+        &due,
+        bounds,
+        iced::mouse::Cursor::Available(at),
+    );
+    assert!(clicked(true)(held.and_then(|action| action.into_inner().0)));
 }
 
 #[test]
@@ -152,7 +194,7 @@ fn mirrored_tag_chip_hit_resolves_same_entry() {
         })
         .collect();
     let width = 240.0;
-    let h = super::TAG_CHIP_H;
+    let h = super::CLOUD_CHIPS.h;
     let (ltr, _) = super::tag_cloud_chip_layout(&entries, width, 1.0, false);
     let (rtl, _) = super::tag_cloud_chip_layout(&entries, width, 1.0, true);
     let hit = |rects: &[(f32, f32, f32)], px: f32, py: f32| {
@@ -163,4 +205,106 @@ fn mirrored_tag_chip_hit_resolves_same_entry() {
         assert_eq!(hit(&ltr, cx, cy), Some(index));
         assert_eq!(hit(&rtl, width - cx, cy), Some(index));
     }
+}
+
+#[test]
+fn blind_tap_selects() {
+    use crate::frontend::components::touch::Touched;
+    use iced::touch::{Event as Finger, Finger as Id};
+    let pal = crate::frontend::theme::Palette::default();
+    let chips = Touched::taps(nature_chips(&pal));
+    let at = iced::Point::new(10.0, 10.0);
+    let bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(300.0, 100.0));
+    let mut touch = Default::default();
+    let mut feed = |event: Finger| {
+        let event = iced::Event::Touch(event);
+        let cursor = iced::mouse::Cursor::Unavailable;
+        iced::widget::canvas::Program::update(&chips, &mut touch, &event, bounds, cursor)
+            .and_then(|action| action.into_inner().0)
+    };
+    assert!(feed(Finger::FingerPressed { id: Id(0), position: at }).is_none());
+    let tapped = feed(Finger::FingerLifted { id: Id(0), position: at });
+    assert!(matches!(
+        tapped,
+        Some(crate::frontend::tagcloud::TagIntent::Update(
+            crate::frontend::tagcloud::TagMsg::CloudClick(tag, false)
+        )) if tag == "nature"
+    ));
+}
+
+#[test]
+fn chip_tap_spares_scene() {
+    use crate::frontend::components::touch::{Gesture, LONG_PRESS, Touch, Touched};
+    use iced::touch::{Event as Finger, Finger as Id};
+    let pal = crate::frontend::theme::Palette::default();
+    let chips = Touched::taps(nature_chips(&pal));
+    let chip_bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(300.0, 100.0));
+    let scene_bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(1000.0, 1000.0));
+    let mut chip_state = Default::default();
+    let mut scene = Touch::default();
+    let mut dispatch = |event: iced::Event, at: iced::Point| -> Option<Gesture> {
+        let cursor = iced::mouse::Cursor::Available(at);
+        let action = iced::widget::canvas::Program::update(
+            &chips,
+            &mut chip_state,
+            &event,
+            chip_bounds,
+            cursor,
+        );
+        let captured =
+            action.is_some_and(|action| action.into_inner().2 == iced::event::Status::Captured);
+        if captured { None } else { scene.gesture(&event, scene_bounds) }
+    };
+    let on_chip = iced::Point::new(10.0, 10.0);
+    let off_chip = iced::Point::new(500.0, 500.0);
+    let touch = |event| iced::Event::Touch(event);
+    let mut seen = Vec::new();
+    seen.extend(dispatch(touch(Finger::FingerPressed { id: Id(0), position: on_chip }), on_chip));
+    seen.extend(dispatch(touch(Finger::FingerLifted { id: Id(0), position: on_chip }), on_chip));
+    let due = iced::Event::Window(iced::window::Event::RedrawRequested(
+        std::time::Instant::now() + LONG_PRESS,
+    ));
+    seen.extend(dispatch(due, on_chip));
+    seen.extend(dispatch(touch(Finger::FingerPressed { id: Id(0), position: off_chip }), off_chip));
+    seen.extend(dispatch(touch(Finger::FingerLifted { id: Id(0), position: off_chip }), off_chip));
+    assert_eq!(seen, [Gesture::Tap]);
+}
+
+#[test]
+fn gap_pan_spares_scene() {
+    use crate::frontend::components::touch::{Gesture, LONG_PRESS, Touch, Touched};
+    use iced::touch::{Event as Finger, Finger as Id};
+    let pal = crate::frontend::theme::Palette::default();
+    let chips = Touched::scrolls(nature_chips(&pal));
+    let chip_bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(300.0, 100.0));
+    let scene_bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(1000.0, 1000.0));
+    let mut chip_state = Default::default();
+    let mut scene = Touch::default();
+    let mut dispatch = |event: iced::Event, at: iced::Point| -> Option<Gesture> {
+        let cursor = iced::mouse::Cursor::Available(at);
+        let action = iced::widget::canvas::Program::update(
+            &chips,
+            &mut chip_state,
+            &event,
+            chip_bounds,
+            cursor,
+        );
+        let captured =
+            action.is_some_and(|action| action.into_inner().2 == iced::event::Status::Captured);
+        if captured { None } else { scene.gesture(&event, scene_bounds) }
+    };
+    let gap = iced::Point::new(250.0, 50.0);
+    let far = iced::Point::new(250.0, 50.0 + crate::frontend::components::touch::TAP_SLOP * 3.0);
+    let touch = iced::Event::Touch;
+    let mut seen = Vec::new();
+    for (event, at) in [
+        (touch(Finger::FingerPressed { id: Id(0), position: gap }), gap),
+        (touch(Finger::FingerMoved { id: Id(0), position: far }), far),
+        (touch(Finger::FingerLifted { id: Id(0), position: far }), far),
+    ] {
+        seen.extend(dispatch(event, at));
+    }
+    let due = std::time::Instant::now() + LONG_PRESS;
+    seen.extend(dispatch(iced::Event::Window(iced::window::Event::RedrawRequested(due)), far));
+    assert!(!seen.contains(&Gesture::Hold), "{seen:?}");
 }

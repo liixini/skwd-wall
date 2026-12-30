@@ -2,7 +2,7 @@ use iced::Color;
 use paper_widgets::Tones;
 
 use super::shapes::{PLAIN, PlateLook, bead, color, plate, point, tip};
-use crate::domain::strand::{CORNERS, Guide, Rect, zone_top};
+use crate::domain::strand::{CORNERS, Guide, Rect, slide, zone_top};
 use crate::frontend::animation::{eased, lerp, linear};
 use crate::frontend::components::Pen;
 use crate::frontend::strand::labels::{self, plate_width};
@@ -227,8 +227,8 @@ pub fn toolbar<Id: Copy + PartialEq, T: Copy + PartialEq>(
 }
 
 pub fn clamp_plate(at: [f32; 2], width: f32, output: [f32; 2]) -> Rect {
-    let x = at[0].clamp(FRAME.edge, output[0] - FRAME.edge - width);
-    let y = at[1].clamp(FRAME.edge, output[1] - FRAME.edge - PLATE.height);
+    let x = slide(at[0], width, output[0], FRAME.edge);
+    let y = slide(at[1], PLATE.height, output[1], FRAME.edge);
     Rect::new(x, y, width, PLATE.height)
 }
 
@@ -240,7 +240,7 @@ pub fn under(rect: Rect, width: f32, output: [f32; 2]) -> Rect {
     if y < FRAME.edge {
         y = rect.y + FRAME.readout_gap;
     }
-    let x = (rect.x + rect.w / 2.0 - width / 2.0).clamp(FRAME.edge, output[0] - FRAME.edge - width);
+    let x = slide(rect.x + rect.w / 2.0 - width / 2.0, width, output[0], FRAME.edge);
     Rect::new(x, y, width, PLATE.height)
 }
 

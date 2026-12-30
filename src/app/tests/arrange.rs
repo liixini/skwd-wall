@@ -1,6 +1,6 @@
 use super::*;
-use crate::domain::strand::{Rect, zone_top};
-use crate::frontend::arrange::{ArrangeMsg, Pointer, Target};
+use crate::domain::strand::Rect;
+use crate::frontend::arrange::{ArrangeMsg, Object, Pointer, StudioMsg, Target, Zoom};
 
 const VIEWPORT: (f32, f32) = (1280.0, 720.0);
 const TICK: f32 = 1.0 / 60.0;
@@ -12,13 +12,7 @@ fn edit(app: &mut App, message: ArrangeMsg) {
 }
 
 fn settle(app: &mut App) {
-    for _ in 0..SETTLE {
-        crate::app::update::arrange::tick(app, TICK);
-        app.chrome.tick_filter_bar(TICK);
-        if app.panels.arrange.is_none() {
-            return;
-        }
-    }
+    run_frames(app, SETTLE);
 }
 
 fn begin() -> App {
@@ -40,6 +34,8 @@ fn click(app: &mut App, at: [f32; 2]) {
 }
 
 fn drag(app: &mut App, from: [f32; 2], to: [f32; 2]) {
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    let [from, to] = crate::frontend::arrange::tests::held(editor, from, to);
     point(app, Pointer::Press(from));
     for step in 1..=8 {
         let share = step as f32 / 8.0;
@@ -51,12 +47,9 @@ fn drag(app: &mut App, from: [f32; 2], to: [f32; 2]) {
     settle(app);
 }
 
-fn plate(app: &App, id: &str) -> [f32; 2] {
-    let session = app.panels.arrange.as_ref().unwrap();
-    let plates = session.editor.plates();
-    let found = plates.iter().find(|(name, _)| name == id);
-    let names: Vec<&String> = plates.iter().map(|(name, _)| name).collect();
-    found.map_or_else(|| panic!("{id} not in {names:?}"), |(_, rect)| rect.centre())
+fn next_style(app: &mut App, forward: bool) {
+    let glyph = if forward { "]" } else { "[" };
+    key(app, iced::keyboard::Key::Character(glyph.into()), iced::keyboard::Modifiers::empty());
 }
 
 fn rect(app: &App, target: Target) -> Rect {
@@ -70,7 +63,8 @@ fn steps(app: &App) -> Vec<String> {
 }
 
 fn key(app: &mut App, key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) {
-    let _ = update(app, Message::KeyPressed(key, modifiers));
+    let _ = update(app, Message::KeyPressed(key.clone(), modifiers, None));
+    let _ = update(app, Message::KeyReleased(key));
     settle(app);
 }
 
@@ -91,27 +85,13 @@ fn button(app: &App, index: usize) -> (String, [f32; 2]) {
 fn tab_cycles_targets() {
     use iced::keyboard::{Key, Modifiers, key::Named};
     let mut app = begin();
-    for target in Target::ALL.into_iter().chain([Target::Picker]) {
+    for target in Target::ALL.into_iter().skip(1).chain([Target::Picker]) {
         key(&mut app, Key::Named(Named::Tab), Modifiers::empty());
         assert_eq!(app.panels.arrange.as_ref().unwrap().editor.selected(), Some(target));
     }
     key(&mut app, Key::Named(Named::Tab), Modifiers::SHIFT);
     assert_eq!(app.panels.arrange.as_ref().unwrap().editor.selected(), Some(Target::Swatch));
     assert_eq!(steps(&app).len(), 1);
-}
-
-#[test]
-fn entry_waits_for_thread() {
-    let mut app = test_app();
-    app.scene.viewport = VIEWPORT;
-    edit(&mut app, ArrangeMsg::Begin);
-    let centre = rect(&app, Target::Picker).centre();
-    point(&mut app, Pointer::Press(centre));
-    point(&mut app, Pointer::Release(centre));
-    assert!(app.panels.arrange.as_ref().unwrap().editor.selected().is_none());
-    settle(&mut app);
-    click(&mut app, centre);
-    assert_eq!(app.panels.arrange.as_ref().unwrap().editor.selected(), Some(Target::Picker));
 }
 
 #[test]
@@ -123,13 +103,10 @@ fn session_cancels_exactly() {
     edit(&mut app, ArrangeMsg::Begin);
     settle(&mut app);
     select(&mut app, Target::Picker);
-    let next = plate(&app, "tool:Next");
-    click(&mut app, next);
+    next_style(&mut app, true);
     let picker = rect(&app, Target::Picker).centre();
     drag(&mut app, picker, [picker[0] - 90.0, picker[1] - 40.0]);
     assert_ne!(crate::app::update::arrange::snapshot(&app), before);
-    key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
-    assert!(app.panels.arrange.as_ref().unwrap().editor.selected().is_none());
     key(&mut app, Key::Named(Named::Escape), Modifiers::empty());
     assert!(app.panels.arrange.is_none());
     assert_eq!(crate::app::update::arrange::snapshot(&app), before);
@@ -143,17 +120,15 @@ fn done_persists_draft() {
     app.config.persist();
     edit(&mut app, ArrangeMsg::Begin);
     settle(&mut app);
-    let saved = std::fs::read(&app.config.config_path).unwrap();
+    let saved = std::fs::read(&app.config.path).unwrap();
     select(&mut app, Target::Picker);
-    let next = plate(&app, "tool:Next");
-    click(&mut app, next);
+    next_style(&mut app, true);
     let mode = app.config.str_path(skwd_config::keys::selector::DISPLAY_MODE);
-    assert_eq!(std::fs::read(&app.config.config_path).unwrap(), saved);
-    let done = plate(&app, "done");
-    click(&mut app, done);
+    assert_eq!(std::fs::read(&app.config.path).unwrap(), saved);
+    edit(&mut app, ArrangeMsg::Done);
+    settle(&mut app);
     assert!(app.panels.arrange.is_none());
-    let written: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let written: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(
         skwd_config::get(&written, skwd_config::keys::selector::DISPLAY_MODE),
         Some(&json!(mode))
@@ -186,7 +161,8 @@ fn drag_records_once() {
 #[test]
 fn frame_follows_springs() {
     let mut app = begin();
-    let from = rect(&app, Target::Picker).centre();
+    let picker = rect(&app, Target::Picker);
+    let from = [picker.x + 1.0, picker.centre()[1]];
     point(&mut app, Pointer::Press(from));
     point(&mut app, Pointer::Move([from[0] - 200.0, from[1]]));
     crate::app::update::arrange::tick(&mut app, TICK);
@@ -254,11 +230,12 @@ fn reorder_noop_keeps_history() {
 }
 
 #[test]
-fn thread_hides_buttons() {
+fn off_bar_hides_buttons() {
+    use iced::keyboard::{Key, Modifiers};
     let mut app = begin();
     select(&mut app, Target::Bar);
     let (id, at) = button(&app, 1);
-    let below = [at[0], zone_top(VIEWPORT.1) + 30.0];
+    let below = [at[0], at[1] + 200.0];
     point(&mut app, Pointer::Press(at));
     point(&mut app, Pointer::Move([at[0], at[1] + 40.0]));
     point(&mut app, Pointer::Move(below));
@@ -268,189 +245,20 @@ fn thread_hides_buttons() {
     }
     assert!(app.config.filter_bar_hidden_buttons().contains(&id));
     assert_eq!(steps(&app).last().map(String::as_str), Some("arrange-step-button"));
-    let undo = plate(&app, "undo");
-    click(&mut app, undo);
+    key(&mut app, Key::Character("z".into()), Modifiers::CTRL);
     assert!(!app.config.filter_bar_hidden_buttons().contains(&id));
 }
 
 #[test]
-fn bead_click_shows_button() {
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::filter_bar::SHOW_RANDOM, json!(false));
-    app.scene.viewport = VIEWPORT;
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    let tools = plate(&app, "family:3");
-    point(&mut app, Pointer::Move(tools));
-    settle(&mut app);
-    let bead = plate(&app, "bead:random");
-    click(&mut app, bead);
-    assert!(app.config.filter_show("random"));
-    assert_eq!(steps(&app).last().map(String::as_str), Some("arrange-step-button"));
-    assert_eq!(app.panels.arrange.as_ref().unwrap().editor.selected(), Some(Target::Bar));
-}
-
-#[test]
-fn studio_shelf_persists() {
-    use crate::infrastructure::config::Config;
-    use skwd_config::keys::filter_bar;
-
-    for (id, path) in
-        [("colour-studio", filter_bar::SHOW_COLOUR_STUDIO), ("widgets", filter_bar::SHOW_WIDGETS)]
-    {
-        let mut app = begin();
-        let tools = plate(&app, "family:3");
-        point(&mut app, Pointer::Move(tools));
-        settle(&mut app);
-        let bead = plate(&app, &format!("bead:{id}"));
-        click(&mut app, bead);
-        assert!(app.config.flag_default_config(path));
-        edit(&mut app, ArrangeMsg::Done);
-        let mut reopened = Config::from_data(json!({}));
-        reopened.config_path.clone_from(&app.config.config_path);
-        assert!(reopened.reload());
-        assert!(reopened.flag_default_config(path));
-    }
-}
-
-#[test]
-fn legacy_colours_restore_one() {
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::filter_bar::SHOW_COLORS, json!(false));
-    app.scene.viewport = VIEWPORT;
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    let colours = plate(&app, "family:2");
-    point(&mut app, Pointer::Move(colours));
-    settle(&mut app);
-    let bead = plate(&app, "bead:color:0");
-    click(&mut app, bead);
-    assert!(app.config.filter_show("colors"));
-    let hidden = app.config.filter_bar_hidden_buttons();
-    assert!(!hidden.iter().any(|id| id == "color:0"));
-    assert_eq!(hidden.len(), 12);
-}
-
-#[test]
-fn layout_plates_cycle_mode() {
+fn style_keys_cycle_mode() {
     let mut app = begin();
     let start = app.scene.mode;
     select(&mut app, Target::Picker);
-    let next = plate(&app, "tool:Next");
-    click(&mut app, next);
+    next_style(&mut app, true);
     assert_ne!(app.scene.mode, start);
-    let previous = plate(&app, "tool:Prev");
-    click(&mut app, previous);
+    next_style(&mut app, false);
     assert_eq!(app.scene.mode, start);
     assert_eq!(steps(&app).len(), 3);
-}
-
-#[test]
-fn spacing_plate_cycles() {
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("wall"));
-    app.scene.viewport = VIEWPORT;
-    app.apply_layout();
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    select(&mut app, Target::Picker);
-    let key = crate::app::update::arrange::spacing_key(app.scene.mode);
-    let before = app.config.num_path(key);
-    let spacing = plate(&app, "tool:Spacing");
-    click(&mut app, spacing);
-    assert_ne!(app.config.num_path(key), before);
-    assert_eq!(steps(&app).last().map(String::as_str), Some("arrange-step-style"));
-}
-
-#[test]
-fn corners_plate_sets_shared() {
-    use skwd_config::corners::{CornerStyle, GRID};
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("wall"));
-    app.config.set_key(GRID.style, json!("chamfered"));
-    app.config.set_key(GRID.same, json!(false));
-    app.config.set_key(GRID.values[2], json!(40));
-    let kept = app.config.corners(&GRID).values;
-    app.scene.viewport = VIEWPORT;
-    app.apply_layout();
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    select(&mut app, Target::Picker);
-    let corners = plate(&app, "tool:Corners");
-    let mut seen = Vec::new();
-    for _ in 0..3 {
-        click(&mut app, corners);
-        let now = app.config.corners(&GRID);
-        assert!(now.same);
-        assert_eq!(now.values, kept);
-        seen.push((now.style, now.all));
-    }
-    assert_eq!(
-        seen,
-        [
-            (CornerStyle::Chamfered, 12.0),
-            (CornerStyle::Chamfered, 28.0),
-            (CornerStyle::Straight, 0.0)
-        ]
-    );
-    click(&mut app, corners);
-    assert_eq!(app.config.corners(&GRID).style, CornerStyle::Round);
-}
-
-#[test]
-fn corners_plate_cuts() {
-    use skwd_config::corners::{CornerStyle, GRID};
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("wall"));
-    app.config.set_key(GRID.style, json!("straight"));
-    app.scene.viewport = VIEWPORT;
-    app.apply_layout();
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    select(&mut app, Target::Picker);
-    let corners = plate(&app, "tool:Corners");
-    let seen: Vec<_> = (0..5)
-        .map(|_| {
-            click(&mut app, corners);
-            let now = app.config.corners(&GRID);
-            (now.style, now.all)
-        })
-        .collect();
-    assert_eq!(
-        seen,
-        [
-            (CornerStyle::Round, 12.0),
-            (CornerStyle::Round, 28.0),
-            (CornerStyle::Chamfered, 12.0),
-            (CornerStyle::Chamfered, 28.0),
-            (CornerStyle::Straight, 0.0)
-        ]
-    );
-}
-
-#[test]
-fn corners_plate_each() {
-    use crate::frontend::arrange::CornerStep;
-    use skwd_config::corners::GRID;
-    let mut app = test_app();
-    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("wall"));
-    app.config.set_key(GRID.style, json!("chamfered"));
-    app.config.set_key(GRID.same, json!(false));
-    app.config.set_key(GRID.values[2], json!(40));
-    let kept = app.config.corners(&GRID).values;
-    app.scene.viewport = VIEWPORT;
-    app.apply_layout();
-    edit(&mut app, ArrangeMsg::Begin);
-    settle(&mut app);
-    select(&mut app, Target::Picker);
-    let shown = |app: &App| app.panels.arrange.as_ref().unwrap().editor.board.style.corners;
-    assert_eq!(shown(&app), Some(CornerStep::Each));
-    let corners = plate(&app, "tool:Corners");
-    click(&mut app, corners);
-    assert!(matches!(shown(&app), Some(CornerStep::Step(_))));
-    let now = app.config.corners(&GRID);
-    assert!(now.same);
-    assert_eq!(now.values, kept);
 }
 
 #[test]
@@ -467,6 +275,7 @@ fn picker_keeps_bar_fixed() {
 #[test]
 fn reset_keeps_other_object() {
     let mut app = begin();
+    app.config.set_key(skwd_config::keys::selector::SLICE_HEIGHT, json!(300));
     let search = rect(&app, Target::Search);
     let from = search.centre();
     drag(&mut app, from, [from[0] - 90.0, from[1] + 70.0]);
@@ -474,10 +283,11 @@ fn reset_keeps_other_object() {
     drag(&mut app, from, [from[0] + 50.0, from[1] + 30.0]);
     let picker = rect(&app, Target::Picker);
     select(&mut app, Target::Search);
-    let reset = plate(&app, "tool:Reset");
-    click(&mut app, reset);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Reset));
+    settle(&mut app);
     assert_eq!(rect(&app, Target::Search), search);
     assert_eq!(rect(&app, Target::Picker), picker);
+    assert_eq!(app.config.num_path(skwd_config::keys::selector::SLICE_HEIGHT), 300.0);
     assert_eq!(steps(&app).last().map(String::as_str), Some("arrange-step-reset"));
 }
 
@@ -502,9 +312,6 @@ fn exit_cancels_session() {
     drag(&mut app, from, [from[0] - 50.0, from[1] + 50.0]);
     let _ = update(&mut app, Message::Exit);
     settle(&mut app);
-    assert!(app.panels.arrange.as_ref().unwrap().editor.selected().is_none());
-    let _ = update(&mut app, Message::Exit);
-    settle(&mut app);
     assert!(app.panels.arrange.is_none());
     assert_eq!(crate::app::update::arrange::snapshot(&app), before);
 }
@@ -514,8 +321,138 @@ fn state_lists_plates() {
     let app = begin();
     let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
     let plates = state["arrange"]["plates"].as_array().unwrap();
-    for id in ["done", "cancel", "preview"] {
-        assert!(plates.iter().any(|plate| plate["id"] == id), "{id}");
+    let listed = app.panels.arrange.as_ref().unwrap().editor.plates();
+    assert_eq!(plates.len(), listed.len());
+    for (id, _) in listed {
+        assert!(plates.iter().any(|plate| plate["id"] == id.as_str()), "{id}");
     }
     assert_eq!(state["arrange"]["ready"], json!(true));
+}
+
+#[test]
+fn plates_on_screen() {
+    let mut app = test_app();
+    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("wall"));
+    app.scene.viewport = VIEWPORT;
+    app.apply_layout();
+    edit(&mut app, ArrangeMsg::Begin);
+    settle(&mut app);
+    select(&mut app, Target::Picker);
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    let frame = editor.framed().expect("frame");
+    let scale = app.config.ui_scale();
+    let stage = crate::frontend::arrange::stage([VIEWPORT.0, VIEWPORT.1], &editor.studio, scale);
+    let top = stage.at[1];
+    let drawn = |at: [f32; 2]| [stage.at[0] + at[0] * stage.zoom, top + at[1] * stage.zoom];
+    let corners = [[frame.x, frame.y], [frame.right(), frame.bottom()]].map(drawn);
+    let gems: Vec<[f32; 2]> = editor
+        .plates()
+        .into_iter()
+        .filter(|(id, _)| id.starts_with("gem:"))
+        .map(|(_, rect)| rect.centre())
+        .collect();
+    assert!(!gems.is_empty(), "no gems");
+    for corner in corners {
+        let near =
+            |gem: &[f32; 2]| (gem[0] - corner[0]).abs() < 0.5 && (gem[1] - corner[1]).abs() < 0.5;
+        assert!(gems.iter().any(near), "{corner:?} not in {gems:?}");
+    }
+}
+
+#[test]
+fn held_escape_closes_once() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut app = begin();
+    select(&mut app, Target::Picker);
+    let press = || Message::KeyPressed(Key::Named(Named::Escape), Modifiers::empty(), None);
+    let _ = update(&mut app, press());
+    let steps = app.panels.arrange.as_ref().map(|session| session.history.entries().len());
+    let _ = update(&mut app, press());
+    let session = app.panels.arrange.as_ref().expect("editor closing");
+    assert_eq!(session.closing, Some(crate::app::state::arrange::Closing::Cancelled));
+    assert_eq!(Some(session.history.entries().len()), steps);
+}
+
+#[test]
+fn escape_closes_selected() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut app = begin();
+    select(&mut app, Target::Picker);
+    assert!(app.panels.arrange.as_ref().unwrap().editor.selected().is_some());
+    let _ =
+        update(&mut app, Message::KeyPressed(Key::Named(Named::Escape), Modifiers::empty(), None));
+    let session = app.panels.arrange.as_ref().expect("editor closing");
+    assert_eq!(session.closing, Some(crate::app::state::arrange::Closing::Cancelled));
+}
+
+#[test]
+fn lighthouse_pins_bar() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut app = test_app();
+    app.config.set_key(skwd_config::keys::selector::DISPLAY_MODE, json!("lighthouse"));
+    app.scene.viewport = VIEWPORT;
+    app.apply_layout();
+    edit(&mut app, ArrangeMsg::Begin);
+    settle(&mut app);
+    while app.panels.arrange.as_ref().unwrap().editor.selected() != Some(Target::Bar) {
+        key(&mut app, Key::Named(Named::Tab), Modifiers::empty());
+    }
+    let bar = rect(&app, Target::Bar);
+    let from = bar.centre();
+    drag(&mut app, from, [from[0] - 120.0, from[1] - 60.0]);
+    assert_eq!(rect(&app, Target::Bar), bar);
+    assert!(app.config.filter_bar_position().is_none());
+    assert_eq!(steps(&app), ["arrange-step-start"]);
+    let (_, at) = button(&app, 0);
+    drag(&mut app, at, [at[0] + 40.0, at[1] - 200.0]);
+    assert!(app.chrome.bar.reorder.is_none());
+    assert!(app.config.filter_bar_hidden_buttons().is_empty());
+}
+
+#[test]
+fn cancel_counts_changes() {
+    let mut app = begin();
+    let before = crate::app::update::arrange::snapshot(&app);
+    assert_eq!(app.panels.arrange.as_ref().unwrap().changes, 0);
+    let from = rect(&app, Target::Search).centre();
+    drag(&mut app, from, [from[0] - 60.0, from[1] + 40.0]);
+    assert!(app.panels.arrange.as_ref().unwrap().changes > 0);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Cancel));
+    settle(&mut app);
+    assert!(app.panels.arrange.is_none());
+    assert_eq!(crate::app::update::arrange::snapshot(&app), before);
+}
+
+#[test]
+fn object_buttons_select() {
+    let mut app = begin();
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Object(Object::Bar)));
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    assert_eq!(editor.selected(), Some(Target::Bar));
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Object(Object::Transitions)));
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    assert_eq!(editor.selected(), None);
+    assert_eq!(editor.studio.object, Object::Transitions);
+}
+
+#[test]
+fn zoom_follows_stage() {
+    let mut app = begin();
+    let fitted = app.panels.arrange.as_ref().unwrap().editor.zoom;
+    assert!(fitted < 1.0);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Panel));
+    let wider = app.panels.arrange.as_ref().unwrap().editor.zoom;
+    assert!(wider > fitted);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Zoom(Zoom::Full)));
+    assert_eq!(app.panels.arrange.as_ref().unwrap().editor.zoom, 1.0);
+}
+
+#[test]
+fn play_replays_opening() {
+    let mut app = begin();
+    assert!(app.scene.open_fade_settled());
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Play));
+    assert!(!app.scene.open_fade_settled() || app.scene.open_fade_ms() <= 0.0);
+    settle(&mut app);
+    assert!(app.scene.open_fade_settled());
 }

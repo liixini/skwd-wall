@@ -9,7 +9,17 @@ const INVALID_LINK: &str = "invalid Workshop link";
 
 pub fn open_workshop_link(link: &WorkshopLink) -> Result<(), String> {
     let url = workshop_url(link).ok_or_else(|| INVALID_LINK.to_owned())?;
-    let status = std::process::Command::new(OPEN_COMMAND)
+    open_link(&url)
+}
+
+pub fn open_link(url: &str) -> Result<(), String> {
+    if crate::infrastructure::handoff::intercepted(
+        crate::infrastructure::handoff::Handoff::OpenLink,
+    ) {
+        return Err(crate::infrastructure::handoff::INTERCEPTED.to_owned());
+    }
+    let mut opener = std::process::Command::new(OPEN_COMMAND);
+    let status = crate::infrastructure::own_env::restore(&mut opener)
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

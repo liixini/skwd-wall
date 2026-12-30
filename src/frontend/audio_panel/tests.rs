@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::audio_panel::{AudioMon, AudioPanel, label_for};
+use super::panel::{AudioMon, AudioPanel, label_for};
 
 fn panel() -> AudioPanel {
     let mut out = AudioPanel::new();
@@ -68,7 +68,7 @@ fn playing_requires_audio_channel() {
 
 #[test]
 fn uses_folio_index_shell() {
-    let source = include_str!("audio_panel.rs");
+    let source = include_str!("panel.rs");
     assert!(source.contains("crate::frontend::ui::folio_index_shell("));
     assert!(source.contains("folio_rule(palette)"));
     assert!(!source.contains("with_alpha(palette.background, 0.9)"));

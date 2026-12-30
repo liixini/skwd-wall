@@ -1,0 +1,17 @@
+{
+  "we_id": "2057951800",
+  "properties": [
+    {"name": "heading", "label": "Rain and light", "kind": "title", "order": 1},
+    {"name": "about", "label": "Changes show on the wallpaper at once.", "kind": "text", "alert": "info", "order": 2},
+    {"name": "weather", "label": "Weather", "kind": "group", "open": true, "order": 3},
+    {"name": "rain", "label": "Rain", "kind": "bool", "value": true, "default": true, "order": 4},
+    {"name": "density", "label": "Rain density", "kind": "slider", "value": 0.6, "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01, "overridden": true, "order": 5},
+    {"name": "tint", "label": "Lantern colour", "kind": "color", "value": "1 0.6 0.2", "default": "1 1 1", "overridden": true, "order": 6},
+    {"name": "season", "label": "Season", "kind": "combo", "value": 1, "default": 0, "options": [{"label": "Spring", "value": 0}, {"label": "Autumn", "value": 1}, {"label": "Winter", "value": 2}], "order": 7},
+    {"name": "weather_end", "kind": "groupend", "order": 8},
+    {"name": "rule", "kind": "divider", "order": 9},
+    {"name": "caption", "label": "Caption", "kind": "textinput", "value": "Harbour lights", "default": "", "order": 10},
+    {"name": "poster", "label": "Poster", "kind": "scenetexture", "value": "", "default": "", "order": 11},
+    {"name": "launcher", "label": "Launcher", "kind": "usershortcut", "value": "", "default": "", "order": 12}
+  ]
+}

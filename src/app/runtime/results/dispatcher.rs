@@ -1,19 +1,27 @@
-use crate::contracts::daemon::ActivityCompletion;
+use crate::contracts::daemon::{ActivityCompletion, AppThemeTarget, AppThemeWrite, AppThemesReply};
 use log::warn;
 use serde_json::Value;
 
 const REMOVE_ERROR: &str = "card-back-remove-error";
 const OUTDOOR_ACTION_ERROR: &str = "settings-outdoors-action-error";
+const FORGET_FAILED: &str = "settings-displays-forget-failed";
+const FORGET_MISSING: &str = "settings-displays-forget-missing";
+const PLAYLIST_FAILED: &str = "status-playlist-failed";
 const LOCKSCREEN_MISMATCH: &str = "Mismatched lockscreen result";
 
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::constants::DAEMON_LOST;
+use crate::app::runtime::APPLY_FAILED;
+use crate::app::{App, LibraryLoad, Pending};
 
 impl App {
     fn error_toast(&mut self, key: &str, error: &str) {
         self.show_toast(crate::i18n::tr_args!(key, error => error));
         self.scene.touch();
         self.retick();
+    }
+
+    fn refresh_outputs(&mut self) {
+        self.call_tracked(wall_proto::rpc::WALL_OUTPUTS, serde_json::json!({}), Pending::Outputs);
     }
 
     fn removal_error(&mut self, unsubscribe: bool, error: &str) {
@@ -52,13 +60,49 @@ impl App {
     }
 
     fn app_theme_error(&mut self, kind: &Pending, error: &str) {
-        if matches!(kind, Pending::AppThemes) {
+        if matches!(kind, Pending::AppThemes)
+            || self.call_tracked("theme.apps", serde_json::json!({}), Pending::AppThemes) == 0
+        {
             self.daemon.app_themes = None;
-        } else {
-            self.call_tracked("theme.apps", serde_json::json!({}), Pending::AppThemes);
         }
         self.show_toast(crate::i18n::tr_args!("settings-app-themes-error", error => error));
-        self.invalidate_settings();
+        crate::app::helpers::resume_app_theme_writes(self);
+        self.retick();
+    }
+
+    pub(in crate::app) fn adopt_app_themes(&mut self, reply: AppThemesReply) {
+        if reply.in_progress {
+            self.daemon.app_theme_write = reply.writing().cloned();
+            self.call_tracked(
+                wall_proto::rpc::THEME_APPS,
+                serde_json::json!({}),
+                Pending::AppThemes,
+            );
+            return;
+        }
+        self.adopt_external_config();
+        let awaited = self.daemon.app_theme_write.clone();
+        let outcome = awaited.as_ref().and_then(|target| reply.write(target)).cloned();
+        self.daemon.app_themes = Some(reply.result);
+        match outcome {
+            Some(AppThemeWrite::Writing) => {
+                if let Some(AppThemeTarget::App(id)) = &awaited
+                    && let Some(entry) = self
+                        .daemon
+                        .app_themes
+                        .as_mut()
+                        .and_then(|result| result.apps.iter_mut().find(|entry| entry.id == *id))
+                {
+                    crate::app::helpers::mark_app_busy(entry);
+                }
+            }
+            Some(AppThemeWrite::Failed(error)) => {
+                self.daemon.app_theme_write = None;
+                self.app_theme_error(&Pending::AppThemeSet, &wall_proto::redact_sensitive(&error));
+            }
+            _ => self.daemon.app_theme_write = None,
+        }
+        crate::app::helpers::resume_app_theme_writes(self);
         self.retick();
     }
 
@@ -73,6 +117,10 @@ impl App {
                 self.daemon.library_load = LibraryLoad::Failed(err);
                 self.scene.touch();
                 self.retick();
+            }
+            Pending::ForgetMonitor => {
+                self.error_toast(FORGET_FAILED, &err);
+                self.refresh_outputs();
             }
             Pending::WidgetScene => crate::app::update::strand::failed(self, &err),
             Pending::Weather => self.weather_rpc_error(),
@@ -96,19 +144,30 @@ impl App {
                 if matches!(kind, Pending::DrawingAction) {
                     self.request_drawing_status();
                 }
-                self.invalidate_settings();
                 self.retick();
             }
-            Pending::DrawingCardAction { key, enabled } => {
+            Pending::TransitionPin { .. } => {
                 self.show_toast(
-                    crate::i18n::tr_args!(crate::app::constants::DRAWING_CARD_FAILED, error => err),
+                    crate::i18n::tr_args!(crate::app::constants::TRANSITION_PIN_FAILED, error => err),
                 );
-                if enabled && self.flipped_drawing_key() == Some(key.as_str()) {
-                    self.scene
-                        .set_card_drawing(&key, crate::frontend::scene::DrawingCardState::Draw);
-                    self.retick();
-                }
                 self.request_drawing_status();
+            }
+            Pending::TransitionText => {
+                self.show_toast(
+                    crate::i18n::tr_args!(crate::app::constants::TRANSITION_TEXT_FAILED, error => err),
+                );
+                self.request_drawing_status();
+            }
+            Pending::TransitionPlan { key } => {
+                warn!("transition: plan for {key} failed: {err}");
+                self.adopt_plan(key, None);
+            }
+            Pending::TransitionPair { generation } => {
+                self.panels.transition_preview.pair.adopt(generation, None);
+            }
+            Pending::DrawingCoverage => {
+                warn!("drawing: coverage failed: {err}");
+                self.adopt_coverage(crate::frontend::settings::Counted::Unavailable);
             }
             Pending::Status => {
                 self.daemon.steam_client_available = None;
@@ -139,6 +198,16 @@ impl App {
             Pending::AudioPause => {
                 self.error_toast("audio-playback-error", &err);
             }
+            Pending::PlWrite
+            | Pending::PlList
+            | Pending::PlMembers
+            | Pending::CardPickerList
+            | Pending::CardPickerMembers
+            | Pending::CardPickerCreate => self.error_toast(PLAYLIST_FAILED, &err),
+            Pending::PlRestoreList | Pending::PlRestoreMembers { .. } => {
+                warn!("playlists: restore failed: {err}");
+                self.library_session.restore = None;
+            }
             Pending::Studio { key, schemes, .. } => {
                 crate::app::update::colour_studio::failed(self, &key, schemes, &err);
             }
@@ -154,6 +223,9 @@ impl App {
                 {
                     eff.fail_request(&err);
                 }
+            }
+            Pending::CropCopy { editor } => {
+                self.on_crop_copy(editor, Err(err));
             }
             Pending::EffectsCommit { .. } => {
                 if let Some(eff) = self.panels.effects.as_mut() {
@@ -217,6 +289,11 @@ impl App {
                     self.retick();
                 }
             }
+            Pending::ScenePresets { we_id } => {
+                if self.panels.scene_properties.as_ref().is_some_and(|panel| panel.we_id == we_id) {
+                    self.on_scene_properties_error(&err);
+                }
+            }
             Pending::SceneProperties { we_id, revision, .. } => {
                 if self
                     .panels
@@ -233,7 +310,19 @@ impl App {
             Pending::ActivityApply { token } => {
                 self.complete_activity_request(&token, ActivityCompletion::Failed(err));
             }
+            Pending::Apply { .. } => self.apply_failed(APPLY_FAILED, &err),
+            Pending::LighthouseApply { .. } => crate::app::helpers::lighthouse::failed(self, &err),
+            Pending::LighthouseMirror => {
+                crate::app::helpers::lighthouse::refused(self);
+                self.retick();
+            }
             Pending::ArrangeOutputs => crate::app::update::arrange::inventory::failed(self, err),
+            Pending::BugReport => self.show_toast(crate::i18n::tr("status-bug-report-failed")),
+            Pending::Write => {
+                self.show_toast(crate::i18n::tr(DAEMON_LOST));
+                self.scene.touch();
+                self.retick();
+            }
             _ => {}
         }
     }
@@ -407,6 +496,16 @@ impl App {
                     crate::infrastructure::rpc_results::decode_outputs,
                 ),
             ),
+            Pending::RandomDealt => {
+                let _ = crate::app::update::apply_drawn(
+                    self,
+                    &decoded!(
+                        wall_proto::rpc::WALL_RANDOM_DEALT,
+                        result,
+                        crate::infrastructure::rpc_results::decode_random_dealt,
+                    ),
+                );
+            }
             Pending::Outputs => self.on_outputs(decoded!(
                 "wall.outputs",
                 result,
@@ -434,21 +533,24 @@ impl App {
                 );
                 self.on_activity_apply_response(&token, &result);
             }
+            Pending::LighthouseApply { .. } => crate::app::helpers::lighthouse::applied(
+                self,
+                crate::app::helpers::lighthouse::Signal::Reply,
+            ),
+            Pending::Apply { .. }
+            | Pending::LighthouseMirror
+            | Pending::PlWrite
+            | Pending::Write => {}
             Pending::DemoOutputs => self.on_demo_outputs(decoded!(
                 wall_proto::rpc::WALL_OUTPUTS,
                 result,
                 crate::infrastructure::rpc_results::decode_outputs,
             )),
-            Pending::AppThemes | Pending::AppThemeSet => {
-                self.adopt_external_config();
-                self.daemon.app_themes = Some(decoded!(
-                    "theme.apps",
-                    result,
-                    crate::infrastructure::rpc_results::decode_app_themes,
-                ));
-                self.invalidate_settings();
-                self.retick();
-            }
+            Pending::AppThemes | Pending::AppThemeSet => self.adopt_app_themes(decoded!(
+                "theme.apps",
+                result,
+                crate::infrastructure::rpc_results::decode_app_themes,
+            )),
             Pending::LockScreenSet { target, enabled, .. } => {
                 let (actual_target, actual_enabled) = decoded!(
                     wall_proto::rpc::LOCKSCREEN_SET,
@@ -465,7 +567,6 @@ impl App {
                 } else {
                     "settings-lockscreens-disabled"
                 }));
-                self.invalidate_settings();
                 self.retick();
             }
             Pending::ThemeBackends => self.on_theme_backends(decoded!(
@@ -473,6 +574,17 @@ impl App {
                 result,
                 crate::infrastructure::rpc_results::decode_theme_backends,
             )),
+            Pending::ForgetMonitor => {
+                let forgotten = decoded!(
+                    wall_proto::rpc::WALL_FORGET_MONITOR,
+                    result,
+                    crate::infrastructure::rpc_results::decode_forgotten,
+                );
+                if !forgotten {
+                    self.show_toast(crate::i18n::tr(FORGET_MISSING));
+                }
+                self.refresh_outputs();
+            }
             Pending::AudioPause => {
                 self.call_tracked("wall.outputs", serde_json::json!({}), Pending::AudioOutputs);
                 if self.panels.effects.is_some() {
@@ -484,6 +596,14 @@ impl App {
                 result,
                 crate::infrastructure::rpc_results::decode_audio_outputs,
             )),
+            Pending::CropCopy { editor } => {
+                let operation = decoded!(
+                    wall_proto::rpc::EFFECTS_COMMIT,
+                    result,
+                    crate::infrastructure::rpc_results::decode_effect_operation,
+                );
+                self.on_crop_copy(editor, Ok(operation.output));
+            }
             Pending::EffectsCommit { apply } => self.on_effects_commit(
                 decoded!(
                     "effects.commit",
@@ -581,6 +701,19 @@ impl App {
                 result,
                 crate::infrastructure::rpc_results::decode_playlist_members,
             )),
+            Pending::PlRestoreList => self.on_pl_restore_list(decoded!(
+                wall_proto::rpc::PLAYLIST_LIST,
+                result,
+                crate::infrastructure::rpc_results::decode_playlist_list,
+            )),
+            Pending::PlRestoreMembers { id, name } => self.on_pl_restore_members(
+                (id, name),
+                decoded!(
+                    wall_proto::rpc::PLAYLIST_MEMBERS,
+                    result,
+                    crate::infrastructure::rpc_results::decode_playlist_members,
+                ),
+            ),
             Pending::PlOutputs => self.on_pl_outputs(decoded!(
                 "wall.outputs",
                 result,
@@ -647,17 +780,47 @@ impl App {
                     crate::infrastructure::rpc_results::decode_drawing_status,
                 ));
             }
+            Pending::TransitionText => {
+                self.adopt_drawing_status(decoded!(
+                    wall_proto::rpc::TRANSITION_TEXT,
+                    result,
+                    crate::infrastructure::rpc_results::decode_drawing_status,
+                ));
+            }
             Pending::DrawingAction => {
                 self.adopt_external_config();
                 self.request_drawing_status();
             }
-            Pending::DrawingCardAction { .. } => {
-                self.adopt_external_config();
-                self.adopt_drawing_status(decoded!(
-                    wall_proto::rpc::DRAWING_SET_ENABLED,
+            Pending::TransitionPin { key, .. } => self.adopt_plan(
+                key,
+                Some(decoded!(
+                    wall_proto::rpc::TRANSITION_PIN,
                     result,
-                    crate::infrastructure::rpc_results::decode_drawing_status,
-                ));
+                    crate::infrastructure::rpc_results::decode_transition_plan,
+                )),
+            ),
+            Pending::TransitionPlan { key } => self.adopt_plan(
+                key,
+                Some(decoded!(
+                    wall_proto::rpc::TRANSITION_PLAN,
+                    result,
+                    crate::infrastructure::rpc_results::decode_transition_plan,
+                )),
+            ),
+            Pending::TransitionPair { generation } => {
+                let pair = decoded!(
+                    wall_proto::rpc::TRANSITION_PAIR,
+                    result,
+                    crate::infrastructure::rpc_results::decode_transition_pair,
+                );
+                self.panels.transition_preview.pair.adopt(generation, Some(pair));
+            }
+            Pending::DrawingCoverage => {
+                self.adopt_coverage(crate::frontend::settings::Counted::Known(decoded!(
+                    wall_proto::rpc::DRAWING_COVERAGE,
+                    result,
+                    crate::infrastructure::rpc_results::decode_drawing_coverage,
+                )));
             }
             Pending::WeatherPlaylists => self.on_weather_playlists(decoded!(
                 "playlist.list",
@@ -678,6 +841,14 @@ impl App {
                 self.show_toast(crate::i18n::tr(message));
                 self.retick();
             }
+            Pending::ScenePresets { we_id } => self.on_scene_presets(
+                &we_id,
+                decoded!(
+                    wall_proto::rpc::WALL_WE_PRESETS,
+                    result,
+                    crate::infrastructure::rpc_results::decode_scene_presets,
+                ),
+            ),
             Pending::SceneProperties { revision, writes, .. } => self.on_scene_properties(
                 decoded!(
                     "wall.we_properties",

@@ -49,11 +49,11 @@ fn slider_value_mirrors_under_rtl() {
         max: 100.0,
         value: 25.0,
         step: 1.0,
-        pal,
+        look: super::SliderLook::from(&pal),
         on_change: Box::new(|value: f64| value),
         on_release: 0.0,
     };
-    let inset = super::FOLIO_SLIDER_INSET;
+    let inset = super::FOLIO.inset;
     let width = 120.0 + inset * 2.0;
     for value in [0.0f64, 25.0, 50.0, 87.0, 100.0] {
         let fraction = super::slider_fraction(0.0, 100.0, value);

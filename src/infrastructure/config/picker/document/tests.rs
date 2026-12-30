@@ -34,7 +34,7 @@ fn legacy_we_engine_migrates() {
     let mut config = Config::from_data(json!({
         "weRender": {"engine": "compatibility", "native": false, "fps": 30}
     }));
-    config.config_path = path.clone();
+    config.path = path.clone();
 
     assert_eq!(config.str_path(skwd_config::keys::we_render::ENGINE), "native");
     config.persist();
@@ -52,7 +52,7 @@ fn legacy_paper_engine_migrates() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let mut config = Config::from_data(json!({"paper": {"engine": retired}}));
-        config.config_path = path.clone();
+        config.path = path.clone();
 
         config.persist();
 
@@ -73,7 +73,7 @@ fn resolution_presets_migrate() {
             {"label": "4K", "width": 3840, "height": 2160}
         ]}
     }));
-    config.config_path = path.clone();
+    config.path = path.clone();
 
     assert_eq!(config.str_path("filterBar.resolutionPresets.0.from"), "1920x1080");
     assert_eq!(config.str_path("filterBar.resolutionPresets.0.to"), "2559x1439");
@@ -96,7 +96,7 @@ fn awww_engine_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     let mut config = Config::from_data(json!({"paper": {"engine": "awww"}}));
-    config.config_path = path.clone();
+    config.path = path.clone();
 
     config.persist();
 
@@ -117,7 +117,7 @@ fn global_apply_button_migrates_without_overwriting_source_choices() {
                 "unsplash": {"accessKey": "preserved"}
             }
         }));
-        config.config_path = dir.path().join("config.json");
+        config.path = dir.path().join("config.json");
         assert_eq!(config.browser_apply_button(Source::Wallhaven), !previous);
         for source in [Source::Steam, Source::Unsplash, Source::Pexels, Source::Youtube] {
             assert_eq!(config.browser_apply_button(source), previous);
@@ -125,7 +125,7 @@ fn global_apply_button_migrates_without_overwriting_source_choices() {
         assert!(!config.browser_apply_button(Source::Bing));
         config.persist();
         let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&config.config_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&config.path).unwrap()).unwrap();
         assert!(saved["sources"].get("showApplyButton").is_none());
         assert_eq!(saved["sources"]["unsplash"]["accessKey"], "preserved");
         let reopened = Config::from_data(saved);
@@ -142,7 +142,7 @@ fn legacy_backdrop_blur_splits_into_each_wallpaper_type_on_load_and_save() {
         "overviewBackdropBlurEnabled": false,
         "overviewBackdropBlur": 45
     }}));
-    config.config_path = dir.path().join("config.json");
+    config.path = dir.path().join("config.json");
     for (toggle, radius) in [
         (niri::BACKDROP_BLUR_STATIC, niri::BACKDROP_BLUR_STATIC_RADIUS),
         (niri::BACKDROP_BLUR_VIDEO, niri::BACKDROP_BLUR_VIDEO_RADIUS),
@@ -153,7 +153,7 @@ fn legacy_backdrop_blur_splits_into_each_wallpaper_type_on_load_and_save() {
     }
     config.persist();
     let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&config.config_path).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(&config.path).unwrap()).unwrap();
     assert!(saved["niri"].get("overviewBackdropBlurEnabled").is_none());
     assert!(saved["niri"].get("overviewBackdropBlur").is_none());
     assert_eq!(saved["niri"]["backdropBlurWe"], false);
@@ -170,7 +170,7 @@ fn save_key_keeps_symlink() {
     let link = dir.path().join("config.json");
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let mut config = Config::from_data(json!({}));
-    config.config_path = link.clone();
+    config.path = link.clone();
 
     config.save_key(skwd_config::keys::launch::ANIMATION, json!("slide"));
     config.save_key(skwd_config::keys::launch::ANIMATION, json!("fade"));
@@ -198,8 +198,8 @@ fn persist_keeps_relative_symlink_into_dotfiles() {
     std::fs::write(dots.join("config.json"), b"{\"launch\":{\"animation\":\"slide\"}}").unwrap();
     let link = home.join("config.json");
     std::os::unix::fs::symlink("../dotfiles/config.json", &link).unwrap();
-    let mut config = Config::from_data(json!({"launch": {"animation": "fade"}}));
-    config.config_path = link.clone();
+    let mut config = Config::open(link.clone(), dir.path().join("picker.json"));
+    config.set_key(skwd_config::keys::launch::ANIMATION, json!("fade"));
 
     config.persist();
 
@@ -207,4 +207,63 @@ fn persist_keeps_relative_symlink_into_dotfiles() {
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dots.join("config.json")).unwrap()).unwrap();
     assert_eq!(saved["launch"]["animation"], "fade");
+}
+
+#[test]
+fn identical_persist_skipped() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::from_data(json!({}));
+    config.path = dir.path().join("config.json");
+    config.save_key(skwd_config::keys::launch::ANIMATION, json!("slide"));
+    let inode = std::fs::metadata(&config.path).unwrap().ino();
+
+    config.save_key(skwd_config::keys::launch::ANIMATION, json!("slide"));
+
+    assert_eq!(std::fs::metadata(&config.path).unwrap().ino(), inode);
+}
+
+#[test]
+fn reload_drops_retired_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let saved = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    std::fs::write(&path, json!({"drawing": {"wallpapers": {"static:a": true}}}).to_string())
+        .unwrap();
+    let mut config = Config::open(path.clone(), dir.path().join("picker.json"));
+
+    config.save_key(skwd_config::keys::drawing::DURATION_MS, json!(7000));
+    assert_eq!(saved()["drawing"]["wallpapers"]["static:a"], true);
+
+    std::fs::write(&path, json!({"drawing": {"durationMs": 7000}}).to_string()).unwrap();
+    assert!(config.reload());
+    config.save_key(skwd_config::keys::drawing::DURATION_MS, json!(8000));
+    assert!(saved()["drawing"].get("wallpapers").is_none());
+    assert_eq!(saved()["drawing"]["durationMs"], 8000);
+}
+
+#[test]
+fn selector_save_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::from_data(json!({}));
+    config.path = dir.path().join("config.json");
+    let before = super::persisted();
+    config.ensure_selector_enabled();
+    config.set_key(skwd_config::keys::launch::ANIMATION, json!("slide"));
+    config.persist();
+    assert_eq!(super::persisted() - before, 1);
+}
+
+#[test]
+fn reload_keeps_power() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, json!({}).to_string()).unwrap();
+    let mut config = Config::open(path.clone(), dir.path().join("picker.json"));
+    config.set_on_battery_power(true);
+    std::fs::write(&path, json!({"launch": {"animation": "slide"}}).to_string()).unwrap();
+    assert!(config.reload());
+    assert!(config.on_battery_power());
 }

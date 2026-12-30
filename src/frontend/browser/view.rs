@@ -8,6 +8,10 @@ use iced::{
 
 use crate::frontend::animation::ease_out_cubic;
 use crate::frontend::theme::Palette;
+use crate::frontend::ui::probe::{
+    ControlTag, Gesture, Press, Pressable, marked, pressable, pressing,
+};
+use crate::frontend::ui::reason;
 use crate::frontend::ui::{
     UI_FONT, end, folio_horizontal_rule, label, logical_padding, mid_text, mirror_x, row, start,
     with_alpha,
@@ -22,6 +26,7 @@ use super::model::{
     PURITY_SKETCHY, Source, SourceAvailability, SourceUnavailableReason, download_phase, fmt_clock,
     fmt_size, progress_label,
 };
+use crate::frontend::components::touch::Touched;
 
 const SHEET_RISE: f32 = 38.0;
 
@@ -155,16 +160,17 @@ fn pill<'a>(label: String, bg: Color, fg: Color, size: f32) -> Element<'a, Messa
 }
 
 fn action_btn(label: &str, msg: Message, accent: Color, fg: Color) -> Element<'_, Message> {
-    button(text(label).size(12))
-        .padding(Padding::from([4.0, 12.0]))
-        .on_press(msg)
-        .style(move |_t, _s| button::Style {
-            background: Some(accent.into()),
-            text_color: fg,
-            border: iced::Border { radius: 0.0.into(), ..Default::default() },
-            ..Default::default()
-        })
-        .into()
+    pressing(
+        button(text(label).size(12)).padding(Padding::from([4.0, 12.0])).style(move |_t, _s| {
+            button::Style {
+                background: Some(accent.into()),
+                text_color: fg,
+                border: iced::Border { radius: 0.0.into(), ..Default::default() },
+                ..Default::default()
+            }
+        }),
+        Some(msg),
+    )
 }
 
 fn source_tabs<'a>(
@@ -210,15 +216,17 @@ fn source_tabs<'a>(
         .width(Length::Fill)
         .height(Length::Fixed(48.0 * scale))
         .padding(Padding::from([7.0 * scale, 5.0 * scale]))
-        .on_press_maybe(
-            (enabled && !selected)
-                .then_some(Message::Update(BrowserMsg::SwitchSource(entry.source))),
-        )
         .style(move |_theme, state| {
             let shown = if selected { button::Status::Active } else { state };
             crate::frontend::ui::folio_button_style(selected, false, pal, shown)
         });
-        tabs = tabs.push(tab);
+        let why = if selected { reason::SELECTED } else { reason::UNAVAILABLE };
+        let switch = Press::when(
+            enabled && !selected,
+            Message::Update(BrowserMsg::SwitchSource(entry.source)),
+            why,
+        );
+        tabs = tabs.push(pressing(tab, switch));
     }
     container(tabs).width(Length::Fill).padding(Padding::from([0.0, 24.0 * scale])).into()
 }
@@ -257,6 +265,36 @@ fn browser_card_action_rects(
 
 fn point_in_rect(rect: Rectangle, x: f32, y: f32) -> bool {
     x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
+}
+
+fn wall_marks(
+    browser: &Browser,
+    render: &crate::frontend::scene::RenderSnapshot,
+    scale: f32,
+) -> Vec<(ControlTag, Rectangle)> {
+    let mut marks = Vec::new();
+    for hit in &render.hits {
+        let Some(item) = browser.session.items.get(hit.index) else {
+            continue;
+        };
+        let face = Rectangle::new(
+            Point::new(hit.cx - hit.hw, hit.cy - hit.hh),
+            Size::new(hit.hw * 2.0, hit.hh * 2.0),
+        );
+        let actions = browser_card_action_rects(hit, scale);
+        let face = Rectangle { height: actions.save.y - face.y, ..face };
+        let presses = [
+            (BrowserMsg::OpenPreview(hit.index), face),
+            (BrowserMsg::Download(item.id.clone()), actions.save),
+            (BrowserMsg::Apply(item.id.clone()), actions.apply),
+        ];
+        for (message, area) in presses {
+            if let Some(tag) = Message::Update(message).control() {
+                marks.push((tag, area));
+            }
+        }
+    }
+    marks
 }
 
 pub(crate) fn browser_card_action_at(
@@ -493,7 +531,7 @@ fn preview_modal<'a>(
             .opacity(anim)
             .into(),
         None => container(
-            canvas(crate::frontend::ui::Spinner { angle: spin, color: pal.primary, size: 64.0 })
+            canvas(crate::frontend::ui::spinner(spin, pal.primary, 64.0))
                 .width(Length::Fixed(84.0))
                 .height(Length::Fixed(84.0)),
         )
@@ -504,16 +542,18 @@ fn preview_modal<'a>(
         .into(),
     };
 
-    let close = button(
-        text("\u{f0156}").size(20.0).font(crate::frontend::ui::NERD_FONT).color(Color::WHITE),
-    )
-    .padding(8)
-    .on_press(Message::Update(BrowserMsg::ClosePreview))
-    .style(|_t, _s| button::Style {
-        background: Some(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 }.into()),
-        border: iced::Border { radius: 0.0.into(), ..Default::default() },
-        ..Default::default()
-    });
+    let close = pressing(
+        button(
+            text("\u{f0156}").size(20.0).font(crate::frontend::ui::NERD_FONT).color(Color::WHITE),
+        )
+        .padding(8)
+        .style(|_t, _s| button::Style {
+            background: Some(Color { r: 1.0, g: 1.0, b: 1.0, a: 0.1 }.into()),
+            border: iced::Border { radius: 0.0.into(), ..Default::default() },
+            ..Default::default()
+        }),
+        Some(Message::Update(BrowserMsg::ClosePreview)),
+    );
 
     let purity_bg = match item.purity.as_str() {
         "sketchy" => PURITY_SKETCHY,
@@ -544,7 +584,8 @@ fn preview_modal<'a>(
                           placeholder: &'static str,
                           on_input: fn(String) -> Message|
               -> Element<'a, Message> {
-            text_input(placeholder, value)
+            let typed = on_input(String::new());
+            let input = text_input(placeholder, value)
                 .on_input(on_input)
                 .size(12)
                 .width(Length::Fixed(62.0))
@@ -560,8 +601,8 @@ fn preview_modal<'a>(
                     placeholder: crate::frontend::ui::with_alpha(Color::WHITE, 0.4),
                     value: Color::WHITE,
                     selection: sel,
-                })
-                .into()
+                });
+            pressable(input, &typed, Gesture::Type)
         };
         let dim = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.55 };
         info = info.push(text(tr("browser-clip")).size(12).color(white));
@@ -584,10 +625,8 @@ fn preview_modal<'a>(
         tr("browser-save").to_string()
     };
     let can_save = !item.downloaded && !item.downloading;
-    let save_btn = button(text(save_label).size(12))
-        .padding(Padding::from([4.0, 14.0]))
-        .on_press_maybe(can_save.then(|| Message::Update(BrowserMsg::Download(item.id.clone()))))
-        .style(move |_t, _s| button::Style {
+    let save_btn = button(text(save_label).size(12)).padding(Padding::from([4.0, 14.0])).style(
+        move |_t, _s| button::Style {
             background: Some(
                 crate::frontend::ui::with_alpha(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.12)
                     .into(),
@@ -595,7 +634,16 @@ fn preview_modal<'a>(
             text_color: white,
             border: iced::Border { radius: 0.0.into(), ..Default::default() },
             ..Default::default()
-        });
+        },
+    );
+    let save_btn = pressing(
+        save_btn,
+        Press::when(
+            can_save,
+            Message::Update(BrowserMsg::Download(item.id.clone())),
+            reason::UNAVAILABLE,
+        ),
+    );
     let apply_btn = action_btn(
         tr("browser-apply"),
         Message::Update(BrowserMsg::Apply(item.id.clone())),
@@ -688,7 +736,7 @@ fn strip_row<'a>(
     let mut content = row![].spacing(8).align_y(Alignment::Center);
     if let Some(angle) = spin {
         content = content.push(
-            canvas(crate::frontend::ui::Spinner { angle, color: pal.primary, size: 12.0 })
+            canvas(crate::frontend::ui::spinner(angle, pal.primary, 12.0))
                 .width(Length::Fixed(14.0))
                 .height(Length::Fixed(14.0)),
         );
@@ -770,9 +818,7 @@ pub fn view<'a>(
     show_apply_button: bool,
     viewport: (f32, f32),
     grid: crate::contracts::picker::BrowserGrid,
-    wall_render: std::sync::Arc<crate::frontend::scene::RenderSnapshot>,
-    wall_uploads: crate::contracts::preview::UploadQueue,
-    wall_pool: std::sync::Arc<crate::contracts::preview::BufPool>,
+    wall_scene: crate::app::scene::BrowserSceneProgram,
     wall_chrome_cache: &'a canvas::Cache,
     entrance: f32,
     spin: f32,
@@ -782,6 +828,7 @@ pub fn view<'a>(
     pal: &'a Palette,
     current_wallpaper_art: Option<&'a str>,
 ) -> Element<'a, Message> {
+    let wall_render = wall_scene.render.clone();
     let filter_w = (282.0 * scale).clamp(238.0, 310.0);
     let filter_inner_w = filter_w - 28.0 * scale;
     let workspace_gap = 14.0 * scale;
@@ -790,14 +837,15 @@ pub fn view<'a>(
     let ease = ease_out_cubic(entrance.clamp(0.0, 1.0));
     let _ = sheet_width;
 
-    let bar = canvas(crate::frontend::ui::BrowserBar {
-        browser: br,
-        pal,
-        scale,
-        compact_width: filter_inner_w,
-    })
-    .width(Length::Fixed(filter_inner_w))
-    .height(Length::Fixed(compact_bar_size.1));
+    let bar =
+        crate::frontend::ui::BrowserBar { browser: br, pal, scale, compact_width: filter_inner_w };
+    let bar_marks = bar.marks();
+    let bar = marked(
+        canvas(Touched::taps(bar))
+            .width(Length::Fixed(filter_inner_w))
+            .height(Length::Fixed(compact_bar_size.1)),
+        bar_marks,
+    );
     let mut filter_column = column![
         label(tr("browser-search-label"), 8.5, scale, with_alpha(pal.surface_text, 0.42 * ease)),
         container(search_box(br, scale, pal))
@@ -850,14 +898,8 @@ pub fn view<'a>(
         })
         .style(move |_| crate::frontend::ui::folio_rail_style(pal));
 
-    let wall_shader: Element<'a, Message> = shader(crate::app::scene::BrowserSceneProgram {
-        render: wall_render.clone(),
-        uploads: wall_uploads,
-        pool: wall_pool,
-    })
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into();
+    let wall_shader: Element<'a, Message> =
+        shader(wall_scene).width(Length::Fill).height(Length::Fill).into();
     let wall_chrome: Element<'a, Message> = canvas(crate::frontend::ui::ChromeCanvas {
         render: wall_render.clone(),
         pal,
@@ -881,6 +923,7 @@ pub fn view<'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
+    let marks = wall_marks(br, &wall_render, scale);
     let card_overlay: Element<'a, Message> = canvas(BrowserCardOverlay {
         browser: br,
         render: wall_render,
@@ -897,11 +940,16 @@ pub fn view<'a>(
         media_overlay,
         wall_chrome,
         card_overlay,
-        canvas(crate::frontend::ui::BrowserWallInputLayer).width(Length::Fill).height(Length::Fill),
+        marked(
+            canvas(Touched::taps(crate::frontend::ui::BrowserWallInputLayer))
+                .width(Length::Fill)
+                .height(Length::Fill),
+            marks,
+        ),
     ];
     let body: Element<'a, Message> = if br.session.loading && br.session.items.is_empty() {
         container(
-            canvas(crate::frontend::ui::Spinner { angle: spin, color: pal.primary, size: 90.0 })
+            canvas(crate::frontend::ui::spinner(spin, pal.primary, 90.0))
                 .width(Length::Fixed(120.0))
                 .height(Length::Fixed(120.0)),
         )
@@ -1057,13 +1105,13 @@ fn search_box<'a>(br: &'a Browser, scale: f32, pal: &'a Palette) -> Element<'a, 
         Source::Youtube => tr("browser-search-youtube"),
         Source::Bing => tr("browser-search-placeholder"),
     };
-    text_input(placeholder, &br.request.query)
+    let input = text_input(placeholder, &br.request.query)
         .font(UI_FONT)
         .on_input(|value| Message::Update(BrowserMsg::SearchInput(value)))
         .on_submit(Message::Update(BrowserMsg::SearchSubmit))
         .padding(6)
         .size(13.0 * scale)
         .width(Length::Fill)
-        .style(move |_t, _s| crate::frontend::ui::ghost_input_style(pal))
-        .into()
+        .style(move |_t, _s| crate::frontend::ui::ghost_input_style(pal));
+    pressable(input, &Message::Update(BrowserMsg::SearchInput(String::new())), Gesture::Type)
 }

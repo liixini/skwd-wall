@@ -1,6 +1,6 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::Row;
 use iced::widget::row::Wrapping;
+use iced::widget::{Container, Row};
 use iced::{Element, Length, Padding};
 
 pub fn rtl() -> bool {
@@ -120,6 +120,17 @@ macro_rules! row {
     };
 }
 pub(crate) use row;
+
+macro_rules! column {
+    ($($x:expr),* $(,)?) => {
+        ::iced::widget::column![$($x),*].align_x($crate::frontend::ui::start())
+    };
+}
+pub(crate) use column;
+
+pub fn container<'a, Message>(content: impl Into<Element<'a, Message>>) -> Container<'a, Message> {
+    iced::widget::container(content).align_x(start())
+}
 
 pub fn ordered<T>(mut items: Vec<T>, rtl: bool) -> Vec<T> {
     if rtl {

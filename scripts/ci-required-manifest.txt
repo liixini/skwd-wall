@@ -2,8 +2,11 @@
 verify.repository
 wall.format
 wall.clippy
+wall.deny
 wall.tests
+wall.gpu-sweeps
 wall.allocations
 wall.python
 wall.unsafe
 wall.release
+wall.lane

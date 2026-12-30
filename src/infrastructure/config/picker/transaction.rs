@@ -1,16 +1,24 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
 use super::Config;
-use super::document::canonicalize_picker_config;
+use super::document::{CONFIG_MODE, canonicalize_picker_config, config_written, take_layout_edits};
+use super::saver::{Job, lock};
 
-const CONFIG_MODE: u32 = 0o600;
 const NO_DOCUMENT: &str = "layout document missing";
 const UNRESOLVED: &str = "layout conflict unresolved";
 
-struct Unresolved;
+pub(super) struct Unresolved;
+
+pub(super) type StudioSave = Arc<Mutex<Option<Result<Committed, LayoutSaveError>>>>;
+
+pub(super) struct Committed {
+    queued: Value,
+    latest: Value,
+}
 
 #[derive(Debug)]
 pub(crate) enum LayoutSaveError {
@@ -25,18 +33,12 @@ impl LayoutSaveError {
 }
 
 impl Config {
-    pub(crate) fn finish_layout(
-        &mut self,
-        original: &Value,
-        commit: bool,
-    ) -> Result<(), LayoutSaveError> {
-        let latest = finish(&self.config_path, original, self.document(), commit)?;
-        self.restore_transient(latest);
-        Ok(())
+    pub(crate) fn finish_layout(&self, original: &Value) {
+        self.queue_layout(original.clone(), self.document().clone());
     }
 
     pub(crate) fn resolve_layout(
-        &mut self,
+        &self,
         original: &Value,
         reviewed: &Value,
         keep_draft: bool,
@@ -44,41 +46,65 @@ impl Config {
         let draft = merge(Some(original), Some(self.document()), Some(reviewed), Some(keep_draft))
             .map_err(|Unresolved| LayoutSaveError::failure(UNRESOLVED))?
             .ok_or_else(|| LayoutSaveError::failure(NO_DOCUMENT))?;
-        let latest = finish(&self.config_path, reviewed, &draft, true)?;
-        self.restore_transient(latest);
+        self.queue_layout(reviewed.clone(), draft);
         Ok(())
+    }
+
+    fn queue_layout(&self, original: Value, draft: Value) {
+        let path = self.path.clone();
+        let queued = self.document().clone();
+        let finished = Arc::clone(&self.writes.studio);
+        let settled = self.writes.settled();
+        self.writer.run(move || {
+            let result =
+                commit(&path, &original, &draft).map(|latest| Committed { queued, latest });
+            *lock(&finished) = Some(result);
+            settled();
+        });
+    }
+
+    pub(crate) fn layout_finished(&mut self) -> Option<Result<(), LayoutSaveError>> {
+        let result = lock(&self.writes.studio).take()?;
+        Some(result.map(|Committed { queued, latest }| {
+            let edited = *self.document() != queued;
+            let current = merge(Some(&queued), Some(self.document()), Some(&latest), Some(true))
+                .ok()
+                .flatten();
+            self.wrote(&latest);
+            self.restore_transient(current.unwrap_or(latest));
+            if self.state.take_legacy(&mut self.data) {
+                self.migrate_state();
+            } else if edited {
+                self.persist();
+            }
+        }))
+    }
+
+    pub(crate) fn drop_layout(&mut self, original: &Value) {
+        self.restore_transient(original.clone());
+        self.reload();
     }
 }
 
-fn finish(
-    path: &Path,
-    original: &Value,
-    draft: &Value,
-    commit: bool,
-) -> Result<Value, LayoutSaveError> {
+fn commit(path: &Path, original: &Value, draft: &Value) -> Result<Value, LayoutSaveError> {
     let mut latest = match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).map_err(LayoutSaveError::failure)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => original.clone(),
         Err(error) => return Err(LayoutSaveError::failure(error)),
     };
     canonicalize_picker_config(&mut latest);
-    if !commit {
-        return Ok(latest);
-    }
+    take_layout_edits(&mut latest);
     latest = merge(Some(original), Some(draft), Some(&latest), None)
         .map_err(|Unresolved| LayoutSaveError::Conflict(Box::new(latest.clone())))?
         .ok_or_else(|| LayoutSaveError::failure(NO_DOCUMENT))?;
     canonicalize_picker_config(&mut latest);
-    let text = serde_json::to_string_pretty(&latest).map_err(LayoutSaveError::failure)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(LayoutSaveError::failure)?;
-    }
-    skwd_config::atomic_write_mode(path, format!("{text}\n").as_bytes(), Some(CONFIG_MODE))
-        .map_err(LayoutSaveError::failure)?;
+    Job::new(path, latest.clone(), CONFIG_MODE, config_written)
+        .settle()
+        .map_err(LayoutSaveError::Failure)?;
     Ok(latest)
 }
 
-fn merge(
+pub(super) fn merge(
     original: Option<&Value>,
     draft: Option<&Value>,
     latest: Option<&Value>,

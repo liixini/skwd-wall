@@ -2,11 +2,12 @@ use crate::contracts::settings::SettingsSource;
 use crate::i18n::tr;
 
 use super::tables::category_label;
-use super::{Control, Place, PlaceSource, Row, Section};
+use super::{ActionId, Control, Place, PlaceSource, Row, Section, SettingsMsg};
 
 const SECTION_MATCH: u32 = 3;
 const INSIDE_WORD_PENALTY: u32 = 6;
 const RESULT_LIMIT: usize = 7;
+const STUDIO: &str = "arrange-title";
 
 #[derive(Debug, Clone)]
 pub struct SettingsSearchResult {
@@ -20,7 +21,7 @@ pub struct SettingsSearchResult {
     pub value: String,
     pub setting: Option<Row>,
     pub home: Option<Section>,
-    pub wake: Option<String>,
+    pub studio: Option<String>,
     pub elsewhere: bool,
     score: u32,
     hidden: bool,
@@ -28,12 +29,20 @@ pub struct SettingsSearchResult {
 
 impl SettingsSearchResult {
     pub fn live(&self) -> Option<&Row> {
-        self.setting.as_ref().filter(|row| self.wake.is_none() && changes_here(&row.control))
+        let here = self.studio.is_none();
+        self.setting.as_ref().filter(|row| here && changes_here(&row.control))
+    }
+
+    pub fn open(&self) -> SettingsMsg {
+        match &self.studio {
+            Some(path) => SettingsMsg::FindInStudio(path.clone()),
+            None => SettingsMsg::OpenSearchResult(self.tab.clone(), self.section, self.row),
+        }
     }
 
     fn move_to(&mut self, place: &Place, section: usize, row: usize) {
         self.tab = place.key.to_string();
-        self.tab_label = place.title.to_string();
+        self.tab_label = super::place_crumb(place.key);
         self.section_title.clone_from(&place.sections[section].title);
         self.section = section;
         self.row = row;
@@ -60,6 +69,9 @@ impl SettingsSearchResult {
 }
 
 fn changes_here(control: &Control) -> bool {
+    if matches!(control, Control::ActionBtn { id: ActionId::PrepareAllDrawings, .. }) {
+        return false;
+    }
     super::tokenable(control)
         || matches!(
             control,
@@ -82,31 +94,49 @@ fn origin_label(section: &Section) -> &'static str {
     category_label(section.id.category)
 }
 
-#[cfg(test)]
-pub fn search_settings(query: &str, source: PlaceSource<'_>) -> Vec<SettingsSearchResult> {
-    search_hits(query, source).shown
+pub struct SearchIndex {
+    places: Vec<Place>,
+    studio: Vec<Studied>,
 }
 
-pub fn search_hits(query: &str, source: PlaceSource<'_>) -> SearchHits {
-    let places = source.places();
-    let mut shown = scan(query, &places, source);
+struct Studied {
+    section: usize,
+    title: String,
+    row: usize,
+    hidden: bool,
+    setting: Row,
+}
+
+pub fn search_index(source: &PlaceSource<'_>) -> SearchIndex {
+    SearchIndex { places: source.places(), studio: studied(source) }
+}
+
+#[cfg(test)]
+pub fn search_settings(query: &str, source: &PlaceSource<'_>) -> Vec<SettingsSearchResult> {
+    search_hits(query, &search_index(source), source).shown
+}
+
+pub fn search_hits(query: &str, index: &SearchIndex, source: &PlaceSource<'_>) -> SearchHits {
+    let mut shown = scan(query, &index.places);
+    shown.extend(studio_hits(query, &index.studio, source.cfg));
+    rank(&mut shown);
     let total = shown.len();
     shown.truncate(RESULT_LIMIT);
     for result in &mut shown {
-        settle(result, &places, source.cfg);
+        settle(result, &index.places, source.cfg);
     }
     SearchHits { shown, total }
 }
 
-pub fn reread_settings(results: &mut Vec<SettingsSearchResult>, source: PlaceSource<'_>) -> bool {
+pub fn reread_settings(results: &mut Vec<SettingsSearchResult>, source: &PlaceSource<'_>) -> bool {
     let places = source.places();
     let before = results.len();
     results.retain_mut(|result| reread(result, &places, source));
     results.len() == before
 }
 
-fn reread(result: &mut SettingsSearchResult, places: &[Place], source: PlaceSource<'_>) -> bool {
-    if result.setting.is_none() {
+fn reread(result: &mut SettingsSearchResult, places: &[Place], source: &PlaceSource<'_>) -> bool {
+    if result.setting.is_none() || result.studio.is_some() {
         return true;
     }
     let shown = places.iter().find_map(|place| {
@@ -115,35 +145,16 @@ fn reread(result: &mut SettingsSearchResult, places: &[Place], source: PlaceSour
             Some((place, at, row))
         })
     });
-    if let Some((place, section, row)) = shown {
-        result.move_to(place, section, row);
-        result.wake = None;
-        result.setting = None;
-        settle(result, places, source.cfg);
-        return true;
-    }
-    let asleep = places
-        .iter()
-        .flat_map(|place| source.asleep(place.key, &place.sections))
-        .find(|asleep| result.same(&asleep.row));
-    let Some(asleep) = asleep else {
+    let Some((place, section, row)) = shown else {
         return false;
     };
-    let Some(landed) = landing(places, asleep.wakes) else {
-        return false;
-    };
-    result.move_to(landed.place, landed.section, landed.row);
-    result.wake = Some(landed.title());
-    result.value = control_value(&asleep.row.control, source.cfg);
-    result.setting = Some(asleep.row);
-    result.home = None;
+    result.move_to(place, section, row);
+    result.setting = None;
+    settle(result, places, source.cfg);
     true
 }
 
 fn settle(result: &mut SettingsSearchResult, places: &[Place], cfg: &dyn SettingsSource) {
-    if result.wake.is_some() {
-        return;
-    }
     let home = places
         .iter()
         .find(|place| place.key == result.tab)
@@ -158,19 +169,19 @@ fn settle(result: &mut SettingsSearchResult, places: &[Place], cfg: &dyn Setting
     result.home = Some(home.clone());
 }
 
-fn scan(query: &str, places: &[Place], source: PlaceSource<'_>) -> Vec<SettingsSearchResult> {
+fn scan(query: &str, places: &[Place]) -> Vec<SettingsSearchResult> {
     let query = normalized(query);
     let terms: Vec<&str> = query.split_whitespace().collect();
     if terms.is_empty() {
         return Vec::new();
     }
-    let cfg = source.cfg;
     let mut results = Vec::new();
     for place in places {
-        let tab_label = place.title;
+        let crumb = super::place_crumb(place.key);
+        let tab_label = crumb.as_str();
         for (section_index, section) in place.sections.iter().enumerate() {
             let tab_text = normalized(&format!("{tab_label} {}", origin_label(section)));
-            if section.rows().next().is_none() {
+            if section.rows().all(|row| matches!(row.control, super::Control::Fold { .. })) {
                 results.extend(page_result(
                     &query,
                     &terms,
@@ -182,6 +193,10 @@ fn scan(query: &str, places: &[Place], source: PlaceSource<'_>) -> Vec<SettingsS
                 continue;
             }
             for (row, setting) in section.rows().enumerate() {
+                let opens = matches!(setting.control, super::Control::Fold { .. });
+                if opens || setting.look.cell == super::Cell::Beside && place.paged() {
+                    continue;
+                }
                 let spot = Spot {
                     tab: place.key,
                     tab_label,
@@ -190,31 +205,78 @@ fn scan(query: &str, places: &[Place], source: PlaceSource<'_>) -> Vec<SettingsS
                     section_title: &section.title,
                     row,
                     hidden: section.say.parks(row).is_some(),
-                    wake: None,
                 };
-                results.extend(row_result(&query, &terms, &spot, setting, cfg));
+                results.extend(row_result(&query, &terms, &spot, setting));
             }
         }
-        for asleep in source.asleep(place.key, &place.sections) {
-            let Some(landed) = landing(places, asleep.wakes) else {
-                continue;
-            };
-            let tab_text = normalized(landed.place.title);
-            let wake = landed.title();
-            let spot = Spot {
-                tab: landed.place.key,
-                tab_label: landed.place.title,
-                tab_text: &tab_text,
-                section: landed.section,
-                section_title: &landed.place.sections[landed.section].title,
-                row: landed.row,
-                hidden: true,
-                wake: Some(&wake),
-            };
-            results.extend(row_result(&query, &terms, &spot, &asleep.row, cfg));
-        }
     }
-    rank(&mut results);
+    results
+}
+
+fn studied(source: &PlaceSource<'_>) -> Vec<Studied> {
+    let cards: Vec<_> = super::studio::PAGES.iter().flat_map(|page| page(source)).collect();
+    let shown = cards.iter().enumerate().flat_map(|(at, card)| {
+        card.settings.iter().enumerate().map(move |(row, setting)| {
+            let mut shown = setting.row.clone();
+            if let Some(hint) = &setting.hint {
+                shown.look.note = super::Note::Own(hint.clone());
+            }
+            Studied {
+                section: at,
+                title: card.title.clone(),
+                row,
+                hidden: setting.reason.is_some(),
+                setting: shown,
+            }
+        })
+    });
+    let elsewhere = super::studio::moved_rows(source).into_iter().map(|setting| Studied {
+        section: cards.len(),
+        title: String::new(),
+        row: 0,
+        hidden: true,
+        setting,
+    });
+    let mut seen = std::collections::HashSet::new();
+    shown
+        .chain(elsewhere)
+        .filter(|studied| {
+            studied.setting.control.path().is_some_and(|path| seen.insert(path.to_owned()))
+        })
+        .collect()
+}
+
+fn studio_hits(
+    query: &str,
+    studio: &[Studied],
+    cfg: &dyn SettingsSource,
+) -> Vec<SettingsSearchResult> {
+    let query = normalized(query);
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let label = tr(STUDIO);
+    let tab_text = normalized(label);
+    let mut results = Vec::new();
+    for studied in studio {
+        let spot = Spot {
+            tab: "",
+            tab_label: label,
+            tab_text: &tab_text,
+            section: studied.section,
+            section_title: &studied.title,
+            row: studied.row,
+            hidden: studied.hidden,
+        };
+        let Some(mut hit) = row_result(&query, &terms, &spot, &studied.setting) else {
+            continue;
+        };
+        hit.value = control_value(&studied.setting.control, cfg);
+        hit.studio = studied.setting.control.path().map(str::to_owned);
+        hit.setting = Some(studied.setting.clone());
+        results.push(hit);
+    }
     results
 }
 
@@ -236,34 +298,6 @@ struct Spot<'a> {
     section_title: &'a str,
     row: usize,
     hidden: bool,
-    wake: Option<&'a str>,
-}
-
-struct Landing<'a> {
-    place: &'a Place,
-    section: usize,
-    row: usize,
-}
-
-impl Landing<'_> {
-    fn title(&self) -> String {
-        let section = &self.place.sections[self.section];
-        section
-            .row(self.row)
-            .map(|row| row.title.as_str())
-            .filter(|title| !title.is_empty())
-            .unwrap_or(&section.title)
-            .to_string()
-    }
-}
-
-fn landing<'a>(places: &'a [Place], wakes: &str) -> Option<Landing<'a>> {
-    places.iter().find_map(|place| {
-        place.sections.iter().enumerate().find_map(|(section, candidate)| {
-            let row = candidate.rows().position(|row| row.control.path() == Some(wakes))?;
-            Some(Landing { place, section, row })
-        })
-    })
 }
 
 fn row_result(
@@ -271,9 +305,8 @@ fn row_result(
     terms: &[&str],
     spot: &Spot<'_>,
     setting: &Row,
-    cfg: &dyn SettingsSource,
 ) -> Option<SettingsSearchResult> {
-    if matches!(setting.control, Control::Segment | Control::Preview) {
+    if matches!(setting.control, Control::Segment | Control::Preview | Control::Screen(_)) {
         return None;
     }
     let section_title = normalized(spot.section_title);
@@ -287,7 +320,8 @@ fn row_result(
     if !terms.iter().all(|term| haystack.contains(term)) {
         return None;
     }
-    let score = if title == query {
+    let action = matches!(&setting.control, Control::ActionBtn { id: ActionId::PrepareAllDrawings, label } if normalized(label) == query);
+    let score = if title == query || action {
         0
     } else if title.starts_with(query) {
         1
@@ -317,10 +351,10 @@ fn row_result(
             }
         }),
         desc: setting.desc.clone(),
-        value: spot.wake.map_or_else(String::new, |_| control_value(&setting.control, cfg)),
-        setting: spot.wake.map(|_| setting.clone()),
+        value: String::new(),
+        setting: None,
         home: None,
-        wake: spot.wake.map(str::to_string),
+        studio: None,
         elsewhere: !terms.iter().all(|term| named.contains(term)),
         score,
         hidden: spot.hidden,
@@ -351,7 +385,7 @@ fn page_result(
     };
     Some(SettingsSearchResult {
         tab: tab.to_string(),
-        tab_label: super::place_title(tab).to_string(),
+        tab_label: super::place_crumb(tab),
         section: section_index,
         section_title: section.title.clone(),
         row: 0,
@@ -360,7 +394,7 @@ fn page_result(
         value: String::new(),
         setting: None,
         home: None,
-        wake: None,
+        studio: None,
         elsewhere: !terms.iter().all(|term| named.contains(term)),
         score,
         hidden: false,
@@ -411,6 +445,7 @@ fn add_aliases(haystack: &mut String) {
 fn control_search_text(control: &Control) -> String {
     match control {
         Control::Display(control) => format!("{} {}", control.label(), control.summary()),
+        Control::Fold { shown, .. } => shown.clone(),
         Control::Colour { path, hex } => format!("{path} {hex}"),
         Control::Toggle { path, value } => format!(
             "{path} {} {}",
@@ -490,6 +525,7 @@ fn control_search_text(control: &Control) -> String {
             format!("{snippet} {}", tr("settings-search-control-code"))
         }
         Control::Preview => String::from(tr("settings-search-control-preview")),
+        Control::Screen(screen) => format!("{} {}", screen.title, screen.source),
     }
 }
 
@@ -523,7 +559,9 @@ pub(super) fn control_value(control: &Control, cfg: &dyn SettingsSource) -> Stri
         }
         Control::KeyBinding { path, default, .. } => {
             let bound = cfg.text(path);
-            if bound.is_empty() { (*default).to_string() } else { bound }
+            let text = if bound.is_empty() { (*default).to_string() } else { bound };
+            crate::domain::input::parse_binding(&text)
+                .map_or(text, |triggers| super::folio::default_text(&triggers))
         }
         Control::TextField { path, .. } | Control::Resolution { path, .. } => cfg.text(path),
         Control::Dropdown { options, current, .. } => options
@@ -542,6 +580,8 @@ pub(super) fn control_value(control: &Control, cfg: &dyn SettingsSource) -> Stri
         Control::Static => String::from(tr("settings-control-status")),
         Control::Code { .. } => String::from(tr("settings-control-code")),
         Control::Preview => String::from(tr("settings-control-preview")),
+        Control::Screen(screen) => screen.title.clone(),
+        Control::Fold { shown, .. } => shown.clone(),
         Control::AppTheme { app, .. } => app.state.clone(),
     }
 }

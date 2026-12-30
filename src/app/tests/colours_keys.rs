@@ -5,7 +5,7 @@ use crate::frontend::settings::{
 };
 
 const PROFILE: &str = "theme.appProfiles.kitty";
-const APPS: &str = "Where colours go";
+const APPS: &str = "Each detected app";
 
 fn kitty() -> AppThemeStatus {
     AppThemeStatus {
@@ -21,6 +21,10 @@ fn kitty() -> AppThemeStatus {
         can_enable: false,
         can_disable: true,
         can_adopt: false,
+        confirmation: None,
+        conflicting_output: None,
+        review_matches: Vec::new(),
+        review_scheme: None,
         template_path: "/t/kitty.tmpl".into(),
         customized: false,
         can_disconnect: true,
@@ -45,6 +49,21 @@ fn focused(status: AppThemeStatus) -> App {
     app.panels.settings.focused_control = at + 1;
     let _ = drain_calls(&app);
     app
+}
+
+fn reviewing() -> AppThemeStatus {
+    AppThemeStatus {
+        enabled: false,
+        state: crate::contracts::daemon::APP_THEME_CONFIRM.into(),
+        can_enable: false,
+        can_disable: false,
+        confirmation: Some("snapshot".into()),
+        review_matches: vec![crate::contracts::daemon::AppThemeMatch {
+            marker: "matugen".into(),
+            line: 2,
+        }],
+        ..kitty()
+    }
 }
 
 fn press(app: &mut App, key: SettingsKey) -> usize {
@@ -111,6 +130,10 @@ fn actions_run_by_keyboard() {
         enabled: false,
         can_disable: false,
         can_adopt: true,
+        confirmation: None,
+        conflicting_output: None,
+        review_matches: Vec::new(),
+        review_scheme: None,
         can_disconnect: false,
         template_path: String::new(),
         ..kitty()
@@ -189,4 +212,29 @@ fn search_skips_details() {
     press(&mut app, SettingsKey::Space);
     assert_ne!(app.panels.settings.pop, Some(app_key("kitty")));
     assert!(app.panels.settings.pop.is_some());
+}
+
+#[test]
+fn review_keeps_profile() {
+    let mut app = focused(reviewing());
+    stop(&mut app, 0);
+    press(&mut app, SettingsKey::Activate);
+    assert_eq!(app.panels.settings.pop, Some(token_key(PROFILE, 0, TokenSide::Body)));
+    assert_eq!(asked(&app), None);
+}
+
+#[test]
+fn review_entry_asks() {
+    let mut app = focused(reviewing());
+    stop(&mut app, 1);
+    press(&mut app, SettingsKey::Activate);
+    assert!(asked(&app).is_some());
+    assert_eq!(app.panels.settings.pop, None);
+    answer(&mut app, crate::frontend::components::modal::Choice::Confirm);
+    let confirm = json!({"id": "kitty", "enabled": true, "adopt": false, "confirm": "snapshot"});
+    assert!(
+        drain_calls(&app)
+            .iter()
+            .any(|(method, args)| method == "theme.app.set" && *args == confirm)
+    );
 }

@@ -15,6 +15,7 @@ pub enum EffectsMsg {
     Preview,
     ToggleSaved,
     Apply,
+    Crop(super::super::crop::CropAction),
     MonitorToggle(String),
     MonitorToggleAll,
     MonitorLock(String, bool),
@@ -27,6 +28,7 @@ pub enum EffectsMsg {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(test, derive(Debug))]
 pub struct ActivitySelection {
     pub supported: bool,
     pub ready: bool,
@@ -69,6 +71,7 @@ pub enum TileAudio {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub struct MonitorInfo {
     pub name: String,
     pub target: String,
@@ -124,11 +127,14 @@ pub const FILL_MODES: [(&str, &str); 6] = [
     ("span", "effects-fill-span"),
 ];
 
+#[cfg_attr(test, derive(Debug))]
 pub struct Effects {
     pub(in crate::frontend::effects) editor: EffectEditorState,
     pub(in crate::frontend::effects) displays: DisplaySelectionState,
     pub(in crate::frontend::effects) preview: PreviewSourceState,
     pub(in crate::frontend::effects) panel: EffectsPanelState,
+    pub(in crate::frontend::effects) crop_size: Option<[u32; 2]>,
+    pub(in crate::frontend::effects) crop: Option<super::super::crop::CropEditor>,
     card: usize,
     source_key: String,
     pub activity: ActivitySelection,
@@ -156,6 +162,8 @@ impl Effects {
                 source_volume,
             ),
             panel: EffectsPanelState::new(),
+            crop_size: None,
+            crop: None,
             card,
             source_key,
             activity: ActivitySelection::default(),
@@ -183,6 +191,9 @@ impl Effects {
     ) {
         let (mute, volume) = self.source_audio();
         self.preview = PreviewSourceState::new(source, source_thumb, source_kind, mute, volume);
+        self.crop = None;
+        self.crop_size = None;
+        self.editor.crop_focused = false;
         self.card = card;
         self.source_key = source_key;
     }

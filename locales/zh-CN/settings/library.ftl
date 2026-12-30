@@ -7,8 +7,8 @@ settings-library-watch-unknown-label = 监视状态不可用
 settings-library-watch-unknown-desc = 此守护进程不报告库监视状态。请更新或重启 skwd-walld。
 settings-library-watch-poll-failed-label = 轮询无法读取库文件夹
 settings-library-watch-poll-failed-desc = 请检查所有已配置的库文件夹是否已挂载且可读。轮询将在 { $interval } 秒后重试。
-settings-library-watch-polling-label = 轮询后备已启用
-settings-library-watch-polling-desc = 原生监视在 { $count } 个库文件夹上失败。每 { $interval } 秒最多检查 { $budget } 个条目。上次成功同步：{ $convergence }。
+settings-library-watch-polling-label = 定期检查已启用
+settings-library-watch-polling-desc = 每 { $interval } 秒最多检查 { $budget } 个条目。上次成功同步：{ $convergence }。
 settings-library-watch-recovering-label = 原生监视已恢复
 settings-library-watch-recovering-desc = 原生监视器已重新启用。在确认壁纸库为最新之前，完整的交接扫描仍在进行。
 settings-library-watch-unavailable-label = 库监视不可用
@@ -41,6 +41,8 @@ settings-profiles-mixed = 内部混合
 settings-profiles-hidden-inside = { $count ->
    *[other] 内部隐藏 { $count } 个
     }
+settings-profiles-copy-name = { $name } 副本
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = 复制
 settings-profiles-helm-desc = 将其设为当前配置文件，轮换和计划都会跟随。
 settings-profiles-flag-desc = 在此配置文件中打开一次选择器，不改变当前配置文件。

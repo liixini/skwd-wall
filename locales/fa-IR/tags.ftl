@@ -21,7 +21,7 @@ tags-clear-count = پاک کردن { $count }
 tags-search-mode-tags = برچسب‌ها
 tags-search-mode-describe = توصیف
 tags-search-tags-placeholder = جستجوی برچسب‌ها و فراداده…
-tags-search-range-help = بازه‌ها: width:1920..3840 · duration:<30s · size:>=10MiB · | یعنی «یا» · - مورد را حذف می‌کند
+tags-search-range-help = بازه‌ها: width:1920..3840 · duration:<30s · size:>=10MiB · f:"name"‎ · | یعنی «یا» · - مورد را حذف می‌کند
 tags-search-predicates = فیلترهای فراداده
 tags-search-describe-placeholder = کاغذدیواری دلخواهتان را توصیف کنید…
 tags-search-model-default = SigLIP2 B/16

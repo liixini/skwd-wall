@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = از فایل‌های فعلی پشتیب�
 
 settings-app-themes-custom-output-status = یک خروجی سفارشی موجود Skwd به این برنامه پوسته می‌دهد
 settings-app-themes-custom-switch = برای جابه‌جایی، «استفاده از پوستهٔ مدیریت‌شده» را در پایین انتخاب کنید؛ یا برای ادامهٔ استفاده از خروجی سفارشی، همین حالت را نگه دارید.
+settings-app-themes-potential-conflict = احتمال وجود تنظیم رنگ خارجی
+settings-app-themes-review-action = بررسی تغییرات
+settings-app-themes-confirm-desc = Skwd پیش از اعمال رنگ‌های خود، تنظیمات فعلی رنگ را ذخیره می‌کند.
+settings-app-themes-keep = حفظ تنظیمات فعلی
+settings-app-themes-confirm = استفاده از رنگ‌های Skwd
+settings-app-themes-confirm-title = از رنگ‌های Skwd در { $app } استفاده شود؟
+settings-app-themes-found-line = { $marker } در خط { $line } پیدا شد.
+settings-app-themes-current-scheme = طرح رنگ فعلی KDE: { $scheme }.

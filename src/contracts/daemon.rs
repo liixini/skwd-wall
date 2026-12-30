@@ -1,5 +1,12 @@
+#[cfg(test)]
+#[path = "daemon_tests.rs"]
+mod tests;
+
+pub const NO_TRANSITION: &str = "no_transition";
+const MONITOR_TARGET: &str = "@monitor:";
+const RECORD_JOIN: &str = " @ ";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct AppThemeStatus {
     pub id: String,
     pub name: String,
@@ -13,15 +20,64 @@ pub struct AppThemeStatus {
     pub can_enable: bool,
     pub can_disable: bool,
     pub can_adopt: bool,
+    pub confirmation: Option<String>,
+    pub conflicting_output: Option<String>,
+    pub review_matches: Vec<AppThemeMatch>,
+    pub review_scheme: Option<String>,
     pub template_path: String,
     pub customized: bool,
     pub can_disconnect: bool,
     pub can_reconnect: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppThemeMatch {
+    pub marker: String,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppThemesResult {
     pub apps: Vec<AppThemeStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppThemeWrite {
+    Writing,
+    Written,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppThemeRefreshTarget {
+    pub integration: Option<usize>,
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppThemeTarget {
+    App(String),
+    Refresh(AppThemeRefreshTarget),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppThemesReply {
+    pub result: AppThemesResult,
+    pub in_progress: bool,
+    pub writes: Vec<(AppThemeTarget, AppThemeWrite)>,
+}
+
+impl AppThemesReply {
+    pub fn write(&self, target: &AppThemeTarget) -> Option<&AppThemeWrite> {
+        self.writes.iter().find(|(written, _)| written == target).map(|(_, write)| write)
+    }
+
+    pub fn writing(&self) -> Option<&AppThemeTarget> {
+        self.writes
+            .iter()
+            .find(|(_, write)| *write == AppThemeWrite::Writing)
+            .map(|(target, _)| target)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +268,7 @@ pub struct OutputStatus {
     pub height: i32,
     pub logical_width: i32,
     pub logical_height: i32,
+    pub position: Option<(i32, i32)>,
     pub current: String,
     pub kind: MediaKind,
     pub path: String,
@@ -222,6 +279,7 @@ pub struct OutputStatus {
     pub audio_shared: bool,
     pub paused: bool,
     pub manual_paused: bool,
+    pub playhead: Option<paper_control::Playhead>,
 }
 
 impl Default for OutputStatus {
@@ -235,6 +293,7 @@ impl Default for OutputStatus {
             height: 0,
             logical_width: 0,
             logical_height: 0,
+            position: None,
             current: String::new(),
             kind: MediaKind::default(),
             path: String::new(),
@@ -245,6 +304,7 @@ impl Default for OutputStatus {
             audio_shared: false,
             paused: false,
             manual_paused: false,
+            playhead: None,
         }
     }
 }
@@ -262,6 +322,25 @@ impl OutputStatus {
         self.connected || self.target.is_empty()
     }
 
+    pub fn record(&self) -> Option<&str> {
+        if self.is_connected() {
+            return None;
+        }
+        self.target.strip_prefix(MONITOR_TARGET)
+    }
+
+    pub fn shown_name(&self) -> &str {
+        if self.is_connected() {
+            return &self.name;
+        }
+        let monitor = self.monitor();
+        let model = monitor
+            .strip_suffix(self.name.as_str())
+            .and_then(|rest| rest.strip_suffix(RECORD_JOIN))
+            .unwrap_or(monitor);
+        if model.is_empty() { &self.name } else { model }
+    }
+
     pub fn logical_size(&self) -> (i32, i32) {
         if self.logical_width > 0 && self.logical_height > 0 {
             (self.logical_width, self.logical_height)
@@ -277,6 +356,7 @@ pub struct OutputsResult {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Activity {
     pub id: String,
     pub name: String,
@@ -421,6 +501,13 @@ impl TaskState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub ready: u64,
+    pub failed: u64,
+    pub unavailable: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskStatus {
     pub id: String,
@@ -432,6 +519,7 @@ pub struct TaskStatus {
     pub detail: String,
     pub eta: String,
     pub capabilities: TaskCapabilities,
+    pub counts: Option<TaskCounts>,
 }
 
 impl TaskStatus {
@@ -450,6 +538,7 @@ impl TaskStatus {
             detail: String::new(),
             eta: String::new(),
             capabilities: TaskCapabilities::default(),
+            counts: None,
         }
     }
 }
@@ -507,3 +596,4 @@ pub struct PlaybackStatus {
 pub const APP_THEME_BUSY: &str = "busy";
 pub const APP_THEME_CONFLICT: &str = "conflict";
 pub const APP_THEME_INTERRUPTED: &str = "interrupted";
+pub const APP_THEME_CONFIRM: &str = "confirm";

@@ -182,3 +182,7 @@ schedule-weather-snowy = برفی
 schedule-weather-stormy = توفانی
 schedule-weather-foggy = مه‌آلود
 schedule-weather-windy = بادی
+
+schedule-kind-appearance = ظاهر سیستم
+schedule-sentence-appearance = ظاهر سیستم { $appearance } است
+schedule-appearance-none = بدون ترجیح

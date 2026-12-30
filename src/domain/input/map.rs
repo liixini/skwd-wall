@@ -24,11 +24,26 @@ impl Default for InputMap {
 impl InputMap {
     pub fn from_bindings(bindings: impl IntoIterator<Item = (InputAction, String)>) -> Self {
         let mut map = Self::default();
+        let mut explicit = Vec::new();
         for (action, raw) in bindings {
-            let triggers = parse_binding(&raw).unwrap_or_else(|| built_in(action));
+            let parsed = parse_binding(&raw);
+            let triggers = parsed.clone().unwrap_or_else(|| built_in(action));
             if let Some(slot) = map.bindings.iter_mut().find(|(existing, _)| *existing == action) {
-                slot.1 = triggers;
+                slot.1.clone_from(&triggers);
             }
+            if parsed.is_some() {
+                explicit.push((action, triggers));
+            }
+        }
+        for (action, triggers) in &mut map.bindings {
+            if explicit.iter().any(|(chosen, _)| chosen == action) {
+                continue;
+            }
+            triggers.retain(|trigger| {
+                !explicit.iter().any(|(chosen, taken)| {
+                    chosen.scope().overlaps(action.scope()) && taken.contains(trigger)
+                })
+            });
         }
         map
     }

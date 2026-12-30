@@ -6,6 +6,8 @@ use crate::frontend::settings::tables::TABS;
 use crate::frontend::settings::test_source::FakeSettingsSource;
 use crate::frontend::settings::{ActionId, Control};
 
+const DAEMON_COMPAT_PLACE: &str = "path:theme.backend";
+
 fn control_ids(control: &Control) -> Vec<String> {
     match control {
         Control::Toggle { path, .. }
@@ -19,16 +21,14 @@ fn control_ids(control: &Control) -> Vec<String> {
             vec![format!("path:{path}")]
         }
         Control::ActionBtn { id, .. } | Control::ToggleAction { id, .. } => {
-            if matches!(id, ActionId::UsePremade(_)) {
+            if matches!(id, ActionId::OpenStudio(_)) {
                 return Vec::new();
             }
             vec![format!("action:{id:?}")]
         }
-        Control::ActionChips { items } => items
-            .iter()
-            .filter(|(id, _)| !matches!(id, ActionId::Nudge(..) | ActionId::CentreNudge(_)))
-            .map(|(id, _)| format!("action:{id:?}"))
-            .collect(),
+        Control::ActionChips { items } => {
+            items.iter().map(|(id, _)| format!("action:{id:?}")).collect()
+        }
         Control::Details { rows, .. } | Control::StackBar { rows, .. } => {
             rows.iter().flat_map(|row| control_ids(&row.control)).collect()
         }
@@ -37,7 +37,9 @@ fn control_ids(control: &Control) -> Vec<String> {
         | Control::Static
         | Control::Code { .. }
         | Control::AppTheme { .. }
-        | Control::Preview => Vec::new(),
+        | Control::Preview
+        | Control::Fold { .. }
+        | Control::Screen(_) => Vec::new(),
     }
 }
 
@@ -67,8 +69,9 @@ impl Part {
 }
 
 pub(super) const ADDED: [&str; 1] = [keys::library::PROFILE];
+pub(super) const ADDED_ACTIONS: [&str; 2] = ["CopyProfile", "NewProfile"];
 
-pub(super) const COMPOSITES: [(&str, &[Part]); 7] = [
+pub(super) const COMPOSITES: [(&str, &[Part]); 6] = [
     (crate::frontend::settings::PREMADE_KEY, &[]),
     (keys::motion::FAST_MS, &[]),
     (keys::motion::STANDARD_MS, &[]),
@@ -90,10 +93,6 @@ pub(super) const COMPOSITES: [(&str, &[Part]); 7] = [
     (
         crate::frontend::settings::WEATHER_REVIEW_KEY,
         &[Part { id: "action:ReviewWeather(", needs: Needs::Argument }],
-    ),
-    (
-        crate::frontend::settings::DRAWING_SCOPE_KEY,
-        &[Part { id: "path:drawing.scope", needs: Needs::Options }],
     ),
 ];
 
@@ -211,6 +210,14 @@ fn ids(cards: Vec<(Card, Vec<Row>)>) -> Vec<String> {
     cards.into_iter().flat_map(|(_, rows)| rows).flat_map(|row| control_ids(&row.control)).collect()
 }
 
+fn outside(cfg: &dyn SettingsSource, cards: Vec<(Card, Vec<Row>)>) -> Vec<(Card, Vec<Row>)> {
+    let outside = |row| crate::frontend::settings::studio::outside(row, cfg);
+    cards
+        .into_iter()
+        .map(|(card, rows)| (card, rows.into_iter().filter_map(outside).collect()))
+        .collect()
+}
+
 fn source_cards(
     cfg: &dyn SettingsSource,
     themes: &[String],
@@ -261,6 +268,14 @@ fn source_cards(
     cards
 }
 
+const NIRI_ROWS: &str = "niri.";
+const LEDGER_REMOVE: &str = "action:RemoveFolder(";
+const OLD_PLACES: [&str; 3] = [
+    crate::frontend::settings::place::WALLPAPERS,
+    crate::frontend::settings::place::COLOURS,
+    crate::frontend::settings::place::LAYOUT,
+];
+
 #[test]
 fn controls_owned_once() {
     let cfg = FakeSettingsSource::default();
@@ -268,16 +283,25 @@ fn controls_owned_once() {
     let folders = Vec::new();
     let backends = Vec::new();
     let outputs = Vec::new();
-    let mut expected: BTreeSet<_> =
-        ids(source_cards(&cfg, &themes, &folders, "", &backends, &outputs)).into_iter().collect();
-    // theme.backend stays a daemon compat key; the workbench owns policy/authority/engine.
-    expected.remove("path:theme.backend");
+    let built = source_cards(&cfg, &themes, &folders, "", &backends, &outputs);
+    let mut expected: BTreeSet<_> = ids(outside(&cfg, built)).into_iter().collect();
+    let sleepers = crate::frontend::settings::test_source::place_source(&cfg);
+    let asleep = OLD_PLACES
+        .iter()
+        .flat_map(|key| {
+            let sections = sleepers.old_place(key).sections;
+            sleepers.asleep(key, &sections)
+        })
+        .map(|asleep| asleep.row)
+        .filter(|row| row.control.path().is_none_or(|path| !path.starts_with(NIRI_ROWS)));
+    expected.extend(asleep.flat_map(|row| control_ids(&row.control)));
+    expected.remove(DAEMON_COMPAT_PLACE);
     let mut actual = BTreeMap::<String, usize>::new();
     let source = crate::frontend::settings::PlaceSource {
         cfg: &cfg,
         themes: &themes,
         folders: &folders,
-        analysis: "",
+        model_task: &crate::contracts::settings::ModelTask::Idle,
         backends: &backends,
         runtime: RuntimeStatus { outputs: &outputs, ..Default::default() },
     };
@@ -297,9 +321,16 @@ fn controls_owned_once() {
         }
     }
 
+    if actual.contains_key(&format!("path:{}", keys::theme::SCHEME)) {
+        expected.remove(&format!("path:{}", keys::matugen::SCHEME_TYPE));
+    }
     for added in ADDED {
         actual.remove(&format!("path:{added}"));
     }
+    for added in ADDED_ACTIONS {
+        actual.remove(&format!("action:{added}"));
+    }
+    actual.retain(|id, _| !id.starts_with(LEDGER_REMOVE));
 
     assert_eq!(actual.keys().cloned().collect::<BTreeSet<_>>(), expected);
     assert!(
@@ -315,12 +346,17 @@ fn controls_match_schema() {
         FakeSettingsSource::default(),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "depth"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "collection"),
+        FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "lighthouse"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "hex"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "grid"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "sandy"),
         FakeSettingsSource::default().with_text(keys::paper::ENGINE, "awww"),
         FakeSettingsSource::default().with_text(keys::transition::SHADER, "sand-helix"),
         FakeSettingsSource::default().with_text(keys::transition::SHADER, "photo-cutout"),
+        FakeSettingsSource::default()
+            .with_text(keys::transition::SHADER, "photo-cutout")
+            .with_text("transition.colors.photo-cutout.source", "custom"),
+        FakeSettingsSource::default().with_colour_sources("custom"),
         FakeSettingsSource::default().with_text(keys::theme::BACKEND, "static"),
         FakeSettingsSource::default().with_text(keys::theme::BACKEND, "matugen"),
         FakeSettingsSource::default().with_text(keys::theme::BACKEND, "wallust"),
@@ -353,7 +389,9 @@ fn controls_match_schema() {
                     | Control::Static
                     | Control::Code { .. }
                     | Control::AppTheme { .. }
-                    | Control::Preview => continue,
+                    | Control::Preview
+                    | Control::Fold { .. }
+                    | Control::Screen(_) => continue,
                 };
                 if numeric_text_field
                     && schema::value_kind(&path) == Some(schema::ValueKind::Number)
@@ -386,6 +424,7 @@ fn fixed_controls_in_schema() {
         FakeSettingsSource::default(),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "depth"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "collection"),
+        FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "lighthouse"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "hex"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "wall"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "sandy"),
@@ -400,7 +439,7 @@ fn fixed_controls_in_schema() {
                 cfg,
                 &[],
                 &[],
-                "",
+                &crate::contracts::settings::ModelTask::Idle,
                 &[],
                 RuntimeStatus { outputs: &[], ..Default::default() },
             )) {
@@ -414,6 +453,7 @@ fn fixed_controls_in_schema() {
                     || path.starts_with("filterBar.show.type.")
                     || path.starts_with("filterBar.show.sort.")
                     || path.starts_with("transition.shaderScopes.")
+                    || path.starts_with(keys::transition::COLORS)
                     || path.starts_with("postProcessing.")
                     || path.starts_with("integrations.");
                 if !dynamic && schema::find(path).is_none() {
@@ -431,6 +471,7 @@ fn selectable_current_value() {
         FakeSettingsSource::default(),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "depth"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "collection"),
+        FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "lighthouse"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "hex"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "grid"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "sandy"),
@@ -448,7 +489,7 @@ fn selectable_current_value() {
                 cfg,
                 &[],
                 &[],
-                "",
+                &crate::contracts::settings::ModelTask::Idle,
                 &[],
                 RuntimeStatus { outputs: &[], ..Default::default() },
             ) {
@@ -474,6 +515,7 @@ fn controls_emit_valid_values() {
         FakeSettingsSource::default(),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "depth"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "collection"),
+        FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "lighthouse"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "hex"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "wall"),
         FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, "sandy"),
@@ -487,7 +529,7 @@ fn controls_emit_valid_values() {
                 cfg,
                 &[],
                 &[],
-                "",
+                &crate::contracts::settings::ModelTask::Idle,
                 &[],
                 RuntimeStatus { outputs: &[], ..Default::default() },
             ) {
@@ -526,7 +568,9 @@ fn controls_emit_valid_values() {
                         | Control::Static
                         | Control::Code { .. }
                         | Control::AppTheme { .. }
-                        | Control::Preview => Vec::new(),
+                        | Control::Preview
+                        | Control::Fold { .. }
+                        | Control::Screen(_) => Vec::new(),
                     };
                     for (path, value) in values {
                         if [keys::library::FOLDERS, keys::library::EXCLUDED_FOLDERS]
@@ -573,7 +617,7 @@ fn card_subtitles_authored() {
             &cfg,
             &[],
             &[],
-            "",
+            &crate::contracts::settings::ModelTask::Idle,
             &[],
             RuntimeStatus { outputs: &[], ..Default::default() },
         ) {
@@ -591,13 +635,13 @@ fn card_subtitles_authored() {
 
 #[test]
 fn new_layout_controls_have_one_composed_owner() {
-    for mode in ["depth", "collection"] {
+    for (mode, count) in [("depth", 16), ("collection", 14), ("lighthouse", 9)] {
         let cfg = FakeSettingsSource::default().with_text(keys::selector::DISPLAY_MODE, mode);
         let expected: BTreeSet<_> = ids(collect(&cfg, tab_selector))
             .into_iter()
             .filter(|id| id.starts_with(&format!("path:components.wallpaperSelector.{mode}")))
             .collect();
-        assert_eq!(expected.len(), if mode == "depth" { 16 } else { 12 });
+        assert_eq!(expected.len(), count, "{mode}");
         let actual: Vec<_> = TABS
             .iter()
             .flat_map(|tab| {
@@ -606,7 +650,7 @@ fn new_layout_controls_have_one_composed_owner() {
                     &cfg,
                     &[],
                     &[],
-                    "",
+                    &crate::contracts::settings::ModelTask::Idle,
                     &[],
                     RuntimeStatus { outputs: &[], ..Default::default() },
                 ))
@@ -616,4 +660,99 @@ fn new_layout_controls_have_one_composed_owner() {
             assert_eq!(actual.iter().filter(|value| **value == id).count(), 1, "{id}");
         }
     }
+}
+
+#[test]
+fn colour_rows_owned_once() {
+    use crate::contracts::settings::{colour_key, transitions};
+    use paper_control::transitions::{COLOURABLE_TRANSITIONS, PHOTO_CUTOUT, SUNLIT_ARCADE};
+
+    let colour = |id: &String| id.starts_with(&format!("path:{}", keys::transition::COLORS));
+    let custom = || FakeSettingsSource::default().with_colour_sources("custom");
+    let slots: usize = COLOURABLE_TRANSITIONS.iter().map(|transition| transition.slots.len()).sum();
+    let every = COLOURABLE_TRANSITIONS.len();
+    for (cfg, shown) in [
+        (FakeSettingsSource::default(), every),
+        (FakeSettingsSource::default().with_text(keys::transition::SHADER, PHOTO_CUTOUT), every),
+        (custom(), every + slots),
+        (custom().with_text(keys::transition::SHADER, PHOTO_CUTOUT), every + slots),
+        (
+            custom()
+                .with_text(keys::transition::SHADER, transitions::DRAWING)
+                .with_text(keys::transition::OTHERWISE, SUNLIT_ARCADE),
+            every + slots,
+        ),
+    ] {
+        let built: BTreeSet<_> =
+            ids(collect(&cfg, tab_transitions)).into_iter().filter(colour).collect();
+        let placed: Vec<_> = crate::frontend::settings::test_source::place_source(&cfg)
+            .places()
+            .into_iter()
+            .flat_map(|place| place.sections)
+            .flat_map(crate::frontend::settings::Section::into_rows)
+            .flat_map(|row| control_ids(&row.control))
+            .filter(colour)
+            .collect();
+        let studio: Vec<_> = studio_ids(&cfg).into_iter().filter(colour).collect();
+        assert_eq!(placed.len() + studio.len(), shown);
+        let mut both: BTreeSet<_> = placed.into_iter().collect();
+        assert!(studio.iter().all(|id| both.insert(id.clone())), "{studio:?}");
+        assert_eq!(both, built);
+        for transition in COLOURABLE_TRANSITIONS {
+            let source = colour_key(transition.id, keys::transition::COLOR_SOURCE);
+            assert!(built.contains(&format!("path:{source}")), "{source}");
+        }
+    }
+}
+
+fn studio_ids(cfg: &FakeSettingsSource) -> BTreeSet<String> {
+    let source = crate::frontend::settings::test_source::place_source(cfg);
+    crate::frontend::settings::studio::PAGES
+        .iter()
+        .flat_map(|page| page(&source))
+        .flat_map(|card| card.settings)
+        .flat_map(|setting| control_ids(&setting.row.control))
+        .collect()
+}
+
+#[test]
+fn moved_rows_in_studio() {
+    let bands =
+        || FakeSettingsSource::default().with_array_len(keys::filter_bar::RESOLUTION_PRESETS, 2);
+    let mut studio = studio_ids(&bands());
+    for mode in crate::contracts::picker::Mode::ALL {
+        studio.extend(studio_ids(&bands().with_text(keys::selector::DISPLAY_MODE, mode.as_key())));
+    }
+    let built = source_cards(&bands(), &[], &[], "", &[], &[]);
+    let kept: BTreeSet<String> = ids(outside(&bands(), built.clone())).into_iter().collect();
+    let buttons = [
+        (String::from("random"), String::from("Random")),
+        (String::from("folder"), String::from("Folder")),
+    ];
+    let runtime = RuntimeStatus { bar_buttons: &buttons, ..Default::default() };
+    let cfg = bands();
+    let source = crate::frontend::settings::PlaceSource {
+        runtime,
+        ..crate::frontend::settings::test_source::place_source(&cfg)
+    };
+    let ordered = crate::frontend::settings::studio_bar::bar_cards(&source)
+        .into_iter()
+        .flat_map(|card| card.settings)
+        .any(|setting| match &setting.row.control {
+            Control::ActionChips { items } => {
+                items.iter().any(|(id, _)| matches!(id, ActionId::MoveBarButton(..)))
+            }
+            _ => false,
+        });
+    let shown_as = |id: &String| {
+        let order = ordered;
+        let switches = studio.contains(&format!("path:{}", keys::filter_bar::SHOW_RANDOM));
+        (*id == format!("path:{}", keys::filter_bar::BUTTON_ORDER) && order)
+            || (*id == format!("path:{}", keys::filter_bar::HIDDEN_BUTTONS) && switches)
+    };
+    let moved: Vec<String> = ids(built)
+        .into_iter()
+        .filter(|id| !kept.contains(id) && !studio.contains(id) && !shown_as(id))
+        .collect();
+    assert!(moved.is_empty(), "{moved:#?}");
 }

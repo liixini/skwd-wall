@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = निगरानी की स्थि
 settings-library-watch-unknown-desc = यह डेमन लाइब्रेरी निगरानी की स्थिति नहीं बताता। skwd-walld अपडेट या पुनः आरंभ करें।
 settings-library-watch-poll-failed-label = पोलिंग कोई लाइब्रेरी फ़ोल्डर पढ़ नहीं पा रही
 settings-library-watch-poll-failed-desc = जाँचें कि हर कॉन्फ़िगर किया गया लाइब्रेरी फ़ोल्डर माउंट और पठनीय है। पोलिंग { $interval } सेकंड में फिर से प्रयास करेगी।
-settings-library-watch-polling-label = पोलिंग फ़ॉलबैक सक्रिय
-settings-library-watch-polling-desc = { $count ->
-    [one] { $count } लाइब्रेरी फ़ोल्डर
-   *[other] { $count } लाइब्रेरी फ़ोल्डरों
-    } में नेटिव निगरानी विफल रही। हर { $interval } सेकंड में अधिकतम { $budget } प्रविष्टियाँ जाँची जाती हैं। अंतिम सफल समन्वय: { $convergence }।
+settings-library-watch-polling-label = नियमित जाँच चालू है
+settings-library-watch-polling-desc = हर { $interval } सेकंड में अधिकतम { $budget } प्रविष्टियाँ जाँची जाती हैं। पिछला सफल मिलान: { $convergence }।
 settings-library-watch-recovering-label = नेटिव निगरानी बहाल हुई
 settings-library-watch-recovering-desc = नेटिव निगरानी फिर से सक्रिय है। लाइब्रेरी को अद्यतन घोषित करने से पहले पूरा हैंड-ऑफ़ स्कैन अभी चल रहा है।
 settings-library-watch-unavailable-label = लाइब्रेरी निगरानी अनुपलब्ध
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] अंदर { $count } छिपा
    *[other] अंदर { $count } छिपे
     }
+settings-profiles-copy-name = { $name } प्रति
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = कॉपी करें
 settings-profiles-helm-desc = इसे सक्रिय प्रोफ़ाइल बनाता है, इसलिए रोटेशन और शेड्यूल इसे मानते हैं।
 settings-profiles-flag-desc = इस प्रोफ़ाइल में एक पिकर खोलता है और सक्रिय प्रोफ़ाइल को वैसा ही रहने देता है।

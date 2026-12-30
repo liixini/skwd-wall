@@ -6,7 +6,7 @@ use skwd_palette::studio::from_theme;
 const ART: &str = "/wp/dusk.png";
 const STALE_MODE: &str = "time";
 
-fn snapshot() -> Value {
+pub(super) fn snapshot() -> Value {
     let dark = from_theme(&skwd_palette::preset("nord").expect("nord")).to_wire();
     let light = from_theme(&skwd_palette::preset("graphite-light").expect("graphite")).to_wire();
     json!({
@@ -40,7 +40,11 @@ fn opened(current: bool) -> App {
     }
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("c".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("c".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     app
 }
@@ -123,7 +127,11 @@ fn pointer_opens_card() {
     assert_eq!(app.scene.hover, Some(hit.index));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("c".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("c".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     assert_eq!(app.panels.colour_studio.as_ref().unwrap().wallpaper.key, key);
     let calls = drain_calls(&app);
@@ -202,6 +210,7 @@ fn escape_closes() {
         Message::KeyPressed(
             keyboard::Key::Named(keyboard::key::Named::Escape),
             keyboard::Modifiers::default(),
+            None,
         ),
     );
     assert!(app.panels.colour_studio.is_none());
@@ -216,7 +225,7 @@ fn stale_snapshot_ignored() {
     assert!(app.panels.colour_studio.is_none());
 }
 
-fn loaded(current: bool) -> App {
+pub(super) fn loaded(current: bool) -> App {
     let mut app = opened(current);
     let id = studio_request(&app).expect("pending");
     respond(&mut app, id, snapshot());
@@ -339,14 +348,23 @@ fn pinned_studio_survives_apply() {
 }
 
 #[test]
-fn apply_updates_pinned_profile() {
+fn pinned_apply_and_undo() {
     let mut app = loaded(true);
     let profile = json!([{"key": "static:dusk.png", "settingsPinned": true, "settings": {}}]);
-    app.config.set_key(theme::WALLPAPER_PROFILES, profile);
+    app.config.set_key(theme::WALLPAPER_PROFILES, profile.clone());
+    let globals = skwd_config::theme_profile::snapshot(app.config.root());
     let _ = update(&mut app, Message::Studio(StudioMsg::Pick("theme:nord".into())));
     let _ = update(&mut app, Message::Studio(StudioMsg::Apply));
     let profiles = app.config.array_slice(theme::WALLPAPER_PROFILES);
     assert_eq!(profiles[0]["settings"][theme::STUDIO_METHOD], "theme:nord");
+    assert_eq!(profiles[0]["settings"][theme::ENGINE], wall_proto::STUDIO_ENGINE);
+    assert_eq!(skwd_config::theme_profile::snapshot(app.config.root()), globals);
+    let _ = update(&mut app, Message::Studio(StudioMsg::Undo));
+    assert_eq!(
+        app.config.array_values(theme::WALLPAPER_PROFILES),
+        profile.as_array().unwrap().clone()
+    );
+    assert_eq!(skwd_config::theme_profile::snapshot(app.config.root()), globals);
 }
 
 #[test]
@@ -406,20 +424,25 @@ fn typing_fills_name() {
     let _ = update(&mut app, Message::Studio(StudioMsg::SaveAs));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("d".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("d".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     let _ = update(
         &mut app,
         Message::KeyPressed(
             keyboard::Key::Named(keyboard::key::Named::Enter),
             keyboard::Modifiers::default(),
+            None,
         ),
     );
     assert_eq!(app.config.array_slice(theme::STUDIO_SAVED)[0]["name"], "d");
     assert!(app.panels.colour_studio.is_some());
 }
 
-fn stripes(app: &mut App) {
+pub(super) fn stripes(app: &mut App) {
     let (width, height) = (16, 10);
     let rgba = (0..width * height)
         .flat_map(|index| [if index % 2 == 0 { 220 } else { 30 }, 80, 40, 255])
@@ -729,4 +752,108 @@ fn idle_time_wake_updates() {
     assert_eq!(studio.model.mode, effective);
     assert_eq!(studio.model.mode_choice, ModeChoice::ByTime);
     assert_eq!(app.runtime_state.last_tick, Some(now));
+}
+
+fn hold_studio(app: &mut App, named: keyboard::key::Named) {
+    let key = keyboard::Key::Named(named);
+    for _ in 0..2 {
+        let _ = update(app, Message::KeyPressed(key.clone(), keyboard::Modifiers::default(), None));
+    }
+}
+
+#[test]
+fn held_space_compares_once() {
+    let mut app = loaded(true);
+    app.panels.colour_studio.as_mut().unwrap().row = crate::frontend::colour_studio::Row::Compare;
+    hold_studio(&mut app, keyboard::key::Named::Space);
+    assert!(!app.panels.colour_studio.as_ref().unwrap().model.compare);
+}
+
+#[test]
+fn held_arrow_compares_once() {
+    let mut app = loaded(true);
+    app.panels.colour_studio.as_mut().unwrap().row = crate::frontend::colour_studio::Row::Compare;
+    hold_studio(&mut app, keyboard::key::Named::ArrowRight);
+    assert!(!app.panels.colour_studio.as_ref().unwrap().model.compare);
+}
+
+#[test]
+fn held_pick_picks_once() {
+    let mut app = loaded(true);
+    let key = keyboard::Key::Character("a".into());
+    for _ in 0..2 {
+        let _ = update(
+            &mut app,
+            Message::KeyPressed(key.clone(), keyboard::Modifiers::default(), None),
+        );
+    }
+    assert!(app.panels.colour_studio.as_ref().unwrap().picking.is_some());
+}
+
+#[test]
+fn held_enter_applies_once() {
+    let mut app = loaded(true);
+    hold_studio(&mut app, keyboard::key::Named::Enter);
+    let applied = drain_calls(&app)
+        .iter()
+        .filter(|(method, _)| method == wall_proto::rpc::WALL_RETHEME)
+        .count();
+    assert_eq!(applied, 1);
+}
+
+#[test]
+fn held_backspace_erases() {
+    let mut app = loaded(true);
+    app.panels.colour_studio.as_mut().unwrap().naming = Some("abc".into());
+    hold_studio(&mut app, keyboard::key::Named::Backspace);
+    assert_eq!(app.panels.colour_studio.as_ref().unwrap().naming.as_deref(), Some("a"));
+}
+
+#[test]
+fn held_letter_inserts() {
+    let mut app = loaded(true);
+    app.panels.colour_studio.as_mut().unwrap().naming = Some(String::new());
+    let key = keyboard::Key::Character("x".into());
+    for _ in 0..2 {
+        let _ = update(
+            &mut app,
+            Message::KeyPressed(key.clone(), keyboard::Modifiers::default(), None),
+        );
+    }
+    assert_eq!(app.panels.colour_studio.as_ref().unwrap().naming.as_deref(), Some("xx"));
+}
+
+#[test]
+fn lighthouse_undo_stays() {
+    let mut app = test_app();
+    let mut dusk = static_wall("dusk.png", 1);
+    dusk["path"] = json!(ART);
+    let mut moss = static_wall("moss.png", 2);
+    moss["path"] = json!("/wp/moss.png");
+    seed(&mut app, &[dusk, moss]);
+    let _ = update(&mut app, Message::SetViewMode(String::from("lighthouse")));
+    app.daemon.current_wallpaper_art = Some("/wp/moss.png".into());
+    let _ = update(&mut app, Message::KeyColourStudio);
+    let id = studio_request(&app).expect("pending");
+    respond(&mut app, id, snapshot());
+    let _ = update(&mut app, Message::Studio(StudioMsg::Apply));
+    assert!(!app.scene.exiting());
+    let _ = update(&mut app, Message::Studio(StudioMsg::Undo));
+    assert!(!app.scene.exiting());
+    assert!(
+        !app.daemon.pending.values().any(|kind| matches!(kind, Pending::LighthouseApply { .. }))
+    );
+}
+
+#[test]
+fn studio_clock_cached() {
+    let mut app = test_app();
+    seed(&mut app, &[static_wall("a.png", 1)]);
+    let _ = update(&mut app, Message::KeyColourStudio);
+    let reads = crate::infrastructure::theme::STUDIO_CLOCKS.with(std::cell::Cell::get);
+    let now = Instant::now();
+    for frame in 0..5u64 {
+        app.run_tick(now + Duration::from_millis(frame * 16));
+    }
+    assert!(crate::infrastructure::theme::STUDIO_CLOCKS.with(std::cell::Cell::get) - reads <= 1);
 }

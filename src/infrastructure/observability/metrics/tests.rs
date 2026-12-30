@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::metrics::*;
+use super::frames::*;
 
 #[test]
 fn ring_percentiles_full() {

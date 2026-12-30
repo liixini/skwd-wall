@@ -308,36 +308,9 @@ fn apply_error_messages() {
 }
 
 #[test]
-fn scene_visibility_tabs() {
-    use crate::frontend::settings::SectionId;
-    let layout = Some(SectionId::new("picker", "settings-section-layout-presets"));
-    let (dm, hidden) = scene_visibility(false, layout, false, true);
-    assert!(!dm && !hidden);
-
-    let (dm, hidden) = scene_visibility(true, layout, false, true);
-    assert!(dm && !hidden);
-
-    let (dm, hidden) = scene_visibility(
-        true,
-        Some(SectionId::new("picker", "settings-section-general")),
-        false,
-        true,
-    );
-    assert!(!dm && hidden);
-
-    let (dm, hidden) = scene_visibility(
-        true,
-        Some(SectionId::new("playback", "settings-section-layout-presets")),
-        false,
-        true,
-    );
-    assert!(!dm && hidden);
-
-    let (dm, hidden) = scene_visibility(true, None, false, true);
-    assert!(!dm && hidden);
-
-    let (dm, hidden) = scene_visibility(true, layout, true, true);
-    assert!(!dm && hidden);
+fn hardware_decode_message() {
+    let message = apply_error_message("hardware_decode_rejected", "VAAPI failed");
+    assert!(message.contains("Software video decoding") && message.ends_with("(VAAPI failed)"));
 }
 
 #[test]
@@ -389,14 +362,23 @@ fn connect_pending_ids() {
     let methods: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(
         methods,
-        ["effects.list", "wall.outputs", "status", "wall.weather", "playlist.list", "task.list"]
+        [
+            "effects.list",
+            "wall.outputs",
+            "status",
+            "wall.weather",
+            "drawing.status",
+            "playlist.list",
+            "task.list"
+        ]
     );
     assert_eq!(app.daemon.pending.get(&1), Some(&Pending::EffectThemes));
     assert_eq!(app.daemon.pending.get(&2), Some(&Pending::Outputs));
     assert_eq!(app.daemon.pending.get(&3), Some(&Pending::Status));
     assert_eq!(app.daemon.pending.get(&4), Some(&Pending::Weather));
-    assert_eq!(app.daemon.pending.get(&5), Some(&Pending::WeatherPlaylists));
-    assert_eq!(app.daemon.pending.get(&6), Some(&Pending::TaskList));
+    assert_eq!(app.daemon.pending.get(&5), Some(&Pending::DrawingStatus));
+    assert_eq!(app.daemon.pending.get(&6), Some(&Pending::WeatherPlaylists));
+    assert_eq!(app.daemon.pending.get(&7), Some(&Pending::TaskList));
 }
 
 #[test]
@@ -765,7 +747,7 @@ fn failed_page_stops_pagination() {
     assert!(app.source_browser.browser.as_ref().unwrap().session.page_failed);
     drain_calls(&app);
 
-    app.tick_browser_anim(Instant::now());
+    app.tick_browser_anim(1.0 / 60.0);
 
     assert!(!drain_calls(&app).iter().any(|(method, _)| method.contains("search")));
 }
@@ -845,4 +827,16 @@ fn reset_thumbnail_accepts_older_we_cards_without_capture_metadata() {
     assert_eq!(app.library_session.library.catalog().items[0].thumb, "/fresh.webp");
     let _ = update(&mut app, Message::ResetThumbnail(0));
     assert!(drain_calls(&app).is_empty());
+}
+
+#[test]
+fn tests_stay_offline() {
+    let _app = App::with_config(Config::from_data(json!({})));
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    let names: Vec<String> = tasks
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+        .collect();
+    let reader = crate::infrastructure::ipc::READER_THREAD;
+    assert!(names.iter().all(|name| name.trim() != reader), "{names:?}");
 }

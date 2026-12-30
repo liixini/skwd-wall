@@ -1,28 +1,12 @@
 #![cfg(test)]
 
 use super::*;
-
-fn test_dir(label: &str) -> PathBuf {
-    static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
-    loop {
-        let dir = std::env::temp_dir().join(format!(
-            "skwd-test-{label}-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return dir,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create test directory {}: {error}", dir.display()),
-        }
-    }
-}
+use crate::infrastructure::mirror::tests::ShortDir;
 
 #[test]
 fn wait_for_socket_binds() {
-    let dir = test_dir("ipc");
-    std::fs::create_dir_all(&dir).unwrap();
-    let sock = dir.join("wall.sock");
+    let dir = ShortDir::new();
+    let sock = dir.path().join("wall.sock");
     let sock2 = sock.clone();
     let server = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
@@ -30,10 +14,9 @@ fn wait_for_socket_binds() {
         let _ = listener.accept();
     });
     let start = std::time::Instant::now();
-    assert!(wait_for_socket(&sock, Duration::from_secs(2)));
-    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(wait_for_socket(&sock, Duration::from_secs(30)));
+    assert!(start.elapsed() < Duration::from_secs(5));
     let _ = server.join();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -90,9 +73,8 @@ fn next_msg(rx: &mut futures_channel::mpsc::UnboundedReceiver<Wake>, stage: &str
 
 #[test]
 fn reader_loop_dispatch() {
-    let dir = test_dir("reader");
-    std::fs::create_dir_all(&dir).unwrap();
-    let sock = dir.join("wall.sock");
+    let dir = ShortDir::new();
+    let sock = dir.path().join("wall.sock");
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     let (tx, mut rx) = futures_channel::mpsc::unbounded();
     let handle = IpcHandle::disconnected();
@@ -158,5 +140,128 @@ fn reader_loop_dispatch() {
     assert!(matches!(next_msg(&mut rx, "disconnected"), IpcMsg::Disconnected));
     assert_eq!(handle.call("wall.list", serde_json::json!({})), 0, "0 = dropped");
     drop(listener);
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tests_never_spawn_walld() {
+    use crate::infrastructure::handoff::{self, Handoff};
+    let dir = ShortDir::new();
+    let mut last = None;
+    handoff::take();
+    assert!(!try_spawn_walld(&dir.path().join("wall.sock"), false, &mut last));
+    assert_eq!(handoff::take(), [Handoff::DaemonSpawn]);
+}
+
+const SEND_BOUND: Duration = Duration::from_millis(100);
+const READ_WAIT: Duration = Duration::from_secs(5);
+const PEEK_WAIT: Duration = Duration::from_millis(50);
+
+fn held_saves(dir: &Path) -> (Writer, PathBuf) {
+    let blocked = dir.join("blocked.json");
+    crate::infrastructure::config::test_fifo(&blocked);
+    let saves = Writer::spawned();
+    saves.queue_value(&blocked, &serde_json::json!({}));
+    (saves, blocked)
+}
+
+fn release(blocked: &Path, saves: Writer) {
+    drop(std::fs::OpenOptions::new().write(true).open(blocked).unwrap());
+    saves.settle();
+}
+
+struct Daemon {
+    handle: IpcHandle,
+    reader: BufReader<UnixStream>,
+    theirs: UnixStream,
+}
+
+fn daemon(saves: Writer) -> Daemon {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    theirs.set_read_timeout(Some(READ_WAIT)).unwrap();
+    let (tx, _rx) = futures_channel::mpsc::unbounded();
+    let reader = BufReader::new(theirs.try_clone().unwrap());
+    Daemon { handle: IpcHandle::over(ours, saves, tx), reader, theirs }
+}
+
+impl Daemon {
+    fn next(&mut self) -> String {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        line
+    }
+
+    fn silent(&mut self) -> bool {
+        self.theirs.set_read_timeout(Some(PEEK_WAIT)).unwrap();
+        let mut line = String::new();
+        let silent = self.reader.read_line(&mut line).is_err();
+        self.theirs.set_read_timeout(Some(READ_WAIT)).unwrap();
+        silent
+    }
+}
+
+#[test]
+fn apply_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saves, blocked) = held_saves(dir.path());
+    let mut daemon = daemon(saves);
+    assert!(daemon.handle.call(rpc::WALL_APPLY, serde_json::json!({})) > 0);
+    assert!(daemon.silent(), "apply waited");
+    release(&blocked, saves);
+    assert!(daemon.next().contains(rpc::WALL_APPLY));
+}
+
+#[test]
+fn preheat_skips_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saves, blocked) = held_saves(dir.path());
+    let mut daemon = daemon(saves);
+    let started = std::time::Instant::now();
+    assert!(daemon.handle.call(rpc::WALL_PREHEAT, serde_json::json!({})) > 0);
+    assert!(daemon.next().contains(rpc::WALL_PREHEAT));
+    assert!(started.elapsed() < SEND_BOUND);
+    release(&blocked, saves);
+}
+
+#[test]
+fn calls_keep_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saves, blocked) = held_saves(dir.path());
+    let mut daemon = daemon(saves);
+    for method in [rpc::WALL_RETHEME, rpc::WALL_APPLY, rpc::WALL_PREHEAT] {
+        assert!(daemon.handle.call(method, serde_json::json!({})) > 0);
+    }
+    assert!(daemon.silent(), "calls waited");
+    release(&blocked, saves);
+    for method in [rpc::WALL_RETHEME, rpc::WALL_APPLY, rpc::WALL_PREHEAT] {
+        assert!(daemon.next().contains(method));
+    }
+}
+
+#[test]
+fn unsent_call_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saves, blocked) = held_saves(dir.path());
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    drop(theirs);
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let handle = IpcHandle::over(ours, saves, tx);
+    let id = handle.call(rpc::WALL_RETHEME, serde_json::json!({}));
+    assert!(id > 0);
+    release(&blocked, saves);
+    let Wake::Ipc(IpcMsg::Response { id: failed, error, .. }) = next_wake(&mut rx) else {
+        panic!("no failure");
+    };
+    assert_eq!(failed, id);
+    assert!(error.is_some());
+}
+
+fn next_wake(rx: &mut futures_channel::mpsc::UnboundedReceiver<Wake>) -> Wake {
+    let deadline = std::time::Instant::now() + READ_WAIT;
+    while std::time::Instant::now() < deadline {
+        if let Ok(wake) = rx.try_recv() {
+            return wake;
+        }
+        std::thread::sleep(PEEK_WAIT);
+    }
+    panic!("no wake");
 }

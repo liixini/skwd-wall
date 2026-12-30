@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::timing::*;
+use super::record::*;
+use crate::infrastructure::config::Writer;
 
 #[test]
 fn checkpoint_once() {
@@ -20,8 +21,8 @@ fn line_after_init() {
     let _ = std::fs::remove_dir_all(&cache);
     let log = cache.join("wallpaper").join("selector-timing.log");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-    append_line(&log, "cold start");
-    append_line(&log, "gpu ready");
+    append_line(Writer::Inline, log.clone(), "cold start");
+    append_line(Writer::Inline, log.clone(), "gpu ready");
     let text = std::fs::read_to_string(&log).expect("init + line must create the log");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2);
@@ -33,6 +34,25 @@ fn line_after_init() {
         assert!(rest.ends_with(" MB) [rust]"));
     }
     let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn slow_disk_delays_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("selector-timing.log");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let writer = Writer::spawned();
+    writer.run(move || {
+        let _ = held.recv();
+    });
+    append_line(writer, log.clone(), "cold start");
+    append_line(writer, log.clone(), "gpu ready");
+    assert!(!log.exists(), "caller wrote");
+    drop(release);
+    writer.drain();
+    let text = std::fs::read_to_string(&log).unwrap();
+    let first = text.find("cold start").unwrap();
+    assert!(first < text.find("gpu ready").unwrap());
 }
 
 #[cfg(target_os = "linux")]

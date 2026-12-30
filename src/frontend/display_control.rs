@@ -14,6 +14,10 @@ pub enum DisplayControl {
     Playback { target: String, paused: bool, manual: bool },
 }
 
+pub fn colour_captions() -> [&'static str; 2] {
+    [tr("effects-colours-use"), tr("effects-colours-source")]
+}
+
 impl DisplayControl {
     pub fn label(&self) -> &'static str {
         tr(match self {
@@ -25,9 +29,7 @@ impl DisplayControl {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::Colours { active, .. } => {
-                tr(if *active { "effects-colours-source" } else { "effects-colours-use" }).into()
-            }
+            Self::Colours { active, .. } => colour_captions()[usize::from(*active)].into(),
             Self::Audio { muted, volume, .. } => {
                 format!("{} {volume}%", tr(if *muted { "effects-muted" } else { "effects-sound" }))
             }
@@ -45,7 +47,7 @@ impl DisplayControl {
     pub fn view(self, scale: f32, palette: &Palette) -> Element<'_, Message> {
         match self {
             Self::Colours { target, active } => {
-                let (source, use_for) = (tr("effects-colours-source"), tr("effects-colours-use"));
+                let [use_for, source] = colour_captions();
                 let action_scale = scale * 0.9;
                 let width = crate::frontend::ui::folio_action_width(source, action_scale)
                     .max(crate::frontend::ui::folio_action_width(use_for, action_scale));

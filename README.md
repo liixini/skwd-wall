@@ -38,7 +38,7 @@
 </div>
 
 > [!IMPORTANT]
-> Version 1.0.1 releasing 26/12 if all goes well
+> Version 1.0.1 dropping tomorrow 21/12, ran out of time this weekend :) Why 1.0.1 and not 1.0.0? Because of AUR versioning.
 >
 > There is now a wiki! https://wiki.liixini.com/
 > It opened 5/12 so it is very rough, but it is active work in progress to better document the extremely vast functionality of Skwd-wall.
@@ -79,7 +79,7 @@ https://github.com/user-attachments/assets/46efe308-806d-466d-8834-3052134f00eb
 
 ## What is Skwd-wall?
 > Something so beautiful and aesthetic yet so lightweight to run amazingly on a celeron
-> 
+>
 > You have returned the hope I lost
 >
 > \- FutureKismo
@@ -105,7 +105,7 @@ So what about that performance claim? Don't take my word for it, I come with cha
 - Has four completely different GPU-rendered pickers: Slices, Geometric, Wall and Sandy. Because why not?
 - Has out of the box colour theming for popular applications including KDE Plasma, but can easily be extended with Matugen scripts.
 - Starts in about 150 ms, stops rendering when idle and exits completely when closed meaning no resources required unless you're switching wallpapers.
-- Includes 44 (I counted them myself!) wallpaper transitions, from normal fades to turning every pixel into sand and firing it through a Möbius strip. The Studio family includes photo cutouts, spinning slats, crop relay, arcade and paper heart transitions, with preset or custom timing.
+- Includes 44 (I counted them myself!) wallpaper transitions, from normal fades to turning every pixel into sand and firing it through a Möbius strip. The Cut and fold family includes photo cutouts, spinning slats, crop relay, arcade and paper heart transitions, with preset or custom timing.
 - Snapchat filters! ...I mean, quick Photoshop effects that you might want to apply and create new wallpapers from. You can stack several of them on top of each other too.
 - Lets you describe the wallpaper you want using local visual search.
 - Filters enormous libraries by type, Shape, resolution, folder, colour, tags, favourites, metadata and current weather (I'll let you decide how to use the last one).
@@ -214,6 +214,10 @@ nix profile install github:liixini/skwd-wall/nix#skwd-paper-plasma
 # Optional Steam Client Workshop support for downloading Wallpaper Engine items without Steamcmd
 nix profile install github:liixini/skwd-wall/nix#skwd-deck-steamworks
 
+# Optional Drawing transitions. Install the pack and restart the daemon
+nix profile install github:liixini/skwd-wall/nix#skwd-drawing-model
+systemctl --user restart skwd-walld
+
 # run with (or put in a keybind, convenient script... up to you)...
 skwd-wall-v2
 ```
@@ -268,21 +272,22 @@ nix.settings.experimental-features = [
 ## configuration.nix
 { inputs, pkgs, ... }:
 let
-  skwd-wall = inputs.skwd-wall.programs.${pkgs.stdenv.hostPlatform.system}.default;
-  skwd-paper-plasma = inputs.skwd-wall.programs.${pkgs.stdenv.hostPlatform.system}.skwd-paper-plasma;
+  skwd-wall = inputs.skwd-wall.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  skwd-paper-plasma = inputs.skwd-wall.packages.${pkgs.stdenv.hostPlatform.system}.skwd-paper-plasma;
+  skwd-drawing-model = inputs.skwd-wall.packages.${pkgs.stdenv.hostPlatform.system}.skwd-drawing-model;
 in
 {
   # import the NixOS Module if you're using it
   imports = [
     inputs.skwd-wall.nixosModules.default
   ];
-  environment.systemPacakges = with pkgs; [
+  environment.systemPackages = with pkgs; [
     skwd-wall
     # If you're using KDE Plasma, you also need the KDE Plasma plugin
     skwd-paper-plasma
   ];
 
-  # If you use the module, you don't need to add the packages to environment.systemPacakges
+  # If you use the module, you don't need to add the packages to environment.systemPackages
   services.skwd-deck = {
     # enable the systemd service
     enable = true;
@@ -290,6 +295,8 @@ in
       # If you're using KDE Plasma, you also need the KDE Plasma plugin
       skwd-paper-plasma
     ];
+    # Optional Drawing transitions
+    drawingModelPackage = skwd-drawing-model;
   };
 }
 
@@ -297,7 +304,12 @@ in
 skwd-wall-v2
 ```
 
-</Details>
+Without the module, a Drawing pack in `environment.systemPackages` or `users.users.<name>.packages` is only found when NixOS links its `share/skwd-deck` folder. Add this to your configuration:
+
+```nix
+environment.pathsToLink = [ "/share/skwd-deck" ];
+```
+
 </Details>
 </Details>
 
@@ -382,7 +394,7 @@ This starts Wall on the mixer screen, or opens the mixer in the running instance
 
 ### Niri overview wallpaper
 
-In **Settings > Playback > Video**, set **Wallpaper layer** to **Background**, then add this to your Niri configuration:
+Keep **Wallpaper layer** in **Settings > Playback > Video** on **Background**, the default, and add this to your Niri configuration:
 
 ```kdl
 layer-rule {
@@ -427,8 +439,23 @@ You can find the plugin [here](https://github.com/liixini/skwd-paper-plasma) or 
 
 </Details>
 
-## Optional - Steamcmd or Steam Client
-To retrieve wallpapers from Wallpaper Engine you have two options.
+## Wallpaper Engine wallpapers
+**Wallpaper Engine must be installed through Steam**. Skwd-wall draws scene wallpapers with the shaders, effects and other files that come with it. It is a Windows application but you don't need to do more than install it.
+
+Skwd-wall shows Wallpaper Engine **Scene** and **Video** wallpapers. Web and Application wallpapers are not supported, so filter by type before you subscribe.
+
+You can get wallpapers in any of these ways:
+
+| Where | How |
+| --- | --- |
+| Inside Skwd-wall | Browse the Steam Workshop in the picker and download with Steamcmd or your Steam Client, see below |
+| Steam Client | Open [Wallpaper Engine's Workshop](https://steamcommunity.com/app/431960/workshop/) in Steam and press **Subscribe** |
+| Web browser | Log in on the same [Workshop page](https://steamcommunity.com/app/431960/workshop/) and press **Subscribe** - your Steam Client downloads it when it is running and logged in to the same account |
+
+Skwd-wall automatically picks up subscribed wallpapers from Steam's Workshop folder as they're downloaded through your running Steam application from any source, so you don't need to do anything else.
+
+### Optional - Steamcmd or Steam Client
+To download from inside Skwd-wall you have two options.
 
 Skwd-wall can use [Steamcmd](https://developer.valvesoftware.com/wiki/SteamCMD) or we can use your already installed Steam Client and pretend we're Wallpaper Engine. E.g. if you want it to just work with the caveat of opening Steam - use option 2. If you want a robust option that works simply by opening Skwd-wall but requires you acquiring a Steam Web API key, use option 1. Mind you the Steam Client integration is WIP and may not work on all platforms (even though it should).
 

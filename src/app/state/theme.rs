@@ -16,6 +16,7 @@ pub(crate) struct ThemeAuditionPreview {
 pub(crate) struct ThemeState {
     pub(crate) palette: Palette,
     pub(crate) base_palette: Palette,
+    pub(crate) colors: Option<serde_json::Value>,
     pub(crate) preview_target: Option<usize>,
     pub(crate) hover_since: Option<(usize, Instant)>,
     pub(crate) cache: HashMap<usize, Palette>,
@@ -46,6 +47,7 @@ impl ThemeState {
         Self {
             palette: *palette,
             base_palette: *palette,
+            colors: None,
             preview_target: None,
             hover_since: None,
             cache: HashMap::new(),

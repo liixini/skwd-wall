@@ -7,10 +7,10 @@ use serde_json::json;
 use crate::app::update::arrange::placement;
 use crate::frontend::arrange::Target;
 use crate::frontend::theme::Palette;
+use crate::frontend::ui::THEME_BACKENDS;
 use crate::infrastructure::config::Config;
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{App, Message, Pending};
 
 const THEME_DEBOUNCE_MS: u128 = 50;
 const BACKEND_OFF: &str = "off";
@@ -172,7 +172,6 @@ impl App {
         let eased = crate::frontend::animation::smoothstep(self.theme.fade_t.x);
         self.theme.palette = self.theme.fade_from.lerp(&self.theme.fade_to, eased);
         self.chrome.bar.cache.clear();
-        self.invalidate_settings();
         moving
     }
 
@@ -230,28 +229,21 @@ impl App {
     }
 }
 
-fn swatch_backend_label(backend: &str) -> &'static str {
-    match backend {
-        "matugen" => "matugen",
-        "wallust" => "wallust",
-        "pywal" => "pywal",
-        "skwd-iris" => "skwd-iris",
-        "skwd-pywal" => "skwd-pywal",
-        "skwd-wallust" => "skwd-wallust",
-        "iris" => "iris",
-        _ => "native",
-    }
+fn swatch_backend_label(backend: &str) -> &str {
+    THEME_BACKENDS
+        .into_iter()
+        .find(|(id, _)| *id == backend)
+        .map_or(backend, |(_, label)| crate::i18n::tr(label))
 }
 
-fn swatch_caption(config: &Config) -> String {
-    crate::i18n::tr_args!(
-        SWATCH_LABEL_KEY,
-        backend => swatch_backend_label(&config.theme_backend())
-    )
+pub(super) fn swatch_caption(config: &Config) -> String {
+    let backend = config.theme_backend();
+    crate::i18n::tr_args!(SWATCH_LABEL_KEY, backend => swatch_backend_label(&backend))
 }
 
 pub(crate) fn swatch_available(config: &Config) -> bool {
-    config.theme_backend() != BACKEND_OFF
+    let mode = crate::contracts::picker::Mode::from_key(&config.display_mode());
+    config.theme_backend() != BACKEND_OFF && !mode.fullscreen()
 }
 
 pub(crate) fn swatch_on(config: &Config) -> bool {
@@ -277,7 +269,7 @@ fn swatch_colours(app: &App) -> Vec<iced::Color> {
     ]
 }
 
-pub(crate) fn swatch_bounds(app: &App, config: &Config, viewport: (f32, f32)) -> Rectangle {
+pub(crate) fn swatch_width(app: &App, config: &Config) -> f32 {
     let scale = config.ui_scale();
     let label = crate::frontend::ui::cached_line_width(
         &swatch_caption(config),
@@ -285,7 +277,11 @@ pub(crate) fn swatch_bounds(app: &App, config: &Config, viewport: (f32, f32)) ->
         crate::frontend::ui::UI_FONT,
     );
     let strip = swatch_colours(app).len() as f32 * SWATCH_CELL * scale;
-    let size = Size::new(label.max(strip), swatch_height(scale));
+    label.max(strip)
+}
+
+pub(crate) fn swatch_bounds(app: &App, config: &Config, viewport: (f32, f32)) -> Rectangle {
+    let size = Size::new(swatch_width(app, config), swatch_height(config.ui_scale()));
     let arrange = crate::app::view::arrange_bounds(app, config, viewport);
     let stacked =
         placement::present(config, Target::Arrange) && config.arrange_position().is_none();

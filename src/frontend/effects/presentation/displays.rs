@@ -1,3 +1,5 @@
+use crate::frontend::ui::probe::Press;
+use crate::frontend::ui::reason;
 use iced::widget::{column, container, image, scrollable, text};
 use iced::{Alignment, Element, Length};
 
@@ -114,8 +116,11 @@ impl Effects {
             crate::frontend::ui::folio_action(
                 selection_action,
                 self.all_selected(),
-                (!self.displays.monitors.is_empty())
-                    .then_some(Message::Effects(EffectsMsg::MonitorToggleAll)),
+                Press::when(
+                    !self.displays.monitors.is_empty(),
+                    Message::Effects(EffectsMsg::MonitorToggleAll),
+                    reason::EMPTY,
+                ),
                 Length::Fill,
                 scale,
                 palette,
@@ -233,8 +238,11 @@ impl Effects {
         let apply = crate::frontend::ui::folio_action(
             apply_label,
             count > 0 && self.activity.can_apply(),
-            (count > 0 && self.activity.can_apply())
-                .then_some(Message::Effects(EffectsMsg::MonitorApplySelected)),
+            Press::when(
+                count > 0 && self.activity.can_apply(),
+                Message::Effects(EffectsMsg::MonitorApplySelected),
+                reason::UNAVAILABLE,
+            ),
             Length::Fixed(210.0 * scale),
             scale,
             palette,
@@ -285,8 +293,11 @@ impl Effects {
             choices = choices.push(crate::frontend::ui::folio_action(
                 name,
                 activity.id == self.activity.selected,
-                (self.activity.list_request == 0)
-                    .then(|| Message::Effects(EffectsMsg::ActivitySelect(activity.id.clone()))),
+                Press::when(
+                    self.activity.list_request == 0,
+                    Message::Effects(EffectsMsg::ActivitySelect(activity.id.clone())),
+                    reason::BUSY,
+                ),
                 Length::Fixed(width),
                 scale,
                 palette,

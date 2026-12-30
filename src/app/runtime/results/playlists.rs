@@ -1,7 +1,6 @@
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use crate::app::*;
+use crate::app::{App, Pending};
 
 impl App {
     pub(super) fn on_pl_list(&mut self, result: crate::contracts::daemon::PlaylistListResult) {
@@ -30,6 +29,50 @@ impl App {
         if let Some(id) = fetch {
             self.refresh_playlist_members(id);
         }
+        self.retick();
+    }
+
+    pub(in crate::app) fn restore_playlist(&mut self, id: i64) {
+        self.library_session.restore = Some(id);
+        self.request_playlists(Pending::PlRestoreList);
+    }
+
+    pub(super) fn on_pl_restore_list(
+        &mut self,
+        result: crate::contracts::daemon::PlaylistListResult,
+    ) {
+        let Some(id) = self.library_session.restore else {
+            return;
+        };
+        let Some(rows) = result.playlists else {
+            self.library_session.restore = None;
+            return;
+        };
+        self.daemon.weather_playlists.clone_from(&rows);
+        let Some(row) = rows.into_iter().find(|row| row.id == id) else {
+            self.library_session.set_playlist_filter(None);
+            self.change_filters(|_| {});
+            return;
+        };
+        let name = row.name;
+        self.request_playlist_members(id, Pending::PlRestoreMembers { id, name });
+    }
+
+    pub(super) fn on_pl_restore_members(
+        &mut self,
+        (id, name): (i64, String),
+        result: crate::contracts::daemon::PlaylistMembersResult,
+    ) {
+        if self.library_session.restore != Some(id) {
+            return;
+        }
+        let Some(rows) = result.members else {
+            self.library_session.restore = None;
+            return;
+        };
+        let keys = rows.into_iter().filter_map(|member| member.key).collect();
+        self.library_session.set_playlist_filter(Some((id, name, keys)));
+        self.refilter();
         self.retick();
     }
 
@@ -78,7 +121,7 @@ impl App {
             self.panels.playlists = None;
         }
         if let Some(flt) = filt {
-            self.library_session.playlist_filter = Some(flt);
+            self.library_session.set_playlist_filter(Some(flt));
             self.refilter();
         }
         self.retick();
@@ -126,7 +169,7 @@ impl App {
     ) {
         let key = self.panels.card_picker.as_ref().map(|cp| cp.key.clone());
         if let (Some(id), Some(key)) = (result.id, key.clone()) {
-            self.daemon.client.call("playlist.add", json!({ "id": id, "key": key }));
+            self.write_playlist("playlist.add", json!({ "id": id, "key": key }));
         }
         self.call_tracked("playlist.list", json!({}), Pending::CardPickerList);
         if let Some(key) = key {

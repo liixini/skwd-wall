@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use serde_json::{Map, Value, json};
 use skwd_config::schema::{self, DefaultValue};
 
@@ -6,6 +8,7 @@ use crate::contracts::settings::{
 };
 
 use super::Config;
+use super::saver::Written;
 
 const NAME: &str = "name";
 const VALUES: &str = "values";
@@ -13,6 +16,18 @@ const OLD_PRESETS: &str = "components.wallpaperSelector.presets";
 const OLD_PARAMS: &str = "params";
 const SELECTOR_PREFIX: &str = "components.wallpaperSelector.";
 const NUMBER_TOLERANCE: f64 = 1e-9;
+
+pub(super) struct LayoutSave {
+    before: Value,
+    after: Value,
+    written: Arc<OnceLock<Written>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FailedLayout {
+    Rejected,
+    Unsaved(String),
+}
 
 fn same_value(left: &Value, right: &Value) -> bool {
     match (left.as_f64(), right.as_f64()) {
@@ -199,12 +214,55 @@ impl Config {
         change: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let before = self.data.clone();
-        let result = change(self).and_then(|()| self.try_persist());
-        if let Err(error) = &result {
-            log::warn!("config: saved layout rejected: {error}");
-            self.replace_document(before);
+        if let Err(error) = change(self) {
+            self.reject(before, &error);
+            return Err(error);
         }
-        result
+        if self.transient {
+            return Ok(());
+        }
+        let written = Arc::new(OnceLock::new());
+        let answer = Arc::clone(&written);
+        let settled = self.writes.settled();
+        self.writer.report(self.config_job(), move |result| {
+            let _ = answer.set(result.clone());
+            settled();
+        });
+        match written.get() {
+            Some(Err(error)) => {
+                self.reject(before, error);
+                Err(error.clone())
+            }
+            Some(Ok(_)) => Ok(()),
+            None => {
+                let after = self.data.clone();
+                self.writes.layouts.push(LayoutSave { before, after, written });
+                Ok(())
+            }
+        }
+    }
+
+    fn reject(&mut self, before: Value, error: &str) {
+        log::warn!("config: saved layout rejected: {error}");
+        self.replace_document(before);
+    }
+
+    pub(crate) fn failed_layout(&mut self) -> Option<FailedLayout> {
+        let (settled, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.writes.layouts)
+            .into_iter()
+            .partition(|save| save.written.get().is_some());
+        self.writes.layouts = waiting;
+        let mut failed = None;
+        for LayoutSave { before, after, written } in settled.into_iter().rev() {
+            let Some(Err(error)) = written.get() else { break };
+            failed = Some(if !self.transient && self.data == after {
+                self.reject(before, error);
+                FailedLayout::Rejected
+            } else {
+                FailedLayout::Unsaved(error.clone())
+            });
+        }
+        failed
     }
 
     fn enter(&mut self, entry: &Value) -> Result<(), String> {

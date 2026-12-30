@@ -182,3 +182,7 @@ schedule-weather-snowy = তুষারপাত
 schedule-weather-stormy = ঝড়
 schedule-weather-foggy = কুয়াশা
 schedule-weather-windy = বাতাস
+
+schedule-kind-appearance = সিস্টেমের চেহারা
+schedule-sentence-appearance = সিস্টেমের চেহারা { $appearance }
+schedule-appearance-none = কোনো পছন্দ নেই

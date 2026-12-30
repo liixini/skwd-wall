@@ -3,10 +3,8 @@
 use super::saved::decode_candidate;
 use serde_json::json;
 
-use crate::contracts::picker::PaletteSpec;
-
 use super::{
-    decode_palette, encode_candidate, find_saved, load_palette, remove_saved, saved_names,
+    decode_palette, encode_candidate, find_saved, read_palette, remove_saved, saved_names,
     saved_palettes, upsert_saved,
 };
 
@@ -29,9 +27,9 @@ fn loader_falls_back() {
     let root = std::env::temp_dir().join(format!("skwd-palette-loader-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    assert_eq!(load_palette(root.to_str().unwrap()), PaletteSpec::default());
+    assert_eq!(read_palette(root.to_str().unwrap()), None);
     std::fs::write(root.join("colors.json"), "not json").unwrap();
-    assert_eq!(load_palette(root.to_str().unwrap()), PaletteSpec::default());
+    assert_eq!(read_palette(root.to_str().unwrap()), None);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -93,8 +91,22 @@ fn legacy_light_profile_keeps_its_original_colours() {
 
 #[test]
 fn extended_text_aliases() {
-    let aliases = ["on_secondary", "on_tertiary", "on_error", "on_surface_variant", "on_hover"];
-    let camel = ["secondaryText", "tertiaryText", "errorText", "surfaceVariantText", "hoverText"];
+    let aliases = [
+        "on_secondary",
+        "on_tertiary",
+        "on_error",
+        "on_surface_variant",
+        "on_hover",
+        "on_background",
+    ];
+    let camel = [
+        "secondaryText",
+        "tertiaryText",
+        "errorText",
+        "surfaceVariantText",
+        "hoverText",
+        "backgroundText",
+    ];
     let mut values = serde_json::Map::new();
     for (index, alias) in aliases.into_iter().enumerate() {
         values.insert(alias.to_owned(), json!(format!("#{index:06x}")));
@@ -106,6 +118,7 @@ fn extended_text_aliases() {
         spec.error_text,
         spec.surface_variant_text,
         spec.hover_text,
+        spec.background_text,
     ];
     for (index, field) in fields.into_iter().enumerate() {
         assert_eq!(field, Some(format!("#{index:06x}")));
@@ -120,6 +133,7 @@ fn extended_text_aliases() {
         spec.error_text,
         spec.surface_variant_text,
         spec.hover_text,
+        spec.background_text,
     ] {
         assert_eq!(field.as_deref(), Some("#abcdef"));
     }

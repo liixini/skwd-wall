@@ -1,12 +1,9 @@
 use crate::contracts::settings::SettingsSource;
-use crate::contracts::settings::corners::{
-    BOTTOM_LEFT, BOTTOM_RIGHT, CORNERS, CornerKeys, CornerStyle, TOP_LEFT, TOP_RIGHT,
-};
+use crate::contracts::settings::corners::{CORNERS, CornerKeys, CornerStyle};
 use crate::i18n::tr;
 
 pub(super) const STYLE_TITLE: &str = "settings-layout-corner-style";
 pub(super) const SAME_TITLE: &str = "settings-layout-corners-same";
-pub(super) const CELLS: [usize; CORNERS] = [TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT];
 
 const STYLE_NAMES: [(CornerStyle, &str); CornerStyle::ALL.len()] = [
     (CornerStyle::Straight, "settings-layout-corner-straight"),

@@ -1,11 +1,11 @@
-use iced::widget::{button, canvas, column, container, text};
+use iced::widget::{button, text};
 use iced::{Color, Element, Length};
 
 use crate::app::Message;
 use crate::domain::theme::{hex_to_hsv, hsv_to_hex};
 use crate::frontend::theme::Palette;
 use crate::frontend::theme_designer::ThemeMsg;
-use crate::frontend::ui::{label, row};
+use crate::frontend::ui::{column, container, label, row};
 
 use super::SettingsMsg;
 
@@ -20,7 +20,11 @@ const SWATCH_GAP: f32 = 8.0;
 const BUTTON_SIZE: f32 = 10.0;
 
 pub fn normalized(text: &str) -> Option<String> {
-    crate::contracts::settings::parse_rgb(text).map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+    crate::contracts::settings::parse_rgb(text).map(hex)
+}
+
+pub fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 pub fn picker_id(path: &str) -> String {
@@ -43,12 +47,7 @@ pub fn wheel<'a>(
     commit: Message,
 ) -> Element<'a, Message> {
     let hsv = hex_to_hsv(hex).unwrap_or_default();
-    let wheel: Element<'a, Message> =
-        canvas(crate::frontend::theme_designer::wheel::ColorWheel { hsv })
-            .width(Length::Fixed(WHEEL_SIDE * scale))
-            .height(Length::Fixed(WHEEL_SIDE * scale))
-            .into();
-    wheel.map(move |message| match message {
+    let remap = move |message| match message {
         Message::Theme(ThemeMsg::Hue(hue)) => change(hsv_to_hex(
             hue,
             if hsv.1 == 0.0 { NEUTRAL } else { hsv.1 },
@@ -59,7 +58,8 @@ pub fn wheel<'a>(
         }
         Message::Theme(ThemeMsg::DragEnd) => commit.clone(),
         message => message,
-    })
+    };
+    crate::frontend::theme_designer::wheel::marked(hsv, WHEEL_SIDE * scale, remap)
 }
 
 pub fn reveal<'a>(

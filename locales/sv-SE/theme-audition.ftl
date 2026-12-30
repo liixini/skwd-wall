@@ -48,12 +48,12 @@ settings-playback-paused-process = Pausad: { $names } körs
 settings-playback-paused-fullscreen = Pausad: helskärmsfönster
 settings-playback-paused-focused = Pausad: fokuserat fönster
 settings-playback-resuming = Väntar på att återuppta
-settings-playback-no-rule = Ingen automatisk pausregel är aktiv
+settings-playback-no-rule = Inget pausar bakgrunderna just nu
 
 settings-paper-layer-label = Bakgrundslager
 settings-paper-layer-desc = Wayland-lager för videor och scener. Använd Bakgrund med Niris regel place-within-backdrop för att visa den aktiva bakgrunden bakom översikten.
-settings-paper-layer-bottom = Botten (standard)
-settings-paper-layer-background = Bakgrund
+settings-paper-layer-bottom = Botten
+settings-paper-layer-background = Bakgrund (standard)
 settings-paper-layer-top = Topp
 settings-paper-layer-overlay = Överlägg
 settings-paper-overview-only-label = Animera endast i Niris översikt

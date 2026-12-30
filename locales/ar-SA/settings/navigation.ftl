@@ -57,13 +57,9 @@ settings-tab-note-displays = اطّلع على ما تعرضه كل شاشة، �
 settings-tab-note-sources = اختر أين يمكن العثور على خلفيات جديدة وتنزيلها.
 settings-tab-note-automation = شغّل الجداول والأوامر حول تغييرات الخلفية.
 settings-tab-note-theme = اختر كيف تُطبَّق ألوان الخلفية على بقية سطح المكتب.
-settings-studio-preview = معاينة التخطيط
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = البحث في الإعدادات
-settings-studio-title = تشكيل { $mode }
-settings-studio-intro = اختر عائلة تخطيط، ثم عدّل التخطيط كاملًا أو البطاقات فرادى.
-settings-studio-back = < الإعدادات
 settings-control-enabled = مفعّل
 settings-control-disabled = معطّل
 settings-control-confirm = تأكيد { $label }
@@ -115,14 +111,12 @@ settings-place-bar = الشريط والبحث
 settings-place-wallpapers = الخلفيات
 settings-place-keybinds = اختصارات المفاتيح
 settings-place-system = النظام
-settings-place-note-home = كل إعداد على بُعد بحث واحد. تُحفظ التغييرات فور إجرائها.
 settings-place-note-bar = شريط التصفية فوق المنتقي وكيف يبدأ البحث عن الخلفيات.
 settings-place-note-wallpapers = ما تعرضه كل شاشة وكيف تُشغّل وتُصدر الصوت وتستريح.
 settings-place-note-colours = من أين يأتي اللون، وكيف يبدو، وإلى أين يذهب، من الأعلى إلى الأسفل.
 settings-place-note-library = مجلداتك، ومن يرى أيًّا منها، والملفات التي يحتفظ بها Skwd.
 settings-place-note-automation = أمور تحدث من دونك: التبديل والجداول والبدء وأوامرك الخاصة.
 settings-place-note-system = أداء المنتقي والبطارية واللغة والمساعدة.
-settings-place-index-home = ابحث في كل شيء، أو ابدأ بما تستخدمه أكثر.
 settings-place-index-layout = شكل المنتقي ومكانه وطريقة فتحه.
 settings-place-index-bar = اختر عوامل التصفية وخيارات البحث والنماذج الدلالية واللوحات التي تبقى ظاهرة.
 settings-place-index-library = المواقع والملفات الشخصية والصور المصغّرة وذاكرات التخزين المؤقت والاستعادة.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first } و{ $second } و{ $third } و{ $fourth }
         [many] { $first } و{ $second } و{ $third } وغيرها
     }
+settings-studio-open = فتح «التخطيط»

@@ -75,6 +75,7 @@ pub(super) fn compact_reflow(
             let heading = group.to_owned();
             output.push((
                 BarItem {
+                    enabled: true,
                     x: 0.0,
                     y,
                     w: max_width,

@@ -8,18 +8,55 @@ use crate::contracts::settings::keys::library::profile::{ID, NAME, WORKSHOP};
 use crate::contracts::settings::{
     EVERYTHING_PROFILE, ProfileState, SettingsSource, folder_tag, keys,
 };
-use crate::frontend::settings::{STATES, WORKSHOP_TAG, segment_key, state_position};
-use crate::i18n::tr;
+use crate::frontend::settings::{
+    PROFILES_EDITOR, STATES, WORKSHOP_TAG, segment_key, state_position,
+};
+use crate::i18n::{tr, tr_args};
 
 const FALLBACK_ID: &str = "profile";
 const ID_SEPARATOR: &str = "-";
 const FIRST_SUFFIX: u32 = 2;
+const EVERYTHING_NAME: &str = "settings-profiles-everything";
+const COPY_NAME: &str = "settings-profiles-copy-name";
+const NUMBERED_NAME: &str = "settings-profiles-numbered-name";
 
 pub(super) fn add_profile(app: &mut App) -> Task<Message> {
+    open_editor(app);
+    create(app, json!({ NAME: tr("settings-profiles-new-name") }))
+}
+
+pub(super) fn select_active(app: &mut App) {
+    let active = app.config.str_path(keys::library::PROFILE);
+    let profiles = app.config.array_values(keys::library::PROFILES);
+    let saved = profiles.iter().position(|entry| entry[ID] == active.as_str());
+    app.panels.settings.select_profile(saved.map_or(0, |index| index + 1));
+}
+
+fn open_editor(app: &mut App) {
+    if app.panels.settings.open_section != Some(PROFILES_EDITOR) {
+        app.panels.settings.toggle_section(PROFILES_EDITOR, true);
+    }
+}
+
+pub(super) fn copy_profile(app: &mut App) -> Task<Message> {
+    let active = app.config.str_path(keys::library::PROFILE);
+    let profiles = app.config.array_values(keys::library::PROFILES);
+    let mut entry = profiles
+        .into_iter()
+        .find(|entry| entry[ID] == active.as_str())
+        .unwrap_or_else(|| json!({ NAME: tr(EVERYTHING_NAME) }));
+    let name = entry[NAME].as_str().unwrap_or_default().to_owned();
+    entry[NAME] = json!(tr_args!(COPY_NAME, name => name.as_str()));
+    open_editor(app);
+    create(app, entry)
+}
+
+fn create(app: &mut App, mut entry: Value) -> Task<Message> {
     let mut profiles = app.config.array_values(keys::library::PROFILES);
-    let name = tr("settings-profiles-new-name");
-    let id = unique_id(&slug(name), &profiles);
-    profiles.push(json!({ ID: id, NAME: name }));
+    let name = unique_name(entry[NAME].as_str().unwrap_or_default(), &profiles);
+    entry[ID] = json!(unique_id(&slug(&name), &profiles));
+    entry[NAME] = json!(name);
+    profiles.push(entry);
     let index = profiles.len() - 1;
     save_profiles(app, profiles);
     app.init_settings_inputs();
@@ -158,6 +195,18 @@ fn slug(name: &str) -> String {
         .map(str::to_lowercase)
         .collect();
     if words.is_empty() { String::from(FALLBACK_ID) } else { words.join(ID_SEPARATOR) }
+}
+
+fn unique_name(base: &str, profiles: &[Value]) -> String {
+    let taken = |name: &str| profiles.iter().any(|entry| entry[NAME] == name);
+    let mut name = base.to_owned();
+    for number in FIRST_SUFFIX.. {
+        if !taken(&name) {
+            break;
+        }
+        name = tr_args!(NUMBERED_NAME, name => base, number => number);
+    }
+    name
 }
 
 fn unique_id(base: &str, profiles: &[Value]) -> String {

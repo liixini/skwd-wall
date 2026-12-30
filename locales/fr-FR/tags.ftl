@@ -21,7 +21,7 @@ tags-clear-count = Effacer { $count }
 tags-search-mode-tags = Tags
 tags-search-mode-describe = Décrire
 tags-search-tags-placeholder = Rechercher des tags et des métadonnées…
-tags-search-range-help = Plages : width:1920..3840 · duration:<30s · size:>=10MiB · | signifie OU · - exclut
+tags-search-range-help = Plages : width:1920..3840 · duration:<30s · size:>=10MiB · f:"nom" · | signifie OU · - exclut
 tags-search-predicates = Filtres de métadonnées
 tags-search-describe-placeholder = Décrivez le fond d'écran que vous voulez…
 tags-search-model-default = SigLIP2 B/16

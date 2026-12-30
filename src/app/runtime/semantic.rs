@@ -4,8 +4,10 @@ use crate::infrastructure::semantic::{
     SemanticPaths, SemanticQuery, SemanticResult, SemanticService,
 };
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, SearchMode, sync_library_search};
+use crate::domain::library::search::{
+    FieldQuery, WORKSHOP_KEY, is_workshop_query, parse_field_query,
+};
 
 impl App {
     fn ensure_semantic_service(&mut self) -> bool {
@@ -59,7 +61,7 @@ impl App {
             let queued = service.query(SemanticQuery {
                 generation,
                 text: String::from("colourful wallpaper"),
-                negative_query: None,
+                negative: None,
                 exclusions: Vec::new(),
                 top_k,
                 max_results: 1,
@@ -88,6 +90,12 @@ impl App {
             self.refilter_from_start();
             return;
         }
+        if let Some(id) = described_id(&query) {
+            if id.is_valid() && !self.holds_described() {
+                self.rank_workshop(&id);
+            }
+            return;
+        }
         self.tags.semantic.sort_override = false;
         self.tags.semantic.resolved = false;
         let semantic_query = crate::domain::library::search::semantic_query(
@@ -109,7 +117,7 @@ impl App {
             service.query(SemanticQuery {
                 generation,
                 text: semantic_query.positive,
-                negative_query: semantic_query.negative,
+                negative: semantic_query.negative,
                 exclusions: semantic_query.exclusions,
                 top_k,
                 max_results: 256,
@@ -124,6 +132,33 @@ impl App {
             self.tags.semantic.exclusions.clear();
             self.runtime_state.semantic = None;
         }
+    }
+
+    fn holds_described(&self) -> bool {
+        self.tags.pending_value.as_ref().is_some_and(|pending| {
+            pending.mode == SearchMode::Describe && pending.text == self.tags.semantic.search
+        })
+    }
+
+    pub(in crate::app) fn cancel_semantic_request(&mut self) {
+        self.tags.semantic.generation = self.tags.semantic.generation.wrapping_add(1);
+        self.tags.semantic.pending = false;
+    }
+
+    pub(in crate::app) fn rank_workshop(&mut self, fields: &FieldQuery) {
+        self.clear_semantic_search();
+        self.tags.semantic.ranked = self
+            .library_session
+            .library
+            .catalog()
+            .items
+            .iter()
+            .filter(|item| fields.matches(item))
+            .map(|item| item.key.clone())
+            .collect();
+        self.tags.semantic.resolved = true;
+        self.scene.mark_typed();
+        self.refilter_semantic_from_start();
     }
 
     pub(in crate::app) fn apply_semantic_result(&mut self, mut result: SemanticResult) {
@@ -160,6 +195,7 @@ impl App {
             self.tags.semantic.ranked = result.keys;
             self.tags.semantic.resolved = true;
         }
+        self.scene.mark_typed();
         self.refilter_semantic_from_start();
         self.retick();
     }
@@ -171,7 +207,7 @@ impl App {
             self.tags.semantic.search.clear();
             self.tags.tag_search = sync_library_search(
                 &self.library_session.filters.tags,
-                &self.library_session.filters.numeric,
+                &self.library_session.filters.fields,
             );
             self.refilter_from_start();
             self.chrome.bar.cache.clear();
@@ -191,4 +227,19 @@ impl App {
         self.tags.semantic.search_ms = 0.0;
         self.runtime_state.semantic = None;
     }
+}
+
+pub(in crate::app) fn workshop_query(text: &str) -> String {
+    if !text.trim().bytes().all(|byte| byte.is_ascii_digit())
+        && let Some(id) = wall_proto::workshop_id(text)
+    {
+        format!("{WORKSHOP_KEY}:{id}")
+    } else {
+        text.to_string()
+    }
+}
+
+pub(in crate::app) fn described_id(text: &str) -> Option<FieldQuery> {
+    let query = workshop_query(text);
+    is_workshop_query(&query).then(|| parse_field_query(&query))
 }

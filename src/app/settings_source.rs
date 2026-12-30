@@ -1,11 +1,14 @@
 use std::sync::{Arc, OnceLock};
 
-use crate::contracts::settings::{GraphicsCard, Overview, Scan, SettingsSource};
+use paper_control::transitions::TransitionColours;
+
+use crate::contracts::settings::{GraphicsCard, Overview, Scan, SettingsSource, ThemeColours};
 use crate::domain::input::InputMap;
 use crate::infrastructure::config::Config;
 
 const DARK_MODE: &str = "dark";
 const LIGHT_MODE: &str = "light";
+const HOME_MARK: &str = "~";
 
 impl Config {
     pub(crate) fn palette_previews(&self) -> &[(String, Vec<String>)] {
@@ -41,10 +44,19 @@ impl Config {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SEMANTIC_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SettingsSource for Config {
     fn default_semantic_model_available(&self) -> bool {
-        crate::infrastructure::semantic::SemanticPaths::manifest(&self.cache_dir(), "")
-            .is_ok_and(|path| path.is_file())
+        *self.probes.semantic.get_or_init(|| {
+            #[cfg(test)]
+            SEMANTIC_PROBES.with(|count| count.set(count.get() + 1));
+            crate::infrastructure::semantic::SemanticPaths::manifest(&self.cache_dir(), "")
+                .is_ok_and(|path| path.is_file())
+        })
     }
 
     fn flag(&self, path: &str) -> bool {
@@ -63,11 +75,17 @@ impl SettingsSource for Config {
         {
             return self.library_folders().get(index).cloned().unwrap_or_default();
         }
+        if path == skwd_config::keys::transition::OTHERWISE {
+            return skwd_config::transition_otherwise(self.root());
+        }
         if path == skwd_config::keys::paper::ENGINE {
             return skwd_config::paper_engine(self.root());
         }
         if path == skwd_config::keys::filter_bar::DEFAULT_FOLDER {
             return self.default_folder();
+        }
+        if path == skwd_config::keys::selector::HEX_CURVE {
+            return self.hex_curve();
         }
         let value = self.str_path(path);
         if path == skwd_config::keys::theme::MODE && value.is_empty() {
@@ -94,6 +112,10 @@ impl SettingsSource for Config {
                     folders.iter().filter_map(|folder| folder.as_str().map(str::to_owned)).collect()
                 },
             )
+    }
+
+    fn smb_folders(&self) -> Vec<String> {
+        skwd_config::smb_folders(self.root())
     }
 
     fn exclusion_scopes(&self) -> Vec<crate::contracts::settings::ExclusionScope> {
@@ -199,17 +221,16 @@ impl SettingsSource for Config {
     }
 
     fn graphics_card(&self) -> GraphicsCard {
-        crate::infrastructure::capabilities::graphics_card(
-            &crate::rendering::capabilities::WgpuGraphicsProbe,
-        )
-        .clone()
+        crate::infrastructure::capabilities::remembered_card()
+            .cloned()
+            .unwrap_or_else(GraphicsCard::unknown)
     }
 
     fn graphics_devices(&self) -> Vec<crate::contracts::capabilities::GraphicsDevice> {
-        crate::infrastructure::capabilities::graphics_devices(
-            &crate::rendering::capabilities::WgpuGraphicsProbe,
-        )
-        .to_vec()
+        self.probes
+            .devices
+            .get_or_init(crate::infrastructure::capabilities::graphics_devices)
+            .clone()
     }
 
     fn is_niri(&self) -> bool {
@@ -231,10 +252,21 @@ impl SettingsSource for Config {
     fn overview(&self, stamp: u64, scan: Scan<'_>) -> Arc<Overview> {
         self.overview.get(stamp, scan)
     }
+
+    fn transition_colours(&self, palette: Option<&ThemeColours>) -> TransitionColours {
+        skwd_config::transition_colours(self.root(), palette)
+    }
 }
 
 pub(in crate::app) fn resolved_folder(folder: &str) -> String {
     let resolved = skwd_config::resolve(folder);
     skwd_config::resolve_folder(std::path::Path::new(&resolved))
         .map_or(resolved, |path| path.to_string_lossy().into_owned())
+}
+
+pub(in crate::app) fn home_folder(file: &str, home: &str) -> Option<String> {
+    let folder =
+        std::path::Path::new(file).parent()?.to_str().filter(|folder| !folder.is_empty())?;
+    let inside = folder.strip_prefix(home).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    Some(inside.map_or_else(|| folder.to_string(), |rest| format!("{HOME_MARK}{rest}")))
 }

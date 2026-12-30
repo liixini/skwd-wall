@@ -1,52 +1,79 @@
+use std::collections::HashMap;
+
+use crate::contracts::rendering::{FAR, NEAR};
 use crate::domain::library::catalog::Wallpaper;
 use crate::frontend::scene::InstanceRaw;
+use crate::frontend::scene::layout::Hit;
 use crate::infrastructure::preview::{DecodePool, Job};
-use crate::rendering::scene::atlas::{self, AtlasMap};
+use crate::rendering::scene::atlas::{self, AtlasMap, SlotState};
 
 pub(super) fn atlas_debug_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("SKWD_WALL_ATLAS_DBG").is_some())
 }
 
+type Tile = (u32, u32, [u32; 2]);
+
+fn tile_key(tier: u32, layer: u32, uv: [f32; 2]) -> Tile {
+    (tier, layer, uv.map(f32::to_bits))
+}
+
+fn tile_of(body: &InstanceRaw) -> Option<Tile> {
+    let [tier, layer, ..] = body.misc;
+    matches!(tier, NEAR | FAR).then(|| tile_key(tier, layer, [body.uv[0], body.uv[1]]))
+}
+
+fn claimed(hits: &[Hit], filtered: &[u32], body: &InstanceRaw) -> Option<usize> {
+    let centre = [body.rect[0], body.rect[1]].map(f32::to_bits);
+    let hit = hits.iter().find(|hit| [hit.cx, hit.cy].map(f32::to_bits) == centre)?;
+    filtered.get(hit.index).map(|&store| store as usize)
+}
+
 pub(super) fn audit_atlas(
     instances: &[InstanceRaw],
-    atlas: Option<&AtlasMap>,
-    flips: usize,
-    velocity: f32,
-) {
-    let mut tiles: std::collections::HashMap<(u32, u32, u32, u32), usize> =
-        std::collections::HashMap::new();
-    for (position, instance) in instances.iter().enumerate() {
-        let mode = instance.misc[0];
-        if mode != 1 && mode != 2 {
-            continue;
-        }
-        let key = (mode, instance.misc[1], instance.uv[0].to_bits(), instance.uv[1].to_bits());
-        if let Some(previous) = tiles.insert(key, position) {
-            let prior = &instances[previous];
-            log::warn!(
-                "ATLAS_DBG dup mode={mode} layer={} insts {previous}@({:.0},{:.0} w{:.0}) & {position}@({:.0},{:.0} w{:.0}) flips={flips} vel={velocity:.0}",
-                instance.misc[1],
-                prior.rect[0],
-                prior.rect[1],
-                prior.rect[2],
-                instance.rect[0],
-                instance.rect[1],
-                instance.rect[2],
-            );
-        }
-    }
-    let Some(atlas) = atlas else {
-        return;
-    };
-    for (tier, map) in [("near", &atlas.near), ("far", &atlas.far)] {
-        let mut ids: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-        for (&index, slot) in &map.slot_of {
-            if let Some(other) = ids.insert(slot.id, index) {
-                log::warn!("ATLAS_DBG {tier} double-map id={} idx {other}&{index}", slot.id);
+    hits: &[Hit],
+    filtered: &[u32],
+    held: &[(InstanceRaw, u32, f32)],
+    atlas: &AtlasMap,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut owners = HashMap::new();
+    for (tier, name, map) in [(NEAR, "near", &atlas.near), (FAR, "far", &atlas.far)] {
+        for (&store, slot) in &map.slot_of {
+            let (uv, _, layer) =
+                if tier == NEAR { AtlasMap::near_uv(slot.id) } else { atlas.far_uv(slot.id) };
+            if let Some((other, _)) = owners.insert(tile_key(tier, layer, uv), (store, slot.state))
+            {
+                faults.push(format!("{name} double-map id={} idx {other}&{store}", slot.id));
             }
         }
     }
+    let kept: HashMap<Tile, usize> = held
+        .iter()
+        .filter_map(|(body, store, _)| Some((tile_of(body)?, *store as usize)))
+        .collect();
+    for body in instances {
+        let Some(tile) = tile_of(body) else { continue };
+        let Some(&(owner, state)) = owners.get(&tile) else { continue };
+        let taken = match kept.get(&tile) {
+            Some(&store) => store != owner,
+            None => state == SlotState::Pending,
+        };
+        let (tier, layer, _) = tile;
+        let [x, y, w, _] = body.rect;
+        if let Some(store) = claimed(hits, filtered, body)
+            && store != owner
+            && !kept.contains_key(&tile)
+        {
+            faults.push(format!("card idx {store} at ({x:.0},{y:.0} w{w:.0}) shows idx {owner}"));
+        }
+        if taken {
+            faults.push(format!(
+                "dup mode={tier} layer={layer} at ({x:.0},{y:.0} w{w:.0}) belongs to idx {owner}"
+            ));
+        }
+    }
+    faults
 }
 
 pub(super) fn enqueue_near(

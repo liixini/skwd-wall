@@ -5,13 +5,10 @@ use super::geometry::{
 };
 use super::model::{Globals, SandyUniformRaw, TransUniformRaw};
 use super::primitive::sandy_target_required;
-use super::textures::physical_array_layers;
+use super::shaders::{COMPOSED, FLIP_WGSL, ITEM_WGSL, SANDY_WGSL, TRANSITION_WGSL};
+use super::textures::{FAR_USAGE, NEAR_USAGE, PREVIEW_USAGE, SHARP_USAGE, physical_array_layers};
+use crate::rendering::programs::Program;
 use crate::rendering::wgsl_test_support::{assert_uniform_layout, parsed_wgsl};
-
-const ITEM_WGSL: &str = include_str!("../../../../shaders/item.wgsl");
-const SANDY_WGSL: &str = include_str!("../../../../shaders/sandy.wgsl");
-const SANDY_BLIT_WGSL: &str = include_str!("../../../../shaders/sandy_blit.wgsl");
-const TRANSITION_WGSL: &str = include_str!("../../../../shaders/transition.wgsl");
 
 #[test]
 fn array_layer_padding() {
@@ -70,8 +67,10 @@ fn every_shipped_shader_validates() {
         }
         let name =
             path.file_stem().and_then(|value| value.to_str()).expect("shader file stem").to_owned();
-        let source = std::fs::read_to_string(&path).expect("read shader source");
-        let module = parsed_wgsl(&name, &source);
+        let raw = std::fs::read_to_string(&path).expect("read shader source");
+        let composed = COMPOSED.iter().find(|(stem, _)| *stem == name);
+        let source = composed.map_or(raw.as_str(), |(_, source)| source);
+        let module = parsed_wgsl(&name, source);
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -86,41 +85,32 @@ fn every_shipped_shader_validates() {
 
 #[test]
 fn bind_groups_match_shaders() {
-    let create_rs = include_str!("create.rs");
     let bindings_rs = include_str!("bindings.rs");
     let sandy_rs = include_str!("sandy_resources.rs");
     let transition_rs = include_str!("transition_resources.rs");
-    for (shader, source, layout_source, layout_label, bind_source, bind_label) in [
-        ("item", ITEM_WGSL, create_rs, "skwd scene layout", bindings_rs, "skwd scene bind"),
-        (
-            "transition",
-            TRANSITION_WGSL,
-            transition_rs,
-            "skwd transition layout",
-            transition_rs,
-            "skwd transition bind",
-        ),
-        ("sandy", SANDY_WGSL, sandy_rs, "skwd sandy layout", sandy_rs, "skwd sandy bind"),
-        (
-            "sandy_blit",
-            SANDY_BLIT_WGSL,
-            sandy_rs,
-            "skwd sandy blit layout",
-            sandy_rs,
-            "skwd sandy blit bind",
-        ),
+    for (program, source, label) in [
+        (Program::Cards, bindings_rs, "skwd scene bind"),
+        (Program::Transition, transition_rs, "skwd transition bind"),
+        (Program::Sandy, sandy_rs, "skwd sandy bind"),
+        (Program::SandyBlit, sandy_rs, "skwd sandy blit bind"),
     ] {
-        let declared = shader_bindings(&parsed_wgsl(shader, source), 0);
-        assert_eq!(
-            binding_indices(descriptor_block(layout_source, layout_label)),
-            declared,
-            "{layout_label} vs {shader}"
-        );
-        assert_eq!(
-            binding_indices(descriptor_block(bind_source, bind_label)),
-            declared,
-            "{bind_label} vs {shader}"
-        );
+        assert_eq!(binding_indices(descriptor_block(source, label)), slots(program), "{label}");
+    }
+}
+
+fn slots(program: Program) -> Vec<u32> {
+    let mut indices: Vec<u32> =
+        program.blueprint().slots.entries.iter().map(|(binding, ..)| *binding).collect();
+    indices.sort_unstable();
+    indices
+}
+
+#[test]
+fn layouts_match_shaders() {
+    for program in Program::ALL {
+        let blueprint = program.blueprint();
+        let module = parsed_wgsl(blueprint.label, blueprint.source);
+        assert_eq!(slots(*program), shader_bindings(&module, 0), "{}", blueprint.label);
     }
 }
 
@@ -165,15 +155,15 @@ fn diamond_half_planes() {
 
 #[test]
 fn flip_overwrites_base() {
-    let module = parsed_wgsl("item", ITEM_WGSL);
+    let module = parsed_wgsl("flip", FLIP_WGSL);
     let fragment = entry_function(&module, "fs_main");
-    assert_eq!(stores_call_result(&module, fragment, "base", "flip_color"), 1);
+    assert_eq!(stores_call_result(&module, fragment, "base", "flipped"), 1);
 }
 
 #[test]
 fn flip_keeps_effect_output() {
-    assert!(ITEM_WGSL.contains("return col;"));
-    assert!(!ITEM_WGSL.contains("mix(col, sharp, smoothstep"));
+    assert!(FLIP_WGSL.contains("return vec4(flip_color("));
+    assert!(!FLIP_WGSL.contains("mix(col, sharp, smoothstep"));
 }
 
 #[test]
@@ -207,16 +197,16 @@ fn descriptor_block<'a>(source: &'a str, label: &str) -> &'a str {
 }
 
 fn binding_indices(block: &str) -> Vec<u32> {
+    let named = include_str!("textures.rs");
     let mut indices: Vec<u32> = block
         .match_indices("binding: ")
         .map(|(at, needle)| {
-            block[at + needle.len()..]
-                .split(',')
-                .next()
-                .expect("binding index")
-                .trim()
-                .parse()
-                .expect("binding index is a number")
+            let index = block[at + needle.len()..].split(',').next().expect("binding index").trim();
+            index.parse().unwrap_or_else(|_| {
+                let definition = format!("const {index}: u32 = ");
+                let from = named.find(&definition).expect("named binding") + definition.len();
+                named[from..].split(';').next().expect("binding value").parse().expect("number")
+            })
         })
         .collect();
     indices.sort_unstable();
@@ -379,11 +369,8 @@ fn stores_call_result(
     let called = module_function_handle(module, callee);
     stores_into(function, local)
         .into_iter()
-        .filter(|stored| match &function.expressions[*stored] {
-            naga::Expression::Compose { components, .. } => components.iter().any(|component| {
-                matches!(function.expressions[*component], naga::Expression::CallResult(handle) if handle == called)
-            }),
-            _ => false,
+        .filter(|stored| {
+            matches!(function.expressions[*stored], naga::Expression::CallResult(handle) if handle == called)
         })
         .count()
 }
@@ -467,6 +454,9 @@ fn globals_layout() {
             ("time", offset_of!(Globals, time)),
             ("vis", offset_of!(Globals, vis)),
             ("clip", offset_of!(Globals, clip)),
+            ("encoding", offset_of!(Globals, encoding)),
+            ("still", offset_of!(Globals, still)),
+            ("blur_copies", offset_of!(Globals, blur_copies)),
         ],
         std::mem::size_of::<Globals>(),
     );
@@ -573,5 +563,87 @@ fn chamfer_flag_matches_shader() {
     let module = parsed_wgsl("item", ITEM_WGSL);
     for name in ["sd_card", "sd_sheared_chamfered_box", "sd_sheared_rounded_box"] {
         module_function(&module, name);
+    }
+}
+
+#[test]
+fn sector_flags_match_shader() {
+    use crate::contracts::rendering::{
+        SECTOR, SECTOR_BARE_END, SECTOR_BARE_START, SECTOR_LINE, SECTOR_RIB, SECTOR_SQUEEZE,
+    };
+    let flags = [
+        ("SECTOR", SECTOR),
+        ("SECTOR_BARE_START", SECTOR_BARE_START),
+        ("SECTOR_BARE_END", SECTOR_BARE_END),
+        ("SECTOR_RIB", SECTOR_RIB),
+        ("SECTOR_SQUEEZE", SECTOR_SQUEEZE),
+        ("SECTOR_LINE", SECTOR_LINE),
+    ];
+    for (name, flag) in flags {
+        assert!(ITEM_WGSL.contains(&format!("const {name}: u32 = {flag}u;")), "{name}");
+    }
+    let bits = flags.iter().fold(0, |acc, (_, flag)| acc | flag);
+    assert_eq!(bits.count_ones() as usize, flags.len(), "distinct bits");
+}
+
+#[test]
+fn sector_half_planes() {
+    let module = parsed_wgsl("item", ITEM_WGSL);
+    let wedge = module_function(&module, "sd_convex_wedge");
+    assert_eq!(math_uses(wedge, naga::MathFunction::Dot), 4);
+    assert_eq!(math_uses(wedge, naga::MathFunction::Length), 2);
+    let sector = module_function(&module, "sd_sector");
+    assert_eq!(math_uses(sector, naga::MathFunction::Length), 1);
+    let sides = module_function(&module, "sector_sides");
+    assert_eq!(math_uses(sides, naga::MathFunction::Dot), 2);
+    let strip = module_function(&module, "edge_strip");
+    assert_eq!(math_uses(strip, naga::MathFunction::Abs), 1);
+}
+
+#[test]
+fn squeeze_mirrors_source() {
+    let module = parsed_wgsl("item", ITEM_WGSL);
+    let fold = module_function(&module, "mirror_fold");
+    assert_eq!(math_uses(fold, naga::MathFunction::Fract), 1);
+    assert_eq!(math_uses(fold, naga::MathFunction::Abs), 1);
+    assert_eq!(math_uses(fold, naga::MathFunction::Clamp), 0);
+}
+
+#[test]
+fn squeeze_samples_by_gradient() {
+    let module = parsed_wgsl("item", ITEM_WGSL);
+    let sign = module_function(&module, "mirror_sign");
+    assert_eq!(math_uses(sign, naga::MathFunction::Sign), 1);
+    let fragment = entry_function(&module, "fs_main");
+    let gradients = fragment
+        .expressions
+        .iter()
+        .filter(|(_, expression)| {
+            matches!(
+                expression,
+                naga::Expression::ImageSample { level: naga::SampleLevel::Gradient { .. }, .. }
+            )
+        })
+        .count();
+    assert_eq!(gradients, 3);
+}
+
+#[test]
+fn frame_targets_drawable() {
+    assert!(SHARP_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
+}
+
+#[test]
+fn copy_sources_flagged() {
+    let table = [
+        ("near", NEAR_USAGE, true),
+        ("far", FAR_USAGE, true),
+        ("preview", PREVIEW_USAGE, false),
+        ("sharp", SHARP_USAGE, true),
+    ];
+    for (name, usage, source) in table {
+        assert_eq!(usage.contains(wgpu::TextureUsages::COPY_SRC), source, "{name} source");
+        assert!(usage.contains(wgpu::TextureUsages::COPY_DST), "{name} dest");
+        assert!(usage.contains(wgpu::TextureUsages::TEXTURE_BINDING), "{name} sampled");
     }
 }

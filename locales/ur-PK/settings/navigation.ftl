@@ -57,13 +57,9 @@ settings-tab-note-displays = دیکھیں کہ ہر ڈسپلے کیا دکھا �
 settings-tab-note-sources = منتخب کریں کہ نئے وال پیپر کہاں سے مل اور ڈاؤن لوڈ ہو سکتے ہیں۔
 settings-tab-note-automation = وال پیپر تبدیلیوں کے گرد شیڈول اور کمانڈز چلائیں۔
 settings-tab-note-theme = منتخب کریں کہ وال پیپر کے رنگ باقی ڈیسک ٹاپ پر کیسے لاگو ہوں۔
-settings-studio-preview = لے آؤٹ کا پیش منظر
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = سیٹنگز تلاش کریں
-settings-studio-title = { $mode } کی شکل دیں
-settings-studio-intro = ایک لے آؤٹ خاندان منتخب کریں، پھر پورا لے آؤٹ یا انفرادی کارڈز ایڈجسٹ کریں۔
-settings-studio-back = < سیٹنگز
 settings-control-enabled = فعال
 settings-control-disabled = غیر فعال
 settings-control-confirm = { $label } کی تصدیق کریں
@@ -115,14 +111,12 @@ settings-place-bar = بار اور تلاش
 settings-place-wallpapers = وال پیپرز
 settings-place-keybinds = کی بائنڈنگز
 settings-place-system = سسٹم
-settings-place-note-home = ہر ترتیب بس ایک تلاش کے فاصلے پر ہے۔ تبدیلیاں کرتے ہی محفوظ ہو جاتی ہیں۔
 settings-place-note-bar = پکر کے اوپر فلٹر بار اور وال پیپر کی تلاش کیسے شروع ہوتی ہے۔
 settings-place-note-wallpapers = ہر ڈسپلے کیا دکھاتا ہے اور کیسے چلتا، آواز دیتا اور آرام کرتا ہے۔
 settings-place-note-colours = رنگ کہاں سے آتا ہے، کیسا دکھتا ہے اور کہاں جاتا ہے، اوپر سے نیچے۔
 settings-place-note-library = آپ کے فولڈرز، کون کون سے کسے دکھتے ہیں، اور وہ فائلیں جو Skwd رکھتا ہے۔
 settings-place-note-automation = وہ کام جو آپ کے بغیر ہوتے ہیں: گردش، شیڈول، آغاز اور آپ کی اپنی کمانڈز۔
 settings-place-note-system = پکر کی کارکردگی، بیٹری، زبان اور مدد۔
-settings-place-index-home = ہر چیز میں تلاش کریں، یا جو سب سے زیادہ استعمال کرتے ہیں وہاں سے شروع کریں۔
 settings-place-index-layout = پکر کی شکل، اس کی جگہ اور یہ کیسے کھلتا ہے۔
 settings-place-index-bar = فلٹرز، تلاش کے اختیارات، معنوی ماڈلز اور نظر آنے والے پینلز منتخب کریں۔
 settings-place-index-library = مقامات، پروفائلز، تھمب نیلز، کیشے اور بحالی۔
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }، { $second }، { $third } اور { $fourth }
         [many] { $first }، { $second }، { $third } اور دیگر
     }
+settings-studio-open = لے آؤٹ کھولیں

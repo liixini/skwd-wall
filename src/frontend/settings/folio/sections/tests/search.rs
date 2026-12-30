@@ -2,8 +2,10 @@ use std::collections::HashMap;
 
 use crate::contracts::settings::{SettingsSource, keys};
 use crate::frontend::settings::test_source::{FakeSettingsSource, place_source};
-use crate::frontend::settings::{ActionId, Control, SettingsSearchResult, search_hits};
-use crate::i18n::{set_language, tr};
+use crate::frontend::settings::{
+    ActionId, Control, SettingsSearchResult, search_hits, search_index, search_settings,
+};
+use crate::i18n::{pin_language, tr};
 
 use super::super::super::search_page::{Found, SUGGESTIONS, own_words, result_id};
 use super::super::{TokenSide, token_key};
@@ -104,7 +106,8 @@ pub(super) fn seed(
 }
 
 fn take(fit: &PageState, out: Option<&str>) -> (f32, f32) {
-    let hits = search_hits(&fit.query, place_source(&fit.cfg));
+    let source = place_source(&fit.cfg);
+    let hits = search_hits(&fit.query, &search_index(&source), &source);
     let found = Found { query: &fit.query, results: &hits.shown, total: hits.total, at: fit.at };
     let probe = Probe { found: Some(found), landed: None };
     let live = Live {
@@ -130,7 +133,7 @@ fn take(fit: &PageState, out: Option<&str>) -> (f32, f32) {
 #[test]
 #[ignore = "manual offscreen render of the search page"]
 fn render_search() {
-    let out = localized();
+    let (out, _gpu) = localized();
     let mut heights = Vec::new();
     for fit in page_states() {
         let (view, used) = take(&fit, Some(&format!("{out}/{}.png", fit.name)));
@@ -150,14 +153,12 @@ fn render_search() {
 #[test]
 #[ignore = "offscreen layout probe of the search page in every locale"]
 fn search_fits_every_locale() {
+    let _renderer = crate::frontend::headless::share(crate::frontend::ui::UI_FONT);
     let mut over = Vec::new();
     let mut worst = Vec::new();
     for language in crate::i18n::LANGUAGES {
-        set_language(language.tag);
-        iced_wgpu::graphics::text::font_system()
-            .write()
-            .expect("font system")
-            .load_font(crate::shell::ui_font_bytes(language.script).into());
+        pin_language(Some(language.tag));
+        crate::shell::use_bundled_fonts(language.script);
         let mut most = (0.0_f32, "");
         for fit in page_states() {
             let (view, used) = take(&fit, None);
@@ -170,7 +171,7 @@ fn search_fits_every_locale() {
         }
         worst.push(format!("{} {:.0} ({})", language.tag, most.0, most.1));
     }
-    set_language("en-US");
+    pin_language(Some("en-US"));
     if let Ok(out) = std::env::var(OUT) {
         std::fs::write(format!("{out}/search-fit.txt"), worst.join("\n")).expect("fit report");
     }
@@ -178,7 +179,7 @@ fn search_fits_every_locale() {
 }
 
 fn every_hit(cfg: &FakeSettingsSource, query: &str) -> Vec<SettingsSearchResult> {
-    search_hits(query, place_source(cfg)).shown
+    search_settings(query, &place_source(cfg))
 }
 
 #[test]
@@ -217,4 +218,33 @@ fn no_blank_results() {
             }
         }
     });
+}
+
+#[test]
+#[ignore = "manual offscreen render of page search and a shortcut landing"]
+fn render_relayout() {
+    let (out, _gpu) = localized();
+    let _renderer = crate::frontend::headless::share(crate::frontend::ui::UI_FONT);
+    let cfg = FakeSettingsSource::default().with_niri(true);
+    for query in ["blur", "transition"] {
+        let source = place_source(&cfg);
+        let hits = search_hits(query, &search_index(&source), &source);
+        let found = Found { query, results: &hits.shown, total: hits.total, at: None };
+        let probe = Probe { found: Some(found), landed: None };
+        let live = Live { search: Some(&probe), ..Live::default() };
+        let shot =
+            Shot { place: SHOT_PLACE, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
+        capture_in(SCREEN, &shot, &live, Some(&format!("{out}/search-{query}.png")), &mut []);
+    }
+    let page = crate::frontend::settings::page::WALLPAPERS_SOUND;
+    let sound = place_source(&cfg).place(page);
+    let landed = sound.sections.iter().enumerate().find_map(|(at, section)| {
+        let row =
+            section.rows().position(|row| row.control.path() == Some(keys::wallpaper::MUTE))?;
+        Some((at, row))
+    });
+    let probe = Probe { found: None, landed };
+    let live = Live { search: Some(&probe), ..Live::default() };
+    let shot = Shot { place: page, cfg: &cfg, open: None, pop: None, edit: None, weather: None };
+    capture_in(SCREEN, &shot, &live, Some(&format!("{out}/shortcut-sound-lit.png")), &mut []);
 }

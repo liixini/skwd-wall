@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = État de la surveillance indisponible
 settings-library-watch-unknown-desc = Ce daemon ne signale pas l’état de surveillance de la bibliothèque. Mettez à jour ou redémarrez skwd-walld.
 settings-library-watch-poll-failed-label = Le sondage ne peut pas lire un dossier de la bibliothèque
 settings-library-watch-poll-failed-desc = Vérifiez que chaque dossier de bibliothèque configuré est monté et lisible. Le sondage réessaiera dans { $interval } secondes.
-settings-library-watch-polling-label = Repli par sondage actif
-settings-library-watch-polling-desc = La surveillance native a échoué pour { $count ->
-    [one] { $count } dossier de la bibliothèque
-   *[other] { $count } dossiers de la bibliothèque
-    }. Jusqu’à { $budget } entrées sont vérifiées toutes les { $interval } secondes. Dernière convergence réussie : { $convergence }.
+settings-library-watch-polling-label = Interrogation active
+settings-library-watch-polling-desc = Jusqu’à { $budget } entrées sont vérifiées toutes les { $interval } secondes. Dernière synchronisation réussie : { $convergence }.
 settings-library-watch-recovering-label = Surveillance native rétablie
 settings-library-watch-recovering-desc = Le surveillant natif est de nouveau actif. Une analyse complète de transfert est encore en cours avant que la bibliothèque soit déclarée à jour.
 settings-library-watch-unavailable-label = Surveillance de la bibliothèque indisponible
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] { $count } masqué à l’intérieur
    *[other] { $count } masqués à l’intérieur
     }
+settings-profiles-copy-name = { $name } copie
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Copier
 settings-profiles-helm-desc = Active ce profil pour que la rotation et les planifications le suivent.
 settings-profiles-flag-desc = Ouvre un sélecteur dans ce profil et laisse le profil actif tel quel.

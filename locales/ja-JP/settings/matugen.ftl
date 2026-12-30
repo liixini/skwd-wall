@@ -77,3 +77,11 @@ settings-app-themes-reconnect-desc = 現在のファイルをバックアップ�
 
 settings-app-themes-custom-output-status = 既存のSkwdカスタム出力がこのアプリの配色を設定しています
 settings-app-themes-custom-switch = 切り替えるには下の管理テーマを選択してください。カスタム出力を使い続ける場合は、この設定をそのままにしてください。
+settings-app-themes-potential-conflict = 外部の配色設定の可能性
+settings-app-themes-review-action = 変更を確認
+settings-app-themes-confirm-desc = Skwd の配色を適用する前に、現在の配色設定を保存します。
+settings-app-themes-keep = 現在の設定を維持
+settings-app-themes-confirm = Skwd の配色を使う
+settings-app-themes-confirm-title = { $app } で Skwd の配色を使いますか？
+settings-app-themes-found-line = { $line } 行目で { $marker } を検出しました。
+settings-app-themes-current-scheme = 現在の KDE の配色: { $scheme }。

@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = واچر کی حالت دستیاب نہ�
 settings-library-watch-unknown-desc = یہ ڈیمن لائبریری واچ کی حالت رپورٹ نہیں کرتا۔ skwd-walld اپ ڈیٹ یا دوبارہ شروع کریں۔
 settings-library-watch-poll-failed-label = پولنگ ایک لائبریری فولڈر نہیں پڑھ سکتی
 settings-library-watch-poll-failed-desc = جانچیں کہ ہر ترتیب دیا گیا لائبریری فولڈر ماؤنٹ اور پڑھنے کے قابل ہے۔ پولنگ { $interval } سیکنڈ میں دوبارہ کوشش کرے گی۔
-settings-library-watch-polling-label = پولنگ فال بیک فعال
-settings-library-watch-polling-desc = نیٹو واچنگ { $count ->
-    [one] { $count } لائبریری فولڈر
-   *[other] { $count } لائبریری فولڈروں
-    } کے لیے ناکام ہوئی۔ ہر { $interval } سیکنڈ میں زیادہ سے زیادہ { $budget } اندراج جانچے جاتے ہیں۔ آخری کامیاب ہم آہنگی: { $convergence }۔
+settings-library-watch-polling-label = باقاعدہ جانچ فعال ہے
+settings-library-watch-polling-desc = ہر { $interval } سیکنڈ میں زیادہ سے زیادہ { $budget } اندراجات جانچے جاتے ہیں۔ آخری کامیاب ہم آہنگی: { $convergence }۔
 settings-library-watch-recovering-label = نیٹو واچنگ بحال ہو گئی
 settings-library-watch-recovering-desc = نیٹو واچر دوبارہ فعال ہے۔ لائبریری کو تازہ قرار دینے سے پہلے مکمل ہینڈ آف اسکین ابھی چل رہا ہے۔
 settings-library-watch-unavailable-label = لائبریری واچنگ دستیاب نہیں
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] اندر { $count } چھپا
    *[other] اندر { $count } چھپے
     }
+settings-profiles-copy-name = { $name } نقل
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = کاپی کریں
 settings-profiles-helm-desc = اسے فعال پروفائل بناتا ہے، اس لیے گردش اور شیڈول اس پر چلتے ہیں۔
 settings-profiles-flag-desc = اس پروفائل میں ایک پِکر کھولتا ہے اور فعال پروفائل کو ویسا ہی رہنے دیتا ہے۔

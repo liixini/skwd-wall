@@ -1,0 +1,4 @@
+alloc_free
+animated_rebuild_allocation_measurement
+preview_memory_returns
+sharp_upload_returns_memory

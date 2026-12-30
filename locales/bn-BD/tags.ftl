@@ -21,7 +21,7 @@ tags-clear-count = { $count }টি মুছুন
 tags-search-mode-tags = ট্যাগ
 tags-search-mode-describe = বর্ণনা
 tags-search-tags-placeholder = ট্যাগ ও মেটাডেটা খুঁজুন…
-tags-search-range-help = সীমা: width:1920..3840 · duration:<30s · size:>=10MiB · | মানে OR · - বাদ দেয়
+tags-search-range-help = সীমা: width:1920..3840 · duration:<30s · size:>=10MiB · f:"নাম" · | মানে OR · - বাদ দেয়
 tags-search-predicates = মেটাডেটা ফিল্টার
 tags-search-describe-placeholder = আপনার কাঙ্ক্ষিত ওয়ালপেপার বর্ণনা করুন…
 tags-search-model-default = SigLIP2 B/16

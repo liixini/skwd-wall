@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::contracts::daemon::{LibraryWatchMode, LibraryWatchRootStatus, LibraryWatchStatus};
+use crate::contracts::settings::drawing::{CacheSide, PackState, Phase, Status, stage};
 use crate::contracts::settings::{ExclusionScope, FolderKind, ProfileState, keys};
 use crate::frontend::settings::test_source::FakeSettingsSource;
 use crate::frontend::settings::{ActionId, Control, FoldersCtx, PageCtx, ProfilesCtx, SectionId};
@@ -160,7 +161,7 @@ fn stocked() -> Shelf<'static> {
     Shelf { folders: leaked(tree()), watch: Some(leaked(polling())), ..Shelf::default() }
 }
 
-const TABLE: [State; 13] = [
+const TABLE: [State; 16] = [
     State { name: "first-run", cfg: FakeSettingsSource::default, shelf: Shelf::default },
     State {
         name: "empty",
@@ -248,22 +249,71 @@ const TABLE: [State; 13] = [
             ..stocked()
         },
     },
+    State {
+        name: "recovering",
+        cfg: shelved,
+        shelf: || Shelf {
+            watch: Some(leaked(watching(LibraryWatchMode::RECOVERING))),
+            ..stocked()
+        },
+    },
+    State {
+        name: "poll-failed",
+        cfg: shelved,
+        shelf: || Shelf {
+            watch: Some(leaked(LibraryWatchStatus {
+                ok: false,
+                ..watching(LibraryWatchMode::POLLING)
+            })),
+            ..stocked()
+        },
+    },
+    State {
+        name: "poll-read",
+        cfg: shelved,
+        shelf: || Shelf { watch: Some(leaked(watching(LibraryWatchMode::POLLING))), ..stocked() },
+    },
 ];
 
+fn cache(phase: Phase, stage: &str, exclude: Option<CacheSide>) -> Status {
+    Status {
+        pack: PackState::Available,
+        phase,
+        stage: stage.to_string(),
+        progress: 0.42,
+        cache_bytes: 812 << 20,
+        exclude,
+        ..Status::default()
+    }
+}
+
+const CACHE_STATES: [&str; 3] = ["cache", "cache-excluded", "cache-removing"];
+
+fn cached(name: &str) -> (FakeSettingsSource, Status) {
+    let excluded =
+        FakeSettingsSource::default().with_text(keys::drawing::LIBRARY_EXCLUDE, "drawing");
+    match name {
+        "cache-excluded" => (excluded, cache(Phase::Idle, "", Some(CacheSide::Drawing))),
+        "cache-removing" => {
+            (excluded, cache(Phase::Preparing, stage::REMOVING, Some(CacheSide::Drawing)))
+        }
+        _ => (FakeSettingsSource::default(), cache(Phase::Idle, "", None)),
+    }
+}
+
 pub(super) fn states() -> Vec<FitState> {
-    TABLE
-        .iter()
-        .map(|state| FitState {
-            name: state.name.to_string(),
-            cfg: (state.cfg)(),
-            weather: None,
-            statuses: Vec::new(),
-            drawing: None,
-            playback: None,
-            connected: false,
-            apps: None,
-            backends: Vec::new(),
-            sddm: Vec::new(),
+    let plain = TABLE.iter().map(|state| ((state.cfg)(), state.name, None));
+    let drawn = CACHE_STATES.iter().map(|name| {
+        let (cfg, status) = cached(name);
+        (cfg, *name, Some(status))
+    });
+    plain
+        .chain(drawn)
+        .map(|(cfg, name, drawing)| FitState {
+            name: name.to_string(),
+            cfg,
+            drawing,
+            ..FitState::default()
         })
         .collect()
 }
@@ -279,7 +329,7 @@ pub(super) fn shelf(name: &str) -> Shelf<'static> {
 #[ignore = "manual offscreen render of the Library place"]
 fn render_library() {
     use crate::frontend::settings::category::LIBRARY as CATEGORY;
-    let out = localized();
+    let (out, _gpu) = localized();
     let mut heights = Vec::new();
     let section = |key| Some(SectionId::new(CATEGORY, key));
     let sentence = |path: &str| Some(token_key(path, 0, TokenSide::Sentence));
@@ -305,6 +355,9 @@ fn render_library() {
         ("library-storage", "stocked", section(STORAGE), None),
         ("library-storage-on", "trash-on", section(STORAGE), None),
         ("library-thumbnails", "stocked", section(THUMBS), None),
+        ("library-cache", "cache", section(THUMBS), None),
+        ("library-cache-excluded", "cache-excluded", section(THUMBS), None),
+        ("library-cache-removing", "cache-removing", section(THUMBS), None),
         ("library-active-menu", "stocked", None, sentence(keys::library::PROFILE)),
         (
             "library-quality-menu",
@@ -328,4 +381,36 @@ fn render_library() {
         heights.push(format!("{name}: used {used:.0} of {view:.0}"));
     }
     std::fs::write(format!("{out}/heights.txt"), heights.join("\n")).expect("heights");
+    page_shots(&out, &table);
+}
+
+fn page_shots(out: &str, table: &[FitState]) {
+    use crate::frontend::settings::category::LIBRARY as CATEGORY;
+    use crate::frontend::settings::page_key::{
+        LIBRARY_FOLDERS_AND_PROFILES as FOLDER_PAGE, LIBRARY_THUMBNAILS_AND_REPAIR as THUMB_PAGE,
+    };
+    let stocked = table.iter().find(|fit| fit.name == "stocked").expect("state");
+    let editor = Some(SectionId::new(CATEGORY, PROFILES));
+    for (name, open) in [("folders", None), ("folders-editor", editor)] {
+        let shot = Shot {
+            place: FOLDER_PAGE,
+            cfg: &stocked.cfg,
+            open,
+            pop: None,
+            edit: None,
+            weather: None,
+        };
+        capture_live(&shot, &stocked.live(), Some(&format!("{out}/{name}.png")));
+    }
+    let plain = FakeSettingsSource::default;
+    let thumbs = [
+        ("thumbnails", plain()),
+        ("thumbnails-clip-off", plain().with_flag(keys::we_render::CLIP_THUMBNAILS, false)),
+        ("thumbnails-live-off", plain().with_flag(keys::we_render::SCENE_CLIPS, false)),
+    ];
+    for (name, cfg) in &thumbs {
+        let shot =
+            Shot { place: THUMB_PAGE, cfg, open: None, pop: None, edit: None, weather: None };
+        capture_live(&shot, &super::Live::default(), Some(&format!("{out}/{name}.png")));
+    }
 }

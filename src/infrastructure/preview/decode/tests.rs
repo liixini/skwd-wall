@@ -198,9 +198,9 @@ fn warm_near_no_allocs() {
 fn near_pool_scroll_measurement() {
     const FILES: usize = 64;
     const DEFAULT_ITERATIONS: usize = 4096;
+    const MODE: &str = "SKWD_NEAR_POOL_BENCH_MODE";
 
-    let mode = std::env::var("SKWD_NEAR_POOL_BENCH_MODE")
-        .expect("set SKWD_NEAR_POOL_BENCH_MODE=baseline or candidate");
+    let [mode] = crate::infrastructure::tool_env::tool_env([MODE]);
     assert!(matches!(mode.as_str(), "baseline" | "candidate"));
     let iterations = std::env::var("SKWD_NEAR_POOL_BENCH_ITERATIONS")
         .ok()
@@ -228,11 +228,7 @@ fn near_pool_scroll_measurement() {
             pool.put(buffer);
         }
     }
-    // Exclude setup and allocator residue from the measured workload.
-    // SAFETY: `malloc_trim` accepts any non-negative padding value and does not
-    // receive or expose Rust-owned pointers. This Linux-only benchmark uses zero
-    // solely to discard allocator residue before sampling process memory.
-    unsafe { libc::malloc_trim(0) };
+    crate::shell::trim_heap();
     let (rss_before_kib, pss_before_kib, _) = self_memory_kib();
     let allocations_before = crate::infrastructure::observability::allocation::thread_alloc_count();
     let started = Instant::now();
@@ -240,8 +236,6 @@ fn near_pool_scroll_measurement() {
     for index in 0..iterations {
         let path = &paths[index % FILES];
         let marker = if mode == "baseline" {
-            // Mirror the successful pre-pool decode path, including its outer
-            // metadata/shape checks before the fresh whole-file read.
             let metadata = std::fs::metadata(path).unwrap();
             assert!(metadata.is_file());
             assert_eq!(metadata.len(), NEAR_CONTAINER_BYTES as u64);
@@ -259,9 +253,7 @@ fn near_pool_scroll_measurement() {
     let elapsed = started.elapsed();
     let allocations =
         crate::infrastructure::observability::allocation::thread_alloc_count() - allocations_before;
-    // SAFETY: as above, no Rust pointer or lifetime crosses the C boundary;
-    // trimming allocator residue makes the post-workload RSS/PSS sample useful.
-    unsafe { libc::malloc_trim(0) };
+    crate::shell::trim_heap();
     let (rss_after_kib, pss_after_kib, rss_high_water_kib) = self_memory_kib();
 
     if mode == "candidate" {
@@ -532,8 +524,29 @@ fn pool_lifo_then_fifo() {
     pool.enqueue(far_job_for(3, "unused"), true);
     pool.enqueue(far_job_for(4, "unused"), true);
 
-    let order = (0..4).map(|_| super::next_job(&pool.state).unwrap().store_idx).collect::<Vec<_>>();
+    let order =
+        (0..4).map(|_| super::next_job(&pool.state).unwrap().job.store_idx).collect::<Vec<_>>();
     assert_eq!(order, vec![4, 3, 1, 2]);
+}
+
+#[test]
+fn reset_drops_running_job() {
+    let (pool, uploads, _rx) = test_pool(0);
+    let decoded = || Ok(super::Decoded { data: vec![0; 4], blocks: true, recycle: None });
+    pool.enqueue(far_job_for(1, "unused"), true);
+    let old = super::next_job(&pool.state).unwrap();
+    pool.reset();
+    super::publish(&pool.state, &old.job, old.epoch, decoded());
+    super::publish(&pool.state, &old.job, old.epoch, Err(String::from("gone")));
+    let drained = pool.drain_done();
+    assert!(drained.done.is_empty() && drained.failed.is_empty());
+    assert!(uploads.lock().unwrap().is_empty());
+
+    pool.enqueue(far_job_for(2, "unused"), true);
+    let new = super::next_job(&pool.state).unwrap();
+    super::publish(&pool.state, &new.job, new.epoch, decoded());
+    assert_eq!(pool.drain_done().done[0].store_idx, 2);
+    assert_eq!(uploads.lock().unwrap().len(), 1);
 }
 
 #[test]

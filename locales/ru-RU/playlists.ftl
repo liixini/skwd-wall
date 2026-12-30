@@ -92,7 +92,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = Нет плейлистов, подходящих под этот поиск.
 playlists-picker-hint = Выберите обои для просмотра. Воспроизведение не изменится.
-playlists-filter-help = Filter reference
+playlists-filter-help = Справка по фильтрам
 playlists-help-combine = Разделяйте фильтры пробелами. Должен совпасть каждый фильтр, кроме правил папок: подходит элемент из любой указанной папки. Заключайте пути с пробелами в кавычки.
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

@@ -5,7 +5,7 @@ fn wire_query_keys() {
     let wire = serde_json::to_value(Query::from(SemanticQuery {
         generation: 4,
         text: String::from("rain"),
-        negative_query: Some(String::from("people")),
+        negative: Some(String::from("people")),
         exclusions: vec![String::from("nsfw")],
         top_k: 12,
         max_results: 256,
@@ -176,7 +176,7 @@ done
     assert!(service.query(SemanticQuery {
         generation: 7,
         text: String::from("rain"),
-        negative_query: None,
+        negative: None,
         exclusions: Vec::new(),
         top_k: 1,
         max_results: 1,
@@ -216,7 +216,7 @@ fn drop_terminates_helper() {
     assert!(service.query(SemanticQuery {
         generation: 1,
         text: String::from("rain"),
-        negative_query: None,
+        negative: None,
         exclusions: Vec::new(),
         top_k: 1,
         max_results: 1,
@@ -248,43 +248,10 @@ fn drop_terminates_helper() {
 #[test]
 fn typing_burst_last_query() {
     let (tx, rx) = mpsc::channel();
-    let sender = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(5));
-        tx.send(ServiceCommand::Query(Query {
-            generation: 2,
-            text: String::from("cozy bedroom"),
-            negative_query: None,
-            negative_weight: 0.5,
-            top_k: 10,
-            score_window: 0.035,
-            min_score_prominence: 0.015,
-            max_results: 256,
-            min_results: 8,
-            exclusions: Vec::new(),
-            debounce: Duration::from_millis(25),
-        }))
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        tx.send(ServiceCommand::Query(Query {
-            generation: 3,
-            text: String::from("cozy bedroom rainstorm"),
-            negative_query: None,
-            negative_weight: 0.5,
-            top_k: 10,
-            score_window: 0.035,
-            min_score_prominence: 0.015,
-            max_results: 256,
-            min_results: 8,
-            exclusions: Vec::new(),
-            debounce: Duration::from_millis(25),
-        }))
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(40));
-    });
-    let first = Query {
-        generation: 1,
-        text: String::from("cozy"),
-        negative_query: None,
+    let typed = |generation, text: &str| Query {
+        generation,
+        text: String::from(text),
+        negative: None,
         negative_weight: 0.5,
         top_k: 10,
         score_window: 0.035,
@@ -294,10 +261,12 @@ fn typing_burst_last_query() {
         exclusions: Vec::new(),
         debounce: Duration::from_millis(25),
     };
+    tx.send(ServiceCommand::Query(typed(2, "cozy bedroom"))).unwrap();
+    tx.send(ServiceCommand::Query(typed(3, "cozy bedroom rainstorm"))).unwrap();
 
-    let query = debounce_query(&rx, first).unwrap();
+    let query = debounce_query(&rx, typed(1, "cozy")).unwrap();
 
-    sender.join().unwrap();
+    drop(tx);
     assert_eq!(query.generation, 3);
     assert_eq!(query.text, "cozy bedroom rainstorm");
 }
@@ -308,7 +277,7 @@ fn zero_debounce_immediate() {
     let query = Query {
         generation: 9,
         text: String::from("red haired anime woman"),
-        negative_query: None,
+        negative: None,
         negative_weight: 0.5,
         top_k: 10,
         score_window: 0.035,

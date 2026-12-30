@@ -1,7 +1,60 @@
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending};
+use crate::contracts::daemon::{AppThemeRefreshTarget, AppThemeTarget};
+
+pub(crate) fn app_theme_busy(app: &App) -> bool {
+    app.daemon.app_theme_write.is_some()
+        || app.daemon.pending.values().any(|pending| matches!(pending, Pending::AppThemeSet))
+}
+
+pub(crate) fn mark_app_busy(entry: &mut crate::contracts::daemon::AppThemeStatus) {
+    entry.state = crate::contracts::daemon::APP_THEME_BUSY.into();
+    entry.can_enable = false;
+    entry.can_disable = false;
+}
+
+pub(crate) fn write_app_theme(app: &mut App, target: AppThemeTarget) {
+    if app_theme_busy(app) {
+        if !app.daemon.app_theme_queue.contains(&target) {
+            app.daemon.app_theme_queue.push(target);
+        }
+        return;
+    }
+    match target {
+        AppThemeTarget::App(id) => {
+            let enabled = app.daemon.app_themes.as_ref().is_some_and(|result| {
+                result.apps.iter().any(|entry| entry.id == id && entry.enabled)
+            });
+            if enabled {
+                app.call_tracked(
+                    wall_proto::rpc::THEME_APP_SET,
+                    json!(wall_proto::AppThemeSet {
+                        id,
+                        enabled: true,
+                        adopt: false,
+                        confirm: None
+                    }),
+                    Pending::AppThemeSet,
+                );
+            }
+        }
+        AppThemeTarget::Refresh(AppThemeRefreshTarget { integration, profile }) => {
+            app.call_tracked(
+                wall_proto::rpc::THEME_APPS_REFRESH,
+                json!(wall_proto::AppThemeRefresh { integration, profile }),
+                Pending::AppThemeSet,
+            );
+        }
+    }
+}
+
+pub(crate) fn resume_app_theme_writes(app: &mut App) {
+    while !app_theme_busy(app) && !app.daemon.app_theme_queue.is_empty() {
+        let target = app.daemon.app_theme_queue.remove(0);
+        write_app_theme(app, target);
+    }
+}
 
 pub(crate) fn local_static_palette(
     app: &App,
@@ -61,28 +114,28 @@ pub(crate) fn theme_designer_save(app: &mut App, apply: bool) -> bool {
     );
     app.config.set_key(skwd_config::keys::theme::SAVED_THEMES, serde_json::Value::Array(themes));
     if apply {
-        app.config.set_key(skwd_config::keys::theme::POLICY, json!("fixed"));
-        app.config.set_key(skwd_config::keys::theme::STATIC_THEME, json!(name));
-        app.config.set_key(
-            skwd_config::keys::theme::MODE,
-            json!(if candidate.dark { "dark" } else { "light" }),
+        let wallpaper = crate::app::update::theme::selected_wallpaper_key(app);
+        let mode = if candidate.dark { "dark" } else { "light" };
+        crate::app::update::theme::save_theme_settings(
+            app,
+            wallpaper.as_deref(),
+            vec![
+                (skwd_config::keys::theme::POLICY, json!("fixed")),
+                (skwd_config::keys::theme::STATIC_THEME, json!(name)),
+                (skwd_config::keys::theme::MODE, json!(mode)),
+            ],
         );
+    } else {
+        app.config.persist();
     }
-    if apply {
-        crate::app::update::theme::update_pinned_wallpaper_settings(app);
-    }
-    app.config.persist();
     app.call_tracked("effects.list", json!({}), Pending::EffectThemes);
     if apply {
-        app.daemon.client.call("wall.retheme", json!({}));
+        app.send("wall.retheme", json!({}));
         app.invalidate_swatch();
     }
     if crate::infrastructure::theme::profile_in_use(app.config.root(), &name) {
-        app.call_tracked(
-            wall_proto::rpc::THEME_APPS_REFRESH,
-            json!(wall_proto::AppThemeRefresh { integration: None, profile: Some(name.clone()) }),
-            Pending::AppThemeSet,
-        );
+        let target = AppThemeRefreshTarget { integration: None, profile: Some(name.clone()) };
+        write_app_theme(app, AppThemeTarget::Refresh(target));
     }
     if let Some(designer) = app.panels.theme_designer.as_mut() {
         designer.mark_saved(name);

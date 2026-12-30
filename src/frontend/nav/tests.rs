@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::nav::{Ends, follow, land, lap, rebase, step};
+use super::step::{Ends, follow, land, lap, rebase, step, wrap};
 use crate::frontend::animation::Spring;
 
 #[test]
@@ -82,6 +82,14 @@ fn lap_picks_nearest_copy() {
     assert_eq!(lap(10.0, 990.0, 1000.0), 1.0);
     assert_eq!(lap(990.0, 10.0, 1000.0), -1.0);
     assert_eq!(lap(400.0, 500.0, 1000.0), 0.0);
+}
+
+#[test]
+fn wrap_nearest_copy() {
+    assert_eq!(wrap(990.0, 1000.0), -10.0);
+    assert_eq!(wrap(-990.0, 1000.0), 10.0);
+    assert_eq!(wrap(400.0, 1000.0), 400.0);
+    assert_eq!(wrap(7.0, 0.0), 7.0);
 }
 
 #[test]

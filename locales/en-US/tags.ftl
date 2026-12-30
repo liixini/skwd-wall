@@ -21,7 +21,7 @@ tags-clear-count = Clear { $count }
 tags-search-mode-tags = Tags
 tags-search-mode-describe = Describe
 tags-search-tags-placeholder = Search tags and metadata…
-tags-search-range-help = Ranges: width:1920..3840 · duration:<30s · size:>=10MiB · | means OR · - excludes
+tags-search-range-help = Ranges: width:1920..3840 · duration:<30s · size:>=10MiB · f:"name" · | means OR · - excludes
 tags-search-predicates = Metadata filters
 tags-search-describe-placeholder = Describe the wallpaper you want…
 tags-search-model-default = SigLIP2 B/16

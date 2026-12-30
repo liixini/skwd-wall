@@ -5,6 +5,7 @@ use skwd_config::LibraryItem;
 use crate::app::SearchMode;
 use crate::domain::library::catalog::{Wallpaper, WallpaperKind};
 use crate::domain::library::filter::{ALL_WALLPAPERS, Filters};
+use crate::domain::library::search::parse_library_search;
 use crate::frontend::theme::Palette;
 use crate::infrastructure::config::Config;
 
@@ -39,11 +40,9 @@ impl App {
     ) -> std::rc::Rc<Vec<crate::domain::library::search::TagEntry>> {
         use std::hash::{Hash, Hasher};
 
-        let filter_query = if self.tags.search_mode == SearchMode::Tags {
-            crate::app::tag_search_partial(&self.tags.tag_search)
-        } else {
-            ""
-        };
+        let narrows = self.tags.search_mode == SearchMode::Tags;
+        let filter_query =
+            if narrows { crate::app::tag_search_partial(&self.tags.tag_search) } else { "" };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.library_session.library.tag_revision().hash(&mut hasher);
         self.library_session.filters.tags.hash(&mut hasher);
@@ -63,6 +62,31 @@ impl App {
         let entries = std::rc::Rc::new(entries);
         *self.tags.cloud_cache.borrow_mut() = Some((key, entries.clone()));
         entries
+    }
+
+    pub(in crate::app) fn typed_entry(&self) -> Option<(&str, bool)> {
+        let text = &self.tags.tag_search;
+        let partial = crate::app::tag_search_partial(text);
+        let revision = self.library_session.library.tag_revision();
+        let held = self
+            .tags
+            .entry_cache
+            .borrow()
+            .as_ref()
+            .filter(|held| held.text == *text && held.revision == revision)
+            .map(|held| held.excluding);
+        let excluding = held.unwrap_or_else(|| {
+            let parsed = parse_library_search(text, &self.tag_vocabulary());
+            let excluding = (!parsed.dangling).then_some(!partial.is_empty() && parsed.excluding);
+            *self.tags.entry_cache.borrow_mut() =
+                Some(crate::app::state::TypedEntry { text: text.clone(), revision, excluding });
+            excluding
+        });
+        excluding.map(|excluding| (partial, excluding))
+    }
+
+    pub(in crate::app) fn tag_vocabulary(&self) -> HashSet<String> {
+        self.library_session.library.catalog().tags.values().flatten().cloned().collect()
     }
 
     pub(in crate::app) fn apply_library_profile(&mut self) {

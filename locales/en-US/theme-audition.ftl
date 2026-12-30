@@ -48,12 +48,12 @@ settings-playback-paused-process = Paused: { $names } is running
 settings-playback-paused-fullscreen = Paused: fullscreen window
 settings-playback-paused-focused = Paused: focused window
 settings-playback-resuming = Waiting to resume
-settings-playback-no-rule = No automatic pause rule is active
+settings-playback-no-rule = Nothing is pausing wallpapers right now
 
 settings-paper-layer-label = Wallpaper layer
 settings-paper-layer-desc = Wayland layer for videos and scenes. Use Background with Niri's place-within-backdrop rule to show the active wallpaper behind the overview.
-settings-paper-layer-bottom = Bottom (default)
-settings-paper-layer-background = Background
+settings-paper-layer-bottom = Bottom
+settings-paper-layer-background = Background (default)
 settings-paper-layer-top = Top
 settings-paper-layer-overlay = Overlay
 settings-paper-overview-only-label = Animate only in Niri overview

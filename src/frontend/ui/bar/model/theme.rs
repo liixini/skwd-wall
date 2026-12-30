@@ -179,6 +179,7 @@ fn push_label(items: &mut Vec<BarItem>, x: &mut f32, scale: f32, text: &'static 
     let size = 9.0 * scale;
     let width = text_width(text, size, false) + 4.0 * scale;
     items.push(BarItem {
+        enabled: true,
         x: *x,
         y: 0.0,
         w: width,
@@ -208,6 +209,7 @@ fn push_option(
     let skew = 10.0 * scale;
     let width = text_width(label, size, false) + 24.0 * scale + skew;
     items.push(BarItem {
+        enabled: true,
         x: *x,
         y: 0.0,
         w: width,

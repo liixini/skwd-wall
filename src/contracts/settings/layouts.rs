@@ -1,7 +1,10 @@
-use crate::contracts::picker::Mode;
+use crate::contracts::picker::{
+    BiasExit, BiasOrigin, BiasSwap, CrescentsExit, LighthouseEdge, LighthouseExit, LighthouseLook,
+    LighthousePreview, LighthouseScroll, LighthouseSlices, LighthouseSwap, Mode,
+};
 
-use super::corners;
 use super::keys::{filter_bar, general, launch, motion, selector, video_preview};
+use super::{borders, corners};
 
 pub const DEFAULT_CORNER: f64 = 12.0;
 pub const SAVED_LAYOUTS: &str = "components.wallpaperSelector.savedLayouts";
@@ -38,7 +41,7 @@ pub struct Premade {
     pub values: &'static [(&'static str, Stored)],
 }
 
-pub const PREMADES: [Premade; 6] = [
+pub const PREMADES: [Premade; 9] = [
     Premade {
         name: "settings-layout-premade-classic",
         desc: "settings-layout-premade-classic-desc",
@@ -96,6 +99,39 @@ pub const PREMADES: [Premade; 6] = [
         values: &[
             (selector::DEPTH_COUNT, Stored::Number(9.0)),
             (selector::DEPTH_SPACING_PX, Stored::Number(90.0)),
+        ],
+    },
+    Premade {
+        name: "settings-layout-premade-lighthouse",
+        desc: "settings-layout-premade-lighthouse-desc",
+        mode: Mode::Lighthouse,
+        values: &[
+            (selector::LIGHTHOUSE_EDGE, Stored::Text(LighthouseEdge::Bottom.as_key())),
+            (selector::LIGHTHOUSE_SLICES, Stored::Text(LighthouseSlices::Wide.as_key())),
+            (selector::LIGHTHOUSE_SCROLL, Stored::Text(LighthouseScroll::Silk.as_key())),
+            (selector::LIGHTHOUSE_EXIT, Stored::Text(LighthouseExit::Home.as_key())),
+            (selector::LIGHTHOUSE_LOOK, Stored::Text(LighthouseLook::Plain.as_key())),
+            (selector::LIGHTHOUSE_SWAP, Stored::Text(LighthouseSwap::Classic.as_key())),
+            (selector::LIGHTHOUSE_PREVIEW, Stored::Text(LighthousePreview::Selection.as_key())),
+        ],
+    },
+    Premade {
+        name: "settings-layout-premade-crescents",
+        desc: "settings-layout-premade-crescents-desc",
+        mode: Mode::Crescents,
+        values: &[
+            (selector::CRESCENTS_PREVIEW, Stored::Text(LighthousePreview::Selection.as_key())),
+            (selector::CRESCENTS_EXIT, Stored::Text(CrescentsExit::Home.as_key())),
+        ],
+    },
+    Premade {
+        name: "settings-layout-premade-bias",
+        desc: "settings-layout-premade-bias-desc",
+        mode: Mode::Bias,
+        values: &[
+            (selector::BIAS_ORIGIN, Stored::Text(BiasOrigin::BottomRight.as_key())),
+            (selector::BIAS_SWAP, Stored::Text(BiasSwap::Sweep.as_key())),
+            (selector::BIAS_EXIT, Stored::Text(BiasExit::Home.as_key())),
         ],
     },
 ];
@@ -219,6 +255,28 @@ const PLAIN_PATHS: &[&str] = &[
     selector::COLLECTION_TILT,
     selector::COLLECTION_CORNERS,
     selector::COLLECTION_SPEED,
+    selector::LIGHTHOUSE_EDGE,
+    selector::LIGHTHOUSE_SLICES,
+    selector::LIGHTHOUSE_SCROLL,
+    selector::LIGHTHOUSE_EXIT,
+    selector::LIGHTHOUSE_LOOK,
+    selector::LIGHTHOUSE_SWAP,
+    selector::LIGHTHOUSE_PREVIEW,
+    selector::CRESCENTS_PREVIEW,
+    selector::CRESCENTS_EXIT,
+    selector::BIAS_ORIGIN,
+    selector::BIAS_SWAP,
+    selector::BIAS_EXIT,
+    filter_bar::STYLE_SLICES,
+    filter_bar::STYLE_DEPTH,
+    filter_bar::STYLE_WALL,
+    filter_bar::STYLE_HEX,
+    filter_bar::STYLE_SANDY,
+    filter_bar::STYLE_HAND,
+    filter_bar::STYLE_COLLECTION,
+    filter_bar::STYLE_LIGHTHOUSE,
+    filter_bar::STYLE_CRESCENTS,
+    filter_bar::STYLE_BIAS,
     selector::FRAME_ENABLED,
     selector::FRAME_X,
     selector::FRAME_Y,
@@ -250,6 +308,7 @@ const PLAIN_PATHS: &[&str] = &[
     selector::FLIP_DURATION_MS,
     motion::FILTER_SWAP_SPEED,
     selector::START_POSITION,
+    selector::OPEN_ON_CURRENT,
     launch::ANIMATION,
     motion::LAUNCH_SPEED,
     general::OPEN_FADE_FROM,
@@ -265,5 +324,6 @@ pub fn layout_paths() -> impl Iterator<Item = &'static str> {
     let corner_paths = corners::ALL
         .iter()
         .flat_map(|keys| [keys.style, keys.same, keys.all].into_iter().chain(keys.values));
-    PLAIN_PATHS.iter().copied().chain(corner_paths)
+    let border_paths = borders::ALL.iter().flat_map(borders::BorderKeys::paths);
+    PLAIN_PATHS.iter().copied().chain(corner_paths).chain(border_paths)
 }

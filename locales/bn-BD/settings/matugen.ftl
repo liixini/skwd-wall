@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = বর্তমান ফাইলের �
 
 settings-app-themes-custom-output-status = বিদ্যমান Skwd কাস্টম আউটপুট এই অ্যাপের রং নির্ধারণ করে
 settings-app-themes-custom-switch = বদলাতে নিচের ম্যানেজড থিম বেছে নিন, অথবা আপনার কাস্টম আউটপুট ব্যবহার চালিয়ে যেতে এটি অপরিবর্তিত রাখুন।
+settings-app-themes-potential-conflict = সম্ভাব্য বাহ্যিক রঙের সেটআপ
+settings-app-themes-review-action = পরিবর্তন পর্যালোচনা করুন
+settings-app-themes-confirm-desc = নিজের রং প্রয়োগ করার আগে Skwd বর্তমান রঙের সেটিংস সংরক্ষণ করে।
+settings-app-themes-keep = বর্তমান সেটআপ রাখুন
+settings-app-themes-confirm = Skwd-এর রং ব্যবহার করুন
+settings-app-themes-confirm-title = { $app }-এ Skwd-এর রং ব্যবহার করবেন?
+settings-app-themes-found-line = { $line } নম্বর লাইনে { $marker } পাওয়া গেছে।
+settings-app-themes-current-scheme = বর্তমান KDE রঙের স্কিম: { $scheme }।

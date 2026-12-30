@@ -1,17 +1,19 @@
 use std::collections::HashSet;
 
+use crate::contracts::rendering::FOOTAGE;
 use crate::domain::library::catalog::WallpaperKind;
 use glam::{Mat4, Vec3};
 
+use crate::frontend::animation::lerp;
 use crate::frontend::scene::hand::{
     self, Axis, CROP_ZOOM, Camera, GHOST_LEVELS, PAD, Pose, Quad, Rot, Y,
 };
-use crate::frontend::scene::layout::{CardCorners, HexShape, Hit};
+use crate::frontend::scene::layout::{CardBorders, CardCorners, HexShape, Hit};
 use crate::frontend::scene::{Chrome, InstanceRaw};
 use crate::rendering::scene::atlas::AtlasMap;
 use crate::rendering::scene::{BACKDROP, BACKFACE, GHOST, MUTED, PROJECTED, RIBBON_COLUMNS};
 
-use super::layout_helpers::{chrome_kind, color4};
+use super::layout_helpers::{HAND_HOVER_BORDER, REST_BORDER, blend, chrome_kind, linear4};
 use super::model::{Face, Layout, RebuildCtx, RebuildSinks, RevealPhase, SceneCore};
 
 pub(super) struct Stage {
@@ -19,6 +21,7 @@ pub(super) struct Stage {
     pub(super) hw: f32,
     pub(super) hh: f32,
     pub(super) corners: CardCorners,
+    pub(super) borders: CardBorders,
     pub(super) skew: f32,
     pub(super) cam: Camera,
     pub(super) rig: (f32, f32),
@@ -63,6 +66,7 @@ impl SceneCore {
             hw,
             hh,
             corners: hp.corners.scaled(k),
+            borders: hp.borders.fitted(hw, hh),
             skew: hp.skew * k,
             cam: Camera {
                 d: hp.perspective * k,
@@ -277,7 +281,7 @@ impl SceneCore {
             ];
         }
         inst.misc[3] |= PROJECTED | if columns { RIBBON_COLUMNS } else { 0 };
-        inst.border = [0.0, 0.0, 0.0, 0.5];
+        inst.border = REST_BORDER;
         inst.params[1] = 1.0;
         set_quad(&mut inst, quad, locals);
         inst
@@ -343,17 +347,15 @@ impl SceneCore {
             (stage.hw, stage.hh),
         );
         inst.params[2] = opacity;
+        let borders = stage.borders;
+        inst.params[1] = borders.card;
         let prim = ctx.palette.primary;
         if idx.is_some() {
-            let base = [prim.r * lift_t, prim.g * lift_t, prim.b * lift_t, 0.5 + 0.1 * lift_t];
-            let cur = color4(prim, 1.0);
-            inst.border = [
-                base[0] + (cur[0] - base[0]) * sel_t,
-                base[1] + (cur[1] - base[1]) * sel_t,
-                base[2] + (cur[2] - base[2]) * sel_t,
-                base[3] + (cur[3] - base[3]) * sel_t,
-            ];
-            inst.params[1] = 1.0 + 2.0 * sel_t;
+            let [r, g, b, _] = linear4(prim, 1.0);
+            let base = [r * lift_t, g * lift_t, b * lift_t, 0.5 + 0.1 * lift_t];
+            inst.border = blend(base, linear4(prim, 1.0), sel_t);
+            let lifted = lerp(borders.card, borders.hover(HAND_HOVER_BORDER), lift_t);
+            inst.params[1] = borders.frame(lifted, sel_t);
         }
         let [cx, cy, hw, hh] = quad.bounds();
         let hit = idx.map(|index| Hit {
@@ -368,6 +370,8 @@ impl SceneCore {
             hex_shape: HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         });
         if idx == Some(self.current) {
             let item = &ctx.catalog.items[store];
@@ -423,7 +427,7 @@ impl SceneCore {
         let depth_factor = 1.0 - 0.16 * n.abs();
         let shift = (stage.parallax.0 * depth_factor, stage.parallax.1 * depth_factor);
         let pv = ctx.palette.surface_variant;
-        let plate_fill = [pv.r, pv.g, pv.b, 1.0];
+        let plate_fill = linear4(pv, 1.0);
         let mut quads = Vec::with_capacity(poses.len());
         for (cut, pose) in cuts.iter().zip(poses) {
             let origin = hand::ribbon_origin(cut, axis);
@@ -460,6 +464,7 @@ impl SceneCore {
                 }
                 draws.push(Draw { depth: quad.depth, inst, hit: None });
             } else if show_back {
+                self.card.turned = self.card.flipped;
                 let mirrored = hand::mirrored_cut(cut);
                 let quad = hand::project_quad(
                     &stage.cam,
@@ -584,6 +589,8 @@ impl SceneCore {
             hex_shape: HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         };
         draws.push(Draw { depth: quad.depth, inst, hit: Some(hit) });
     }
@@ -674,7 +681,7 @@ impl SceneCore {
                     shift,
                     (hw, hh),
                 );
-                inst.border = [prim.r, prim.g, prim.b, 0.5];
+                inst.border = linear4(prim, 0.5);
                 (inst, quad, slat.idx)
             }
             Face::Slice { store, column } | Face::Back { store, column } => {
@@ -692,9 +699,9 @@ impl SceneCore {
                 if matches!(face, Face::Back { .. }) {
                     inst.misc[3] |= MUTED;
                     let pv = ctx.palette.surface_variant;
-                    inst.fill = [pv.r, pv.g, pv.b, 1.0];
+                    inst.fill = linear4(pv, 1.0);
                 }
-                inst.border = [prim.r, prim.g, prim.b, 0.35];
+                inst.border = linear4(prim, 0.35);
                 inst.params[1] = 1.0;
                 set_quad(&mut inst, &quad, locals);
                 (inst, quad, self.current)
@@ -793,6 +800,8 @@ impl SceneCore {
             hex_shape: HexShape::Hexagon,
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         })
     }
 
@@ -856,7 +865,7 @@ impl SceneCore {
             0.0,
             true,
         );
-        if inst.misc[0] == 3
+        if inst.misc[0] == FOOTAGE
             && let Some(id) = ctx.atlas.as_ref().and_then(|atlas| atlas.near.ready(store))
         {
             let (offset, scale, layer) = AtlasMap::near_uv(id);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::infrastructure::semantic::QUERY_DEBOUNCE;
 
 #[test]
 fn semantic_result_reorders_and_rolls() {
@@ -240,21 +241,21 @@ fn numeric_query_filters_indexed_catalog_metadata_live() {
 
     let _ = update(
         &mut app,
-        Message::Tag(TagMsg::QueryInput(String::from("res:>=2560x1440 duration:<3min"))),
+        Message::Tag(TagMsg::QueryInput(String::from("res:>=2560x1440 duration:<3min "))),
     );
 
     assert_eq!(filtered_names(&app), ["uhd.mp4"]);
-    assert!(app.library_session.filters.numeric.is_valid());
-    assert_eq!(app.library_session.filters.numeric.chips().len(), 2);
+    assert!(app.library_session.filters.fields.is_valid());
+    assert_eq!(app.library_session.filters.fields.chips().len(), 2);
     assert!(app.tags.matching_tags_open);
 
     let _ = update(&mut app, Message::Tag(TagMsg::CloudClick(String::from("night"), false)));
     assert_eq!(filtered_names(&app), ["uhd.mp4"]);
     assert!(app.tags.tag_search.contains("res:>=2560x1440"));
-    assert!(!app.library_session.filters.numeric.is_empty());
+    assert!(!app.library_session.filters.fields.is_empty());
 
     let _ = update(&mut app, Message::ClearTags);
-    assert!(app.library_session.filters.numeric.is_empty());
+    assert!(app.library_session.filters.fields.is_empty());
     assert_eq!(app.library_session.filtered.len(), 2);
 }
 
@@ -266,10 +267,10 @@ fn malformed_numeric_query_is_visible_and_fail_closed() {
     let mut app = test_app();
     seed(&mut app, &[item]);
 
-    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("width:3840..1920"))));
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("width:3840..1920 "))));
 
     assert!(app.library_session.filtered.is_empty());
-    let chips = app.library_session.filters.numeric.chips();
+    let chips = app.library_session.filters.fields.chips();
     assert_eq!(chips.len(), 1);
     assert!(chips[0].invalid);
 }
@@ -290,10 +291,14 @@ fn workshop_search_filters_library() {
         ("https://steamcommunity.com/sharedfiles/filedetails/?id=2345678901", "Video"),
     ] {
         let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(query.into())));
+        pause(&mut app, QUERY_DEBOUNCE);
+        super::run_frames(&mut app, SWAP_FRAMES);
         assert_eq!(filtered_names(&app), [name]);
         assert!(app.tags.matching_tags_open);
     }
-    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput("9999999999".into())));
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput("9999999999 ".into())));
+    pause(&mut app, QUERY_DEBOUNCE);
+    super::run_frames(&mut app, SWAP_FRAMES);
     assert!(app.library_session.filtered.is_empty());
     let _ = update(&mut app, Message::ClearTags);
     assert_eq!(app.library_session.filtered.len(), 3);
@@ -309,6 +314,7 @@ fn workshop_search_bypasses_lens() {
     let generation = app.tags.semantic.generation;
 
     let _ = update(&mut app, Message::Tag(TagMsg::QueryInput("1234567890".into())));
+    pause(&mut app, QUERY_DEBOUNCE);
 
     assert_eq!(app.tags.search_mode, SearchMode::Describe);
     assert_eq!(filtered_names(&app), ["Scene"]);
@@ -335,10 +341,14 @@ fn describe_accepts_workshop_syntax() {
         "id:1234567890",
         "workshop:1234567890",
         "1234567890",
+        "id:1234567890 | id:1",
+        "id:1 or id:1234567890",
+        "id:1 OR id:1234567890",
         "https://steamcommunity.com/sharedfiles/filedetails/?id=1234567890",
         "steam://url/CommunityFilePage/1234567890",
     ] {
         let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(text.into())));
+        pause(&mut app, QUERY_DEBOUNCE);
         assert_eq!(filtered_names(&app), ["Scene"]);
         assert_eq!(app.tags.search_mode, SearchMode::Describe);
         assert!(app.tags.semantic.resolved);
@@ -513,6 +523,47 @@ fn tab_completion_preserves_other_tags() {
 }
 
 #[test]
+fn file_name_search() {
+    let mut naruto = wall("art/Naruto_Dark-Forest.png", "static", 1, 0);
+    naruto["tags"] = json!("sunset");
+    let mut forest = wall("forest.png", "static", 2, 0);
+    forest["tags"] = json!("sunset");
+    let mut app = test_app();
+    seed(&mut app, &[naruto, forest]);
+
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("f:\"dark fo"))));
+    assert_eq!(filtered_names(&app), ["art/Naruto_Dark-Forest.png"]);
+    assert_eq!(crate::app::tag_search_partial(&app.tags.tag_search), "");
+
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("-f:naruto sunset "))));
+    assert_eq!(filtered_names(&app), ["forest.png"]);
+    assert_eq!(app.library_session.filters.tags, ["sunset"]);
+
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("f:art"))));
+    assert_eq!(filtered_names(&app).len(), 0);
+    let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("f:"))));
+    assert_eq!(filtered_names(&app).len(), 2);
+}
+
+#[test]
+fn enter_skips_filter_terms() {
+    let mut item = wall("sunset.png", "static", 1, 0);
+    item["tags"] = json!("sunset");
+    item["width"] = json!(1920);
+    item["height"] = json!(1080);
+    let mut app = test_app();
+    seed(&mut app, &[item]);
+    app.tags.cloud_open = true;
+
+    for text in ["res:>=1920x1080", "f:\"sun", "f:sun ", "width:1920 |"] {
+        let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from(text))));
+        let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+        assert!(app.library_session.filters.tags.is_empty(), "{text}");
+        assert_eq!(app.tags.tag_search, text);
+    }
+}
+
+#[test]
 fn tag_click_mirrors_search_field() {
     let mut app = test_app();
     let mut beach = wall("beach.png", "static", 1, 0);
@@ -599,4 +650,467 @@ fn close_tag_cloud_routes_overlay() {
     )
     .expect("read dispatcher.rs");
     assert!(!dispatcher.contains("cloud_open = false"));
+}
+
+fn ocean_app() -> App {
+    let walls = ["ocean", "ocean", "oceanic,north,anime"].map(|tags| {
+        let mut item = wall(&format!("{tags}.png"), "static", 1, 0);
+        item["tags"] = json!(tags);
+        item
+    });
+    let mut app = test_app();
+    seed(&mut app, &walls);
+    app.tags.cloud_open = true;
+    app
+}
+
+#[test]
+fn ghost_matches_exclusion() {
+    for word in ["not", "no"] {
+        let mut app = ocean_app();
+        let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from("ocean "))));
+        let text = format!("ocean {word} oce");
+        let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(text.clone())));
+        assert_eq!(ghost_shown(&app), format!("{text}an"), "{word}");
+        let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+        assert_eq!(app.library_session.filters.tags, ["-ocean"], "{word}");
+    }
+}
+
+#[test]
+fn negation_adds_nothing() {
+    for text in ["not", "no", "not ", "ocean not ", "not a", "-ocean without"] {
+        let mut app = ocean_app();
+        let _ = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from(text))));
+        let held = app.library_session.filters.tags.clone();
+        assert_eq!(ghost_shown(&app), "", "{text}");
+        let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+        assert_eq!(app.library_session.filters.tags, held, "{text}");
+        assert_eq!(app.tags.tag_search, text);
+    }
+}
+
+fn sized_app(mode: &str) -> App {
+    let walls = [("small.png", 1280, 720), ("large.png", 2560, 1440)].map(|(name, wide, tall)| {
+        let mut item = wall(name, "static", 1, 0);
+        item["tags"] = json!("night");
+        item["width"] = json!(wide);
+        item["height"] = json!(tall);
+        item
+    });
+    let mut app = test_app();
+    seed(&mut app, &walls);
+    let _ = update(&mut app, Message::SetViewMode(String::from(mode)));
+    app.tags.cloud_open = true;
+    app
+}
+
+fn query(app: &mut App, text: &str) {
+    let _ = update(app, Message::Tag(TagMsg::QueryInput(String::from(text))));
+}
+
+fn pause(app: &mut App, wait: std::time::Duration) {
+    let at = app.runtime_state.clock.now() + wait;
+    super::frame(app, at, 1280.0, 720.0);
+}
+
+fn shown(app: &App) -> Vec<String> {
+    let mut names = filtered_names(app);
+    names.sort();
+    names
+}
+
+const EVERY: &[&str] = &["large.png", "small.png"];
+const SWAP_FRAMES: usize = 120;
+const CLOCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn unfinished_value_waits() {
+    for text in ["res:", "res:12", "res:1280x", "-dur:", "id:", "size:1m", "night width:"] {
+        let mut app = sized_app("grid");
+        query(&mut app, text);
+        pause(&mut app, QUERY_DEBOUNCE);
+        assert_eq!(shown(&app), EVERY, "{text}");
+        assert!(app.library_session.filters.fields.chips().is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn pause_applies_value() {
+    let short = QUERY_DEBOUNCE.checked_sub(std::time::Duration::from_millis(1)).unwrap();
+    for mode in ["grid", "crescents"] {
+        for (text, before, after) in [
+            ("width:1280", EVERY, &["small.png"][..]),
+            ("-res:1280x720", EVERY, &["large.png"]),
+            ("f:png height:720", EVERY, &["small.png"]),
+            ("width:640 | width:2560", EVERY, &["large.png"]),
+        ] {
+            let mut app = sized_app(mode);
+            query(&mut app, text);
+            pause(&mut app, short);
+            assert_eq!(shown(&app), before, "{mode} {text}");
+            pause(&mut app, QUERY_DEBOUNCE);
+            super::run_frames(&mut app, SWAP_FRAMES);
+            assert_eq!(shown(&app), after, "{mode} {text}");
+        }
+    }
+}
+
+#[test]
+fn finishing_applies_value() {
+    let finish = Message::Tag(TagMsg::Autocomplete);
+    for (text, key, after) in [
+        ("width:1280 ", None, &["small.png"][..]),
+        ("width:1280", Some(&finish), &["small.png"]),
+        ("res:abc ", None, &[]),
+        ("res:abc", Some(&finish), &[]),
+    ] {
+        let mut app = sized_app("grid");
+        query(&mut app, text);
+        if let Some(key) = key {
+            let _ = update(&mut app, key.clone());
+        }
+        assert_eq!(shown(&app), after, "{text}");
+        assert_eq!(app.tags.tag_search, text);
+    }
+}
+
+#[test]
+fn backspacing_keeps_wall() {
+    let mut app = sized_app("grid");
+    let full = "res:2560x1440 ";
+    query(&mut app, full);
+    for end in (0..full.len()).rev() {
+        query(&mut app, &full[..end]);
+        assert_eq!(app.filtered_indices().len(), 1, "{}", &full[..end]);
+    }
+    pause(&mut app, QUERY_DEBOUNCE);
+    assert!(app.library_session.filters.fields.is_empty());
+}
+
+#[test]
+fn stale_value_dropped() {
+    for discard in [
+        Message::Tag(TagMsg::QueryInput(String::from("night"))),
+        Message::Tag(TagMsg::SearchMode(SearchMode::Describe)),
+        Message::ClearTags,
+        Message::OpenTagCloud,
+    ] {
+        let mut app = sized_app("grid");
+        query(&mut app, "width:1280");
+        let _ = update(&mut app, discard.clone());
+        pause(&mut app, QUERY_DEBOUNCE);
+        assert!(app.library_session.filters.fields.is_empty(), "{discard:?}");
+        assert!(app.tags.value_due().is_none(), "{discard:?}");
+    }
+}
+
+#[test]
+fn click_finishes_value() {
+    let mut app = sized_app("grid");
+    query(&mut app, "width:1280");
+    let _ = update(&mut app, Message::Tag(TagMsg::CloudClick(String::from("night"), false)));
+    assert_eq!(app.tags.tag_search, "night width:1280 ");
+    assert_eq!(shown(&app), ["small.png"]);
+}
+
+#[test]
+fn timer_only_pending() {
+    for (text, armed) in [("f:sm", false), ("night ", false), ("res:12", false), ("width:12", true)]
+    {
+        let mut app = sized_app("grid");
+        query(&mut app, text);
+        assert_eq!(app.tags.value_due().is_some(), armed, "{text}");
+        pause(&mut app, QUERY_DEBOUNCE);
+        assert!(app.tags.value_due().is_none(), "{text}");
+    }
+}
+
+#[test]
+fn clock_delivers_value() {
+    let mut app = sized_app("grid");
+    app.scene.viewport = (1280.0, 720.0);
+    let mut now = std::time::Instant::now();
+    super::tick_frames(&mut app, &mut now, SWAP_FRAMES);
+    let (wake, mut woken) = futures_channel::mpsc::unbounded();
+    app.runtime_state.frame_clock = crate::infrastructure::runtime::FrameClock::start(wake);
+
+    query(&mut app, "width:1280");
+    super::tick_frames(&mut app, &mut now, 1);
+    let limit = std::time::Instant::now() + CLOCK_LIMIT;
+    while app.tags.value_due().is_some() {
+        assert!(std::time::Instant::now() < limit, "no wake");
+        match woken.try_recv() {
+            Ok(wake) => {
+                let _ = update(&mut app, Message::Daemon(wake));
+                app.runtime_state.frame_clock.acknowledge_redraw();
+            }
+            Err(_) => std::thread::yield_now(),
+        }
+    }
+    super::run_frames(&mut app, SWAP_FRAMES);
+    assert_eq!(shown(&app), ["small.png"]);
+}
+
+fn described_app() -> App {
+    let mut scene = wall("Scene", "we", 1, 0);
+    scene["key"] = json!("we:1234567890");
+    let mut app = test_app();
+    seed(&mut app, &[scene, wall("Other", "static", 2, 0)]);
+    app.tags.search_mode = SearchMode::Describe;
+    app.tags.cloud_open = true;
+    app
+}
+
+#[test]
+fn described_id_waits() {
+    let finish = Message::Tag(TagMsg::Autocomplete);
+    for key in [None, Some(&finish)] {
+        let mut app = described_app();
+        for text in ["1", "123", "id:", "id:1", "id:12345", "workshop:1234567890", "1234567890"] {
+            query(&mut app, text);
+            assert_eq!(shown(&app), ["Other", "Scene"], "{text}");
+        }
+        match key {
+            Some(key) => {
+                let _ = update(&mut app, key.clone());
+            }
+            None => pause(&mut app, QUERY_DEBOUNCE),
+        }
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), ["Scene"], "{key:?}");
+    }
+}
+
+#[test]
+fn described_id_cancels() {
+    let mut app = described_app();
+    query(&mut app, "sunset");
+    let stale = app.tags.semantic.generation;
+    query(&mut app, "1");
+    assert_ne!(app.tags.semantic.generation, stale);
+    assert!(!app.tags.semantic.pending);
+}
+
+fn settled_app(text: &str) -> App {
+    let mut app = sized_app("grid");
+    query(&mut app, text);
+    let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+    super::run_frames(&mut app, SWAP_FRAMES);
+    app
+}
+
+#[test]
+fn edit_keeps_values() {
+    for (from, to) in [
+        ("width:2560 night", "width:256 night"),
+        ("width:2560 night ", "width:256 night "),
+        ("width:2560 ", "width:250 "),
+        ("width:2560 height:1440", "width:256 height:1440"),
+        ("night ", "res: night "),
+    ] {
+        let mut app = settled_app(from);
+        let before = shown(&app);
+        query(&mut app, to);
+        super::run_frames(&mut app, 1);
+        assert!(!app.filtered_indices().is_empty(), "{to}");
+        assert_eq!(shown(&app), before, "{to}");
+    }
+}
+
+#[test]
+fn pause_skips_invalid() {
+    for (from, to, after, chips) in [
+        ("night ", "res: night ", EVERY, 0),
+        ("width:2560 night ", "width: night ", EVERY, 0),
+        ("res:abc ", "res:abc x", &[], 1),
+    ] {
+        let mut app = settled_app(from);
+        query(&mut app, to);
+        pause(&mut app, QUERY_DEBOUNCE);
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), after, "{to}");
+        assert_eq!(app.library_session.filters.fields.chips().len(), chips, "{to}");
+    }
+}
+
+#[test]
+fn names_stay_live() {
+    let mut app = settled_app("width:1280 ");
+    query(&mut app, "width:128 f:png");
+    let chips: Vec<String> =
+        app.library_session.filters.fields.chips().into_iter().map(|chip| chip.label).collect();
+    assert_eq!(chips, ["width:1280", "f:png"]);
+}
+
+#[test]
+fn mixed_or_keeps_name() {
+    for (text, held, after) in
+        [("f:small | width:2560", &["small.png"][..], EVERY), ("f:small | f:large", EVERY, EVERY)]
+    {
+        let mut app = settled_app("f:small ");
+        query(&mut app, text);
+        super::run_frames(&mut app, 1);
+        assert_eq!(shown(&app), held, "{text}");
+        pause(&mut app, QUERY_DEBOUNCE);
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), after, "{text}");
+    }
+}
+
+#[test]
+fn click_keeps_unfinished() {
+    for text in ["res:", "res:12"] {
+        let mut app = sized_app("grid");
+        query(&mut app, text);
+        let _ = update(&mut app, Message::Tag(TagMsg::CloudClick(String::from("night"), false)));
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), EVERY, "{text}");
+        assert_eq!(app.tags.tag_search, format!("night {text}"));
+        let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert!(shown(&app).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn described_id_never_searched() {
+    for text in ["1234567890", "id:1234567890"] {
+        let mut app = described_app();
+        query(&mut app, text);
+        pause(&mut app, QUERY_DEBOUNCE);
+        app.request_semantic_search();
+        let _ = update(&mut app, Message::Tag(TagMsg::SearchMode(SearchMode::Tags)));
+        let _ = update(&mut app, Message::Tag(TagMsg::SearchMode(SearchMode::Describe)));
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), ["Scene"], "{text}");
+        assert!(app.tags.semantic.resolved, "{text}");
+    }
+}
+
+#[test]
+fn numbered_words_searched() {
+    let searched = |app: &App| app.tags.semantic.pending || app.tags.semantic.error.is_some();
+    for text in [
+        "cyberpunk 2077",
+        "blade runner 2049",
+        "3 girls",
+        "a sunny workshop: tools",
+        "the id: card",
+        "or",
+        "|",
+        "or |",
+    ] {
+        let mut app = described_app();
+        query(&mut app, text);
+        assert!(searched(&app), "{text}");
+        pause(&mut app, QUERY_DEBOUNCE);
+        super::run_frames(&mut app, SWAP_FRAMES);
+        assert_eq!(shown(&app), ["Other", "Scene"], "{text}");
+        let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+        assert!(searched(&app), "{text}");
+        assert!(!app.tags.semantic.resolved, "{text}");
+    }
+}
+
+#[test]
+fn held_id_survives_refresh() {
+    let mut app = described_app();
+    query(&mut app, "id:1234567890");
+    app.request_semantic_search();
+    assert!(!app.tags.semantic.pending);
+    assert!(app.tags.value_due().is_some());
+    pause(&mut app, QUERY_DEBOUNCE);
+    super::run_frames(&mut app, SWAP_FRAMES);
+    assert_eq!(shown(&app), ["Scene"]);
+}
+
+fn worded_app() -> App {
+    let walls = ["night", "night,cat", "night,forest"].map(|tags| {
+        let mut item = wall(&format!("{tags}.png"), "static", 1, 0);
+        item["tags"] = json!(tags);
+        item
+    });
+    let mut app = test_app();
+    seed(&mut app, &walls);
+    app.tags.cloud_open = true;
+    app
+}
+
+fn tags(app: &App) -> Vec<String> {
+    let mut tags = app.library_session.filters.tags.clone();
+    tags.sort();
+    tags
+}
+
+#[test]
+fn mid_edit_adds_nothing() {
+    let mut app = worded_app();
+    query(&mut app, "night ");
+    for text in ["c night ", "ca night ", "cat night "] {
+        query(&mut app, text);
+        assert_eq!(tags(&app), ["night"], "{text}");
+    }
+    query(&mut app, "cat  night ");
+    assert_eq!(tags(&app), ["cat", "night"]);
+}
+
+#[test]
+fn enter_adds_mid_word() {
+    let mut app = worded_app();
+    for text in ["night ", "c night ", "ca night ", "cat night "] {
+        query(&mut app, text);
+    }
+    let _ = update(&mut app, Message::Tag(TagMsg::Autocomplete));
+    assert_eq!(tags(&app), ["cat", "night"]);
+}
+
+#[test]
+fn deleting_only_removes() {
+    for (from, typed, to, left) in [
+        ("night forest ", "night forest ", "night fores", &["night"][..]),
+        ("night forest ", "night forest ", "night forest", &["forest", "night"]),
+        ("night forest ", "night forest", "night forests", &["forest", "night"]),
+        ("night ", "night catx", "night cat", &["night"]),
+    ] {
+        let mut app = worded_app();
+        query(&mut app, from);
+        query(&mut app, typed);
+        query(&mut app, to);
+        assert_eq!(tags(&app), left, "{to}");
+    }
+}
+
+fn operates(task: iced::Task<Message>) -> bool {
+    use iced::futures::{FutureExt, StreamExt};
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return false;
+    };
+    while let Some(Some(action)) = stream.next().now_or_never() {
+        if matches!(action, iced_runtime::Action::Widget(_)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn typing_leaves_cursor() {
+    let mut app = sized_app("grid");
+    for text in ["w", "width:128", "width:1280 ", "night width:1280 "] {
+        let task = update(&mut app, Message::Tag(TagMsg::QueryInput(String::from(text))));
+        assert!(!operates(task), "{text}");
+    }
+}
+
+#[test]
+fn actions_refocus_field() {
+    let mut app = sized_app("grid");
+    for message in [
+        Message::Tag(TagMsg::CloudClick(String::from("night"), false)),
+        Message::Tag(TagMsg::Autocomplete),
+        Message::ClearTags,
+    ] {
+        assert!(operates(update(&mut app, message.clone())), "{message:?}");
+    }
 }

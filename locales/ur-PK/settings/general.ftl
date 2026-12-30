@@ -47,6 +47,8 @@ settings-general-include-we-label = Wallpaper Engine شامل کریں
 settings-general-include-we-desc = بے ترتیب پول میں Wallpaper Engine آئٹمز کی اجازت دیں۔
 settings-general-favourites-only-label = صرف پسندیدہ
 settings-general-favourites-only-desc = بے ترتیب پول کو پسندیدہ وال پیپرز تک محدود کریں۔
+settings-general-no-repeat-label = کوئی تکرار نہیں
+settings-general-no-repeat-desc = کسی وال پیپر کے دوبارہ آنے سے پہلے بے ترتیب انتخاب پورے پول سے گزرتا ہے۔
 
 settings-general-apply-picker-monitor-label = صرف پکر مانیٹر پر لاگو کریں
 settings-general-apply-picker-monitor-desc = وال پیپر اس مانیٹر پر لاگو کریں جہاں یہ پکر کھلا۔ ڈسپلے منتخب کریں سے پھر بھی دوسرے مانیٹر چنے جا سکتے ہیں۔

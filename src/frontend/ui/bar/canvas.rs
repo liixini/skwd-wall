@@ -4,8 +4,11 @@ use iced::{Event, Rectangle, mouse};
 use crate::frontend::theme::Palette;
 
 use super::action::BarIntent;
+use super::dial::DialFace;
 use super::model::{BarModel, BarVisualStyle};
 use super::view::draw_filter_bar;
+
+pub(super) const HIDDEN_FADE: f32 = 0.01;
 
 pub struct FilterBar<'a> {
     pub model: BarModel,
@@ -26,6 +29,7 @@ pub struct FilterBar<'a> {
     pub scale: f32,
     pub fade: f32,
     pub visual_style: BarVisualStyle,
+    pub dial: Option<DialFace>,
 }
 
 #[derive(Default)]
@@ -43,13 +47,15 @@ impl canvas::Program<BarIntent> for FilterBar<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<BarIntent>> {
-        if self.fade <= 0.01 {
+        if self.fade <= HIDDEN_FADE {
             return None;
         }
         match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                self.on_move(cursor.position_in(bounds)?)
-            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => match cursor.position_in(bounds) {
+                Some(position) => self.on_move(position),
+                None => self.on_leave(),
+            },
+            Event::Mouse(mouse::Event::CursorLeft) => self.on_leave(),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 self.on_click(cursor.position_in(bounds)?)
             }
@@ -77,12 +83,13 @@ impl canvas::Program<BarIntent> for FilterBar<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if self.fade <= 0.01 {
+        if self.fade <= HIDDEN_FADE {
             return mouse::Interaction::default();
         }
         if let Some(position) = cursor.position_in(bounds) {
             let over = if self.active_menu().is_some() {
                 self.menu_index_at(position.x, position.y).is_some()
+                    || self.word_at(position).is_some()
             } else {
                 self.hit(position.x, position.y).is_some()
             };

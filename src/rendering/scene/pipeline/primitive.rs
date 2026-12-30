@@ -3,15 +3,16 @@ use std::sync::Arc;
 use iced::Rectangle;
 use iced::widget::shader::{Primitive, Viewport};
 
-use super::super::atlas;
+use super::blur_resources::copy_lanes;
 use super::geometry::{
-    draw_sandy, place_instances, sandy_is_scaled, sandy_target_dimensions, scale_instances,
+    QUAD_VERTICES, draw_sandy, place_instances, sandy_is_scaled, sandy_target_dimensions,
+    scale_instances,
 };
 use super::model::{
     BrowserScenePipeline, BrowserScenePrimitive, Globals, SandyUniformRaw, ScenePipeline,
-    ScenePrimitive, TransUniformRaw,
+    ScenePrimitive, TransUniformRaw, encoding,
 };
-use super::textures::{upload_instances, upload_near_container, upload_near_rgba};
+use super::textures::upload_instances;
 use crate::contracts::preview::Upload;
 use crate::contracts::rendering::TransSnap;
 
@@ -34,8 +35,16 @@ impl Primitive for ScenePrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
+        pipeline.cards.advance(&*self.compiler);
         let sf = viewport.scale_factor();
         crate::contracts::display::set_surface_scale(sf);
+        pipeline.view = match self.stage {
+            Some(_) => [bounds.x * sf, bounds.y * sf, bounds.width * sf, bounds.height * sf],
+            None => [0.0, 0.0, viewport.physical_width() as f32, viewport.physical_height() as f32],
+        };
+        let bounds = &self.stage.map_or(*bounds, |[width, height]| {
+            Rectangle::new(iced::Point::ORIGIN, iced::Size::new(width, height))
+        });
         let transitioning = self.render.transition.is_some();
         if !transitioning && pipeline.targets.is_some() {
             pipeline.release_transition_targets();
@@ -49,7 +58,7 @@ impl Primitive for ScenePrimitive {
             pipeline.release_sandy_target();
         }
         if pipeline.far_layers < self.render.far_layers {
-            pipeline.recreate_far(device, self.render.far_layers);
+            pipeline.recreate_far(device, queue, self.render.far_layers);
         }
         if pipeline.near_layers < self.render.near_layers {
             let target = self
@@ -60,9 +69,19 @@ impl Primitive for ScenePrimitive {
             pipeline.recreate_near(device, queue, target);
         }
         self.drain_uploads(pipeline, queue);
+        if pipeline.out_copy {
+            pipeline.freeze_outgoing(device, queue);
+        }
+        pipeline.sync_sharp(device, queue, &self.render);
+        if let Some(feed) = &self.feed {
+            pipeline.sync_feed(device, queue, feed, &self.render);
+        }
+        pipeline.prune_footage(device, &self.render);
         if self.vis() <= 0.0 {
             return;
         }
+        pipeline.sync_flips(device, self.flips.as_ref(), &self.render);
+        pipeline.sync_blur(device, queue, &self.render.instances);
         if let Some(nv) = &self.render.sandy {
             pipeline.ensure_sandy(device);
             let scaled = sandy_is_scaled(nv.res_scale);
@@ -119,6 +138,9 @@ impl Primitive for ScenePrimitive {
             time: self.render.time,
             vis: self.vis(),
             clip,
+            encoding: encoding(pipeline.format),
+            still: [self.render.still, 0.0, 0.0, 0.0],
+            blur_copies: copy_lanes(pipeline.blur_mask),
         };
         queue.write_buffer(&pipeline.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -138,13 +160,40 @@ impl Primitive for ScenePrimitive {
             pipeline.last_main = Some((self.render.clone(), sf));
         }
 
+        if let Some(shutter) = &self.shutter {
+            pipeline.shoot(device, queue, shutter);
+        }
+
         if let Some(trans) = &self.render.transition {
             prepare_transition(pipeline, device, queue, bounds, sf, trans);
         }
     }
 
-    fn draw(&self, _pipeline: &ScenePipeline, _render_pass: &mut wgpu::RenderPass<'_>) -> bool {
-        false
+    fn draw(&self, pipeline: &ScenePipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        if self.vis() <= 0.0 {
+            return true;
+        }
+        if self.render.transition.is_some() {
+            return false;
+        }
+        aim(render_pass, pipeline.view);
+        if let Some(cards) = pipeline.card_program()
+            && pipeline.instance_count > 0
+        {
+            render_pass.set_pipeline(cards);
+            render_pass.set_bind_group(0, &pipeline.bind_group, &[]);
+            render_pass.set_vertex_buffer(0, pipeline.instances.slice(..));
+            render_pass.draw(0..QUAD_VERTICES, 0..pipeline.instance_count);
+        }
+        if self.sandy_offscreen(pipeline) {
+            return false;
+        }
+        if let Some(nv) = &self.render.sandy
+            && let (Some(np), Some(nb)) = (&pipeline.sandy_pipeline, &pipeline.sandy_bind)
+        {
+            draw_sandy(render_pass, np, nb, nv);
+        }
+        true
     }
 
     fn render(
@@ -157,60 +206,8 @@ impl Primitive for ScenePrimitive {
         if self.vis() <= 0.0 {
             return;
         }
-        if pipeline.out_copy {
-            encoder.copy_texture_to_texture(
-                pipeline.preview_tex.as_image_copy(),
-                pipeline.preview_out_tex.as_image_copy(),
-                wgpu::Extent3d {
-                    width: atlas::NEAR_W,
-                    height: atlas::NEAR_H,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
         if self.render.transition.is_none() {
-            let sandy_offscreen =
-                self.render.sandy.as_ref().is_some_and(|nv| sandy_is_scaled(nv.res_scale))
-                    && pipeline.sandy_target.is_some()
-                    && pipeline.sandy_blit_pipeline.is_some()
-                    && pipeline.sandy_bind.is_some();
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("skwd scene direct"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                pass.set_scissor_rect(
-                    clip_bounds.x,
-                    clip_bounds.y,
-                    clip_bounds.width,
-                    clip_bounds.height,
-                );
-                if pipeline.instance_count > 0 {
-                    pass.set_pipeline(&pipeline.pipeline);
-                    pass.set_bind_group(0, &pipeline.bind_group, &[]);
-                    pass.set_vertex_buffer(0, pipeline.instances.slice(..));
-                    pass.draw(0..6, 0..pipeline.instance_count);
-                }
-                if !sandy_offscreen
-                    && let Some(nv) = &self.render.sandy
-                    && let (Some(np), Some(nb)) = (&pipeline.sandy_pipeline, &pipeline.sandy_bind)
-                {
-                    draw_sandy(&mut pass, np, nb, nv);
-                }
-            }
-            if sandy_offscreen
-                && let Some(nv) = &self.render.sandy
+            if let Some(nv) = &self.render.sandy
                 && let (Some(rt), Some(np), Some(nb), Some(bp), Some(bb)) = (
                     &pipeline.sandy_target,
                     &pipeline.sandy_pipeline,
@@ -259,6 +256,7 @@ impl Primitive for ScenePrimitive {
                         clip_bounds.width,
                         clip_bounds.height,
                     );
+                    aim(&mut pass, pipeline.view);
                     pass.set_pipeline(bp);
                     pass.set_bind_group(0, bb, &[]);
                     pass.draw(0..3, 0..1);
@@ -269,6 +267,7 @@ impl Primitive for ScenePrimitive {
         let Some(targets) = &pipeline.targets else { return };
         let Some(trans_bind) = &pipeline.trans_bind else { return };
         let Some(trans_pipeline) = &pipeline.trans_pipeline else { return };
+        let Some(cards) = pipeline.card_program() else { return };
         for (view, buffer, count) in [
             (&targets.a_view, &pipeline.old_instances, pipeline.old_count),
             (&targets.b_view, &pipeline.instances, pipeline.instance_count),
@@ -289,10 +288,10 @@ impl Primitive for ScenePrimitive {
                 occlusion_query_set: None,
             });
             if count > 0 {
-                pass.set_pipeline(&pipeline.pipeline);
+                pass.set_pipeline(cards);
                 pass.set_bind_group(0, &pipeline.bind_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..count);
+                pass.draw(0..QUAD_VERTICES, 0..count);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -313,6 +312,7 @@ impl Primitive for ScenePrimitive {
             clip_bounds.width.min(targets.width),
             clip_bounds.height.min(targets.height),
         );
+        aim(&mut pass, pipeline.view);
         pass.set_pipeline(trans_pipeline);
         pass.set_bind_group(0, trans_bind, &[]);
         pass.draw(0..3, 0..1);
@@ -330,12 +330,7 @@ impl Primitive for BrowserScenePrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let scene = ScenePrimitive {
-            render: self.render.clone(),
-            uploads: self.uploads.clone(),
-            pool: self.pool.clone(),
-            fade: 1.0,
-        };
+        let scene = self.scene();
         let origin = self.origin;
         if pipeline.0.embedded_origin != origin {
             pipeline.0.embedded_origin = origin;
@@ -364,6 +359,9 @@ impl Primitive for BrowserScenePrimitive {
             time: self.render.time,
             vis: self.render.vis,
             clip,
+            encoding: encoding(pipeline.0.format),
+            still: [self.render.still, 0.0, 0.0, 0.0],
+            blur_copies: copy_lanes(pipeline.0.blur_mask),
         };
         queue.write_buffer(&pipeline.0.globals, 0, bytemuck::bytes_of(&globals));
         let placed = place_instances(&self.render.instances, sf, origin);
@@ -381,12 +379,7 @@ impl Primitive for BrowserScenePrimitive {
         pipeline: &BrowserScenePipeline,
         render_pass: &mut wgpu::RenderPass<'_>,
     ) -> bool {
-        let scene = ScenePrimitive {
-            render: self.render.clone(),
-            uploads: self.uploads.clone(),
-            pool: self.pool.clone(),
-            fade: 1.0,
-        };
+        let scene = self.scene();
         <ScenePrimitive as Primitive>::draw(&scene, &pipeline.0, render_pass)
     }
 
@@ -397,13 +390,27 @@ impl Primitive for BrowserScenePrimitive {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        let scene = ScenePrimitive {
+        let scene = self.scene();
+        <ScenePrimitive as Primitive>::render(&scene, &pipeline.0, encoder, target, clip_bounds);
+    }
+}
+
+fn aim(pass: &mut wgpu::RenderPass<'_>, [x, y, width, height]: [f32; 4]) {
+    pass.set_viewport(x, y, width, height, 0.0, 1.0);
+}
+
+impl BrowserScenePrimitive {
+    fn scene(&self) -> ScenePrimitive {
+        ScenePrimitive {
             render: self.render.clone(),
             uploads: self.uploads.clone(),
-            pool: self.pool.clone(),
+            feed: None,
+            flips: None,
+            shutter: None,
             fade: 1.0,
-        };
-        <ScenePrimitive as Primitive>::render(&scene, &pipeline.0, encoder, target, clip_bounds);
+            stage: None,
+            compiler: self.compiler.clone(),
+        }
     }
 }
 
@@ -412,15 +419,22 @@ impl ScenePrimitive {
         self.render.vis * self.fade
     }
 
+    fn sandy_offscreen(&self, pipeline: &ScenePipeline) -> bool {
+        self.render.sandy.as_ref().is_some_and(|nv| sandy_is_scaled(nv.res_scale))
+            && pipeline.sandy_target.is_some()
+            && pipeline.sandy_blit_pipeline.is_some()
+            && pipeline.sandy_bind.is_some()
+    }
+
     fn drain_uploads(&self, pipeline: &mut ScenePipeline, queue: &wgpu::Queue) {
         pipeline.out_copy = false;
         let mut uploads = self.uploads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for up in uploads.drain(..) {
-            self.apply_upload(pipeline, queue, up);
+            Self::apply_upload(pipeline, queue, &up);
         }
     }
 
-    fn apply_upload(&self, pipeline: &mut ScenePipeline, queue: &wgpu::Queue, mut up: Upload) {
+    fn apply_upload(pipeline: &mut ScenePipeline, queue: &wgpu::Queue, up: &Upload) {
         if up.tier == 5 {
             pipeline.out_copy = true;
             return;
@@ -429,27 +443,16 @@ impl ScenePrimitive {
             return;
         }
         if up.tier == 1 {
-            if up.layer >= pipeline.near_layers {
-                return;
-            }
-            if up.compressed {
-                upload_near_container(queue, &pipeline.near_tex, up.layer, &up.data);
-            } else {
-                upload_near_rgba(queue, &pipeline.near_tex, up.layer, up.w, up.h, &up.data);
-            }
+            pipeline.upload_near(queue, up);
             return;
         }
-        write_atlas_tile(queue, pipeline, &up);
-        if up.tier >= 3 || !up.compressed {
-            self.pool.put(std::mem::take(&mut up.data));
-        }
+        write_atlas_tile(queue, pipeline, up);
     }
 }
 
 fn write_atlas_tile(queue: &wgpu::Queue, pipeline: &ScenePipeline, up: &Upload) {
     let tex = match up.tier {
         3 => &pipeline.preview_tex,
-        4 => &pipeline.preview_out_tex,
         _ => &pipeline.far_tex,
     };
     let (bytes_per_row, rows_per_image) =

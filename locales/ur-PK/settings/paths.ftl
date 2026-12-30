@@ -23,3 +23,6 @@ settings-paths-removed-excluded = خارج کردہ فولڈر ہٹا دیا گ�
 settings-paths-watch-polling = پولنگ
 settings-paths-watch-error = پڑھا نہیں جا سکتا
 settings-paths-watch-error-note = دیکھیں کہ یہ ماؤنٹ ہے اور پڑھا جا سکتا ہے۔ پولنگ دوبارہ کوشش کرتی رہتی ہے۔
+
+settings-paths-smb-share = SMB شیئر
+settings-paths-smb-share-desc = پہلے سے ماؤنٹ شدہ SMB شیئر کو ذیلی فولڈرز سمیت اسکین کرنے کے لیے نشان زد کریں۔ خارج کردہ فولڈرز لائبریری سے باہر رہیں گے۔

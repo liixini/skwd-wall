@@ -1,9 +1,18 @@
 use iced::Task;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{
+    App, Message, SearchMode, commit_pending_tag, mass_tag_input_id, remove_tag_at,
+    sync_card_tag_input, sync_library_search, tag_input_id, tag_query_id, tag_search_partial,
+    toggle_card_tag_drawer,
+};
 
-use crate::frontend::tagcloud::TagMsg;
+use crate::app::runtime::{described_id, workshop_query};
+use crate::app::state::PendingValue;
+use crate::domain::library::search::{
+    EXCLUDE, FieldQuery, TagEntry, lowercase_starts_with, parse_library_search,
+};
+use crate::frontend::tagcloud::{TagMsg, ghost_tag, ghost_text};
+use crate::infrastructure::semantic::QUERY_DEBOUNCE;
 
 pub(super) fn update(app: &mut App, msg: TagMsg) -> Task<Message> {
     match msg {
@@ -46,7 +55,10 @@ pub(super) fn update(app: &mut App, msg: TagMsg) -> Task<Message> {
 }
 
 fn remove_card_tag(app: &mut App, index: usize) -> Task<Message> {
-    let Some(key) = app.tags.card_key.clone() else { return Task::none() };
+    let Some(key) = app.tags.card_key.clone().or_else(|| crate::app::helpers::flipped_key(app))
+    else {
+        return Task::none();
+    };
     remove_tag_at(app, &key, index);
     Task::none()
 }
@@ -125,6 +137,10 @@ pub(super) fn open_tag_cloud(app: &mut App) -> Task<Message> {
 }
 
 pub(super) fn tag_cloud_click(app: &mut App, tag: String, right: bool) -> Task<Message> {
+    let typed = (app.tags.search_mode == SearchMode::Tags).then(|| typed_fields(app));
+    if let Some(typed) = &typed {
+        app.library_session.filters.fields = typed.settled(&app.library_session.filters.fields);
+    }
     let was_inc = app.library_session.filters.tags.iter().any(|cur| cur == &tag);
     let neg = format!("-{tag}");
     let was_exc = app.library_session.filters.tags.iter().any(|cur| cur == &neg);
@@ -136,12 +152,13 @@ pub(super) fn tag_cloud_click(app: &mut App, tag: String, right: bool) -> Task<M
     } else if !was_inc {
         app.library_session.filters.tags.push(tag);
     }
-    app.tags.tag_search = sync_library_search(
-        &app.library_session.filters.tags,
-        &app.library_session.filters.numeric,
-    );
+    app.tags.tag_search =
+        sync_library_search(&app.library_session.filters.tags, &app.library_session.filters.fields);
+    if let Some(typed) = typed {
+        app.tags.tag_search.push_str(&typed.unapplied(&app.library_session.filters.fields));
+    }
     app.tags.matching_tags_open = !app.library_session.filters.tags.is_empty()
-        || !app.library_session.filters.numeric.is_empty();
+        || !app.library_session.filters.fields.is_empty();
     app.refilter_from_start();
     app.chrome.bar.cache.clear();
     app.retick();
@@ -152,19 +169,53 @@ pub(super) fn tag_autocomplete(app: &mut App) -> Task<Message> {
     if !app.tags.cloud_open {
         return tag_autocomplete_input(app);
     }
-    if app.tags.search_mode == SearchMode::Tags {
-        let tag = app
-            .tag_cloud_entries()
-            .iter()
-            .find(|entry| !entry.selected && !entry.excluded)
-            .map(|entry| entry.tag.clone());
-        if let Some(tag) = tag {
-            return tag_cloud_click(app, tag, false);
-        }
-    } else {
+    if app.tags.search_mode != SearchMode::Tags {
+        app.tags.pending_value = None;
         app.request_semantic_search();
+        app.retick();
+    } else if finish_typed(app) {
+        app.retick();
+    } else if let Some((tag, excluding)) = entered_tag(app) {
+        return tag_cloud_click(app, tag, excluding);
     }
     iced::widget::operation::focus(tag_query_id())
+}
+
+fn entered_tag(app: &App) -> Option<(String, bool)> {
+    let text = &app.tags.tag_search;
+    let (partial, excluding) = app.typed_entry()?;
+    if partial.is_empty() {
+        return None;
+    }
+    let narrowed = app.tag_cloud_entries();
+    let suggested = ghost_tag(text, &narrowed, partial, excluding).map(|(_, tag)| tag);
+    let hidden = suggested.is_some()
+        && app
+            .tags
+            .ghost_room
+            .get()
+            .is_some_and(|room| !room.fits(&ghost_text(text, &narrowed, partial, excluding)));
+    if !hidden && let Some(tag) = suggested {
+        return Some((tag, excluding));
+    }
+    let typed = partial.to_lowercase();
+    let held = app
+        .library_session
+        .filters
+        .tags
+        .iter()
+        .any(|tag| lowercase_starts_with(tag.trim_start_matches(EXCLUDE), &typed));
+    narrowed
+        .iter()
+        .find(|entry| {
+            let taken = if excluding { entry.excluded } else { entry.selected };
+            !taken && entry.tag.to_lowercase() == typed
+        })
+        .or_else(|| {
+            let open = |entry: &&TagEntry| !held && !hidden && !entry.selected && !entry.excluded;
+            narrowed.iter().find(open)
+        })
+        .map(|entry| (entry.tag.clone(), excluding))
 }
 
 pub(super) fn tag_autocomplete_input(app: &mut App) -> Task<Message> {
@@ -179,73 +230,165 @@ pub(super) fn tag_autocomplete_input(app: &mut App) -> Task<Message> {
 
 fn tag_query_input(app: &mut App, text: String) -> Task<Message> {
     if app.tags.search_mode == SearchMode::Tags {
-        let deleting = text.chars().count() < app.tags.tag_search.chars().count();
         let commits_token = text.chars().last().is_some_and(char::is_whitespace);
+        let appends = text.starts_with(&app.tags.tag_search);
+        let finishes = commits_token && appends && text.len() > app.tags.tag_search.len();
+        let spaced = typed_space(&app.tags.tag_search, &text);
         app.tags.tag_search = text;
-        let vocabulary: std::collections::HashSet<String> =
-            app.library_session.library.catalog().tags.values().flatten().cloned().collect();
-        let parsed: crate::domain::library::search::LibraryQuery =
-            crate::domain::library::search::parse_library_search(
-                &workshop_query(&app.tags.tag_search),
-                &vocabulary,
-            );
-        let parsed_tags = if deleting || commits_token {
-            parsed.tags
-        } else {
-            app.library_session.filters.tags.clone()
-        };
-        if parsed_tags != app.library_session.filters.tags
-            || parsed.numeric != app.library_session.filters.numeric
-        {
-            app.library_session.filters.tags = parsed_tags;
-            app.library_session.filters.numeric = parsed.numeric;
-            app.refilter_from_start();
+        app.tags.pending_value = None;
+        let query = workshop_query(&app.tags.tag_search);
+        let vocab = app.tag_vocabulary();
+        let parsed = parse_library_search(&query, &vocab);
+        let filtering = !parsed.fields.is_empty();
+        let mut tags = app.library_session.filters.tags.clone();
+        if (appends && commits_token) || (!appends && spaced) {
+            tags = parsed.tags;
+        } else if !appends {
+            tags.retain(|tag| parsed.tags.contains(tag));
         }
-        app.tags.matching_tags_open = !tag_search_partial(&app.tags.tag_search).is_empty()
-            || !app.library_session.filters.tags.is_empty()
-            || !app.library_session.filters.numeric.is_empty();
+        let fields = if finishes { parsed.fields } else { held_fields(app, &parsed.fields) };
+        narrow(app, tags, fields);
+        app.tags.matching_tags_open = filtering
+            || !tag_search_partial(&app.tags.tag_search).is_empty()
+            || !app.library_session.filters.tags.is_empty();
         *app.tags.cloud_cache.borrow_mut() = None;
     } else {
         app.tags.semantic.search = text;
-        let numeric = crate::domain::library::search::parse_numeric_query(&workshop_query(
-            &app.tags.semantic.search,
-        ));
-        if numeric.has_workshop() {
-            app.clear_semantic_search();
-            app.tags.semantic.ranked = app
-                .library_session
-                .library
-                .catalog()
-                .items
-                .iter()
-                .filter(|item| numeric.matches(item))
-                .map(|item| item.key.clone())
-                .collect();
-            app.tags.semantic.resolved = true;
-            app.refilter_semantic_from_start();
-        } else {
-            app.request_semantic_search();
-        }
+        app.tags.pending_value = None;
+        search_described(app);
     }
     app.tags.cloud_scroll.snap(0.0);
     app.chrome.bar.cache.clear();
     app.retick();
-    iced::widget::operation::focus(tag_query_id())
+    Task::none()
 }
 
-fn workshop_query(text: &str) -> String {
-    if !text.trim().bytes().all(|byte| byte.is_ascii_digit())
-        && let Some(id) = wall_proto::workshop_id(text)
-    {
-        format!("{}:{id}", crate::domain::library::search::WORKSHOP_KEY)
-    } else {
-        text.to_string()
+fn typed_space(old: &str, new: &str) -> bool {
+    let shared = |pair: &(char, char)| pair.0 == pair.1;
+    let lead: usize =
+        old.chars().zip(new.chars()).take_while(shared).map(|(kept, _)| kept.len_utf8()).sum();
+    let (old, new) = (&old[lead..], &new[lead..]);
+    let trail: usize = old
+        .chars()
+        .rev()
+        .zip(new.chars().rev())
+        .take_while(shared)
+        .map(|(kept, _)| kept.len_utf8())
+        .sum();
+    new[..new.len() - trail].contains(char::is_whitespace)
+}
+
+fn held_fields(app: &mut App, typed: &FieldQuery) -> FieldQuery {
+    let applied = &app.library_session.filters.fields;
+    let shown = typed.hold_values(applied);
+    if !typed.settled(applied).same_values(&shown) {
+        hold_value(app);
     }
+    shown
+}
+
+fn search_described(app: &mut App) {
+    let search = &app.tags.semantic.search;
+    let pasted = workshop_query(search) != *search;
+    match described_id(search) {
+        Some(id) if !pasted => {
+            app.cancel_semantic_request();
+            if id.is_valid() {
+                hold_value(app);
+            }
+        }
+        _ => app.request_semantic_search(),
+    }
+}
+
+fn box_text(app: &App) -> &str {
+    match app.tags.search_mode {
+        SearchMode::Tags => &app.tags.tag_search,
+        SearchMode::Describe => &app.tags.semantic.search,
+    }
+}
+
+fn hold_value(app: &mut App) {
+    app.tags.pending_value = Some(PendingValue {
+        mode: app.tags.search_mode,
+        text: box_text(app).to_string(),
+        due: app.runtime_state.clock.now() + QUERY_DEBOUNCE,
+    });
+}
+
+fn typed_fields(app: &App) -> FieldQuery {
+    parse_library_search(&workshop_query(&app.tags.tag_search), &app.tag_vocabulary()).fields
+}
+
+pub(super) fn apply_pause(app: &mut App) {
+    let Some(pending) = app.tags.pending_value.take() else {
+        return;
+    };
+    if pending.mode != app.tags.search_mode || pending.text != box_text(app) || app.scene.exiting()
+    {
+        return;
+    }
+    match pending.mode {
+        SearchMode::Tags => {
+            let fields = typed_fields(app).settled(&app.library_session.filters.fields);
+            apply_values(app, fields);
+        }
+        SearchMode::Describe => {
+            if let Some(id) = described_id(&pending.text) {
+                app.rank_workshop(&id);
+                app.chrome.bar.cache.clear();
+            }
+        }
+    }
+}
+
+fn finish_typed(app: &mut App) -> bool {
+    app.tags.pending_value = None;
+    let words = app
+        .typed_entry()
+        .and_then(|(partial, _)| app.tags.tag_search.strip_suffix(partial))
+        .filter(|words| words.ends_with(char::is_whitespace));
+    let written = words.map(|words| parse_library_search(words, &app.tag_vocabulary()).tags);
+    let mut tags = app.library_session.filters.tags.clone();
+    for tag in written.into_iter().flatten() {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let fields = typed_fields(app);
+    if tags == app.library_session.filters.tags && fields == app.library_session.filters.fields {
+        return false;
+    }
+    narrow(app, tags, fields);
+    refresh_cloud(app);
+    true
+}
+
+fn apply_values(app: &mut App, fields: FieldQuery) {
+    let tags = app.library_session.filters.tags.clone();
+    narrow(app, tags, fields);
+    refresh_cloud(app);
+}
+
+fn refresh_cloud(app: &mut App) {
+    *app.tags.cloud_cache.borrow_mut() = None;
+    app.tags.cloud_scroll.snap(0.0);
+    app.chrome.bar.cache.clear();
+}
+
+fn narrow(app: &mut App, tags: Vec<String>, fields: FieldQuery) {
+    if tags == app.library_session.filters.tags && fields == app.library_session.filters.fields {
+        return;
+    }
+    app.library_session.filters.tags = tags;
+    app.library_session.filters.fields = fields;
+    app.scene.mark_typed();
+    app.refilter_from_start();
 }
 
 pub(super) fn clear_tags(app: &mut App) -> Task<Message> {
     app.library_session.filters.tags.clear();
-    app.library_session.filters.numeric = crate::domain::library::search::NumericQuery::default();
+    app.library_session.filters.fields = crate::domain::library::search::FieldQuery::default();
     app.tags.tag_search.clear();
     app.refilter_from_start();
     app.retick();
@@ -272,7 +415,7 @@ fn set_search_mode(app: &mut App, mode: SearchMode) -> Task<Message> {
         app.clear_semantic_search();
         app.tags.tag_search = sync_library_search(
             &app.library_session.filters.tags,
-            &app.library_session.filters.numeric,
+            &app.library_session.filters.fields,
         );
         app.refilter_from_start();
     }

@@ -4,13 +4,13 @@ use super::BufPool;
 
 #[test]
 fn recycles_without_realloc() {
-    let pool = BufPool::new(8, 2);
-    let mut first = pool.take();
+    let pool = BufPool::new_bounded(8, 2);
+    let mut first = pool.take_bounded().unwrap();
     assert_eq!(first.len(), 8);
     first.fill(7);
     let ptr = first.as_ptr();
     pool.put(first);
-    let second = pool.take();
+    let second = pool.take_bounded().unwrap();
     assert_eq!(second.as_ptr(), ptr);
     assert_eq!(second.len(), 8);
     assert!(second.iter().all(|&byte| byte == 0));
@@ -70,9 +70,7 @@ fn closing_bounded_pool_releases_waiter_and_rejects_returned_buffers() {
     while pool.state.lock().unwrap().waiters == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    // Acquiring this lock after the waiter increments proves it released the
-    // predicate mutex in Condvar::wait, rather than merely starting its thread.
-    assert_eq!(pool.state.lock().unwrap().waiters, 1);
+    assert_eq!(pool.state.lock().unwrap().waiters, 1, "waiter parked");
     pool.close();
     assert!(done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap());
     worker.join().unwrap();

@@ -52,6 +52,8 @@ settings-general-include-we-label = 包含 Wallpaper Engine
 settings-general-include-we-desc = 允许 Wallpaper Engine 项目进入随机池。
 settings-general-favourites-only-label = 仅收藏
 settings-general-favourites-only-desc = 将随机池限制为已收藏的壁纸。
+settings-general-no-repeat-label = 不重复
+settings-general-no-repeat-desc = 随机选择会先轮完整个随机池,壁纸才会再次出现。
 
 settings-general-apply-picker-monitor-label = 仅应用到选择器所在的显示器
 settings-general-apply-picker-monitor-desc = 将壁纸应用到打开选择器的显示器。仍可通过“选择显示器”指定其他显示器。

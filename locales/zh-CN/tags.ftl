@@ -17,7 +17,7 @@ tags-clear-count = 清除 { $count } 个
 tags-search-mode-tags = 标签
 tags-search-mode-describe = 描述
 tags-search-tags-placeholder = 搜索标签和元数据…
-tags-search-range-help = 范围：width:1920..3840 · duration:<30s · size:>=10MiB · | 表示“或” · - 表示排除
+tags-search-range-help = 范围：width:1920..3840 · duration:<30s · size:>=10MiB · f:"名称" · | 表示“或” · - 表示排除
 tags-search-predicates = 元数据筛选
 tags-search-describe-placeholder = 描述你想要的壁纸…
 tags-search-model-default = SigLIP2 B/16

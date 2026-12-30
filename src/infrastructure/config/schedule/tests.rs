@@ -227,3 +227,20 @@ proptest! {
         prop_assert_eq!(decode_schedule_rows(&encoded), rows);
     }
 }
+
+#[test]
+fn appearance_roundtrip() {
+    use crate::domain::schedule::Appearance;
+
+    let row = RuleRow {
+        name: "Night".into(),
+        enabled: true,
+        condition: ConditionNode::all(vec![Block::Appearance(Appearance::Dark)]),
+        set: "playlist:42".into(),
+        mode: String::new(),
+    };
+    let encoded = encode_schedule_rows(std::slice::from_ref(&row));
+    assert_eq!(encoded[0]["condition"]["version"], 3);
+    assert_eq!(encoded[0]["condition"]["root"]["children"][0]["value"], "appearance:dark");
+    assert_eq!(decode_schedule_rows(&encoded), [row]);
+}

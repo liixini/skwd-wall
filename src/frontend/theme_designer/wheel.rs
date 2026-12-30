@@ -1,10 +1,12 @@
 use iced::mouse;
 use iced::widget::canvas::{self, Action, Event, Frame, Path, Stroke};
-use iced::{Color, Point, Rectangle, Size};
+use iced::{Color, Element, Length, Point, Rectangle, Size};
 
 use crate::app::Message;
 use crate::domain::theme::hsv_to_rgb;
+use crate::frontend::components::touch::Touched;
 use crate::frontend::theme_designer::ThemeMsg;
+use crate::frontend::ui::probe::{Gesture, Pressable};
 
 const RING_FRACTION: f32 = 0.16;
 const WEDGES: usize = 90;
@@ -58,6 +60,42 @@ fn square_sv(geo: &Geom, p: Point) -> (f32, f32) {
     let s = ((p.x - geo.square.x) / geo.square.width).clamp(0.0, 1.0);
     let v = (1.0 - (p.y - geo.square.y) / geo.square.height).clamp(0.0, 1.0);
     (s, v)
+}
+
+impl ColorWheel {
+    fn zones(&self, size: Size) -> [(Message, Rectangle); 2] {
+        let geo = geom(Rectangle::with_size(size));
+        let band = geo.outer - geo.inner;
+        let ring = Rectangle {
+            x: geo.center.x - band * 0.5,
+            y: geo.center.y - geo.outer,
+            width: band,
+            height: band,
+        };
+        let (hue, saturation, value) = self.hsv;
+        [
+            (Message::Theme(ThemeMsg::Hue(hue)), ring),
+            (Message::Theme(ThemeMsg::SV(saturation, value)), geo.square),
+        ]
+    }
+}
+
+pub fn marked<'a>(
+    hsv: (f32, f32, f32),
+    side: f32,
+    remap: impl Fn(Message) -> Message + 'a,
+) -> Element<'a, Message> {
+    let program = ColorWheel { hsv };
+    let marks = program
+        .zones(Size::new(side, side))
+        .into_iter()
+        .filter_map(|(message, area)| Some((remap(message).control()?.by(Gesture::Drag), area)))
+        .collect();
+    let wheel: Element<'a, Message> = iced::widget::canvas(Touched::drags(program))
+        .width(Length::Fixed(side))
+        .height(Length::Fixed(side))
+        .into();
+    crate::frontend::ui::probe::marked(wheel.map(remap), marks)
 }
 
 impl canvas::Program<Message> for ColorWheel {

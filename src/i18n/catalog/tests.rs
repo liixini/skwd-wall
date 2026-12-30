@@ -391,7 +391,7 @@ fn balanced_argument(source: &str) -> &str {
 fn toasts_are_translated() {
     let pattern = concat!(".show_", "toast(");
     let daemon_passthrough = ["backend_warning.to_string()"];
-    let translated_locals = ["summary", "warning"];
+    let translated_locals = ["summary", "warning", "notice"];
     let translated_calls =
         ["crate::i18n::tr(", "crate::i18n::tr_args!(", "tr(", "tr_args!(", "apply_error_message("];
     let mut offenders = Vec::new();
@@ -639,4 +639,13 @@ fn arrange_messages_exist() {
             assert!(!catalog.format(key, Some(&args)).is_empty(), "{locale}: {key}");
         }
     }
+}
+
+#[test]
+fn turkish_capitals() {
+    assert_eq!(
+        super::with_language("tr-TR", || super::capitals("Bağlı değil ışık")),
+        "BAĞLI DEĞİL IŞIK"
+    );
+    assert_eq!(super::with_language("en-US", || super::capitals("Not connected")), "NOT CONNECTED");
 }

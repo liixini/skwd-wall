@@ -12,20 +12,20 @@ fn key_event_routing() {
     let named = |key: Named| keyboard::Key::Named(key);
     assert!(matches!(
         on_event(key_press(named(Named::Enter), false), Status::Ignored, win),
-        Some(Message::KeyPressed(key, _)) if key == named(Named::Enter)
+        Some(Message::KeyPressed(key, ..)) if key == named(Named::Enter)
     ));
     assert!(matches!(
         on_event(key_press(named(Named::Escape), false), Status::Ignored, win),
-        Some(Message::KeyPressed(key, _)) if key == named(Named::Escape)
+        Some(Message::KeyPressed(key, ..)) if key == named(Named::Escape)
     ));
     assert!(on_event(key_press(named(Named::Enter), false), Status::Captured, win).is_none());
     assert!(matches!(
         on_event(key_press(named(Named::Escape), false), Status::Captured, win),
-        Some(Message::KeyPressed(key, _)) if key == named(Named::Escape)
+        Some(Message::KeyPressed(key, ..)) if key == named(Named::Escape)
     ));
     assert!(matches!(
         on_event(key_press(named(Named::Tab), false), Status::Captured, win),
-        Some(Message::KeyPressed(key, _)) if key == named(Named::Tab)
+        Some(Message::KeyPressed(key, ..)) if key == named(Named::Tab)
     ));
     assert!(settings_key_message(&named(Named::Home), keyboard::Modifiers::default()).is_none());
     assert!(settings_key_message(&named(Named::PageUp), keyboard::Modifiers::default()).is_none());
@@ -70,11 +70,11 @@ fn key_event_routing() {
     let none = keyboard::Modifiers::default();
     let shift = keyboard::Modifiers::SHIFT;
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("s".into()), shift, PICKER),
+        key_message(&km, &keyboard::Key::Character("s".into()), shift, PICKER, false, None),
         Some(Message::ToggleSettings)
     ));
     let char_message = |text: &str, modifiers| {
-        key_message(&km, &keyboard::Key::Character(text.into()), modifiers, PICKER)
+        key_message(&km, &keyboard::Key::Character(text.into()), modifiers, PICKER, false, None)
     };
     assert!(matches!(char_message("w", none), Some(Message::KeyUp)));
     assert!(matches!(char_message("a", none), Some(Message::KeyPrev)));
@@ -85,52 +85,103 @@ fn key_event_routing() {
     assert!(matches!(char_message("M", shift), Some(Message::CycleMode { backwards: true })));
     assert!(char_message("h", none).is_none());
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowLeft), none, PICKER),
+        key_message(&km, &named(Named::ArrowLeft), none, PICKER, false, None),
         Some(Message::KeyPrev)
     ));
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowRight), none, PICKER),
+        key_message(&km, &named(Named::ArrowRight), none, PICKER, false, None),
         Some(Message::KeyNext)
     ));
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowLeft), shift, PICKER),
+        key_message(&km, &named(Named::ArrowLeft), shift, PICKER, false, None),
         Some(Message::SetColorFilter(i64::MIN))
     ));
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowRight), shift, PICKER),
+        key_message(&km, &named(Named::ArrowRight), shift, PICKER, false, None),
         Some(Message::SetColorFilter(i64::MAX))
     ));
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowUp), shift, PICKER),
+        key_message(&km, &named(Named::ArrowUp), shift, PICKER, false, None),
         Some(Message::ToggleFilterBar)
     ));
     assert!(matches!(
-        key_message(&km, &named(Named::ArrowDown), shift, PICKER),
+        key_message(&km, &named(Named::ArrowDown), shift, PICKER, false, None),
         Some(Message::OpenTagCloud)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("p".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("p".into()), none, PICKER, false, None),
         Some(Message::OpenPlaylists)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("c".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("c".into()), none, PICKER, false, None),
         Some(Message::KeyColourStudio)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("C".into()), shift, PICKER),
+        key_message(&km, &keyboard::Key::Character("C".into()), shift, PICKER, false, None),
         Some(Message::ToggleThemePanel)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("f".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("f".into()), none, PICKER, false, None),
         Some(Message::KeyFavourite)
     ));
-    assert!(key_message(&km, &keyboard::Key::Character("i".into()), none, PICKER).is_none());
+    assert!(
+        key_message(&km, &keyboard::Key::Character("i".into()), none, PICKER, false, None)
+            .is_none()
+    );
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("e".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("e".into()), none, PICKER, false, None),
         Some(Message::OpenWidgets)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("?".into()), shift, PICKER),
+        key_message(&km, &keyboard::Key::Character("?".into()), shift, PICKER, false, None),
+        Some(Message::ToggleHelp)
+    ));
+}
+
+fn stroke(key: &str, modified: &str, modifiers: keyboard::Modifiers) -> iced::Event {
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Character(key.into()),
+        modified_key: keyboard::Key::Character(modified.into()),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: Some(modified.into()),
+        repeat: false,
+    })
+}
+
+#[test]
+fn shifted_symbols_reach_bindings() {
+    use iced::event::Status;
+    let cases = [
+        ("/", "?", keyboard::Modifiers::SHIFT, true, false, false),
+        ("/", "/", keyboard::Modifiers::empty(), false, true, false),
+        ("c", "C", keyboard::Modifiers::SHIFT, false, false, true),
+    ];
+    for (key, modified, modifiers, help, cloud, theme) in cases {
+        let mut app = test_app();
+        let message =
+            on_event(stroke(key, modified, modifiers), Status::Ignored, iced::window::Id::unique())
+                .expect("key message");
+        let _ = update(&mut app, message);
+        assert_eq!(app.input.help_open, help, "{modified} help");
+        assert_eq!(app.tags.cloud_open, cloud, "{modified} cloud");
+        assert_eq!(app.theme.bar_open, theme, "{modified} theme");
+    }
+}
+
+#[test]
+fn recorded_shift_slash_matches() {
+    let map = crate::domain::input::InputMap::from_bindings([(
+        crate::domain::input::InputAction::Help,
+        String::from("shift+/"),
+    )]);
+    let slash = keyboard::Key::Character("/".into());
+    let question = keyboard::Key::Character("?".into());
+    assert!(matches!(
+        key_message(&map, &slash, keyboard::Modifiers::SHIFT, PICKER, false, Some(&question)),
         Some(Message::ToggleHelp)
     ));
 }
@@ -144,14 +195,15 @@ fn colour_panel_shortcut_toggles_the_bottom_bar_panel() {
 
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("C".into()), keyboard::Modifiers::SHIFT),
+        Message::KeyPressed(keyboard::Key::Character("C".into()), keyboard::Modifiers::SHIFT, None),
     );
     assert!(app.theme.bar_open);
     assert!(app.chrome.filter_bar_visible);
 
+    let _ = update(&mut app, Message::KeyReleased(keyboard::Key::Character("C".into())));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("C".into()), keyboard::Modifiers::SHIFT),
+        Message::KeyPressed(keyboard::Key::Character("C".into()), keyboard::Modifiers::SHIFT, None),
     );
     assert!(!app.theme.bar_open);
 }
@@ -206,7 +258,7 @@ fn theme_designer_owns_keyboard() {
     for key in [Named::Tab, Named::ArrowDown, Named::ArrowRight] {
         let _ = update(
             &mut app,
-            Message::KeyPressed(keyboard::Key::Named(key), keyboard::Modifiers::default()),
+            Message::KeyPressed(keyboard::Key::Named(key), keyboard::Modifiers::default(), None),
         );
     }
     assert_eq!(
@@ -221,7 +273,11 @@ fn theme_designer_owns_keyboard() {
 
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Named(Named::Escape), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Named(Named::Escape),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     assert!(app.panels.theme_designer.is_none());
     assert!(app.panels.settings.open);
@@ -378,7 +434,11 @@ fn tag_cloud_text_blocks_shortcuts() {
 
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("t".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("t".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
 
     assert!(app.tags.cloud_open);
@@ -684,29 +744,49 @@ fn custom_keymap() {
     let mut cfg = Config::from_data(json!({
         "keys": { "playlists": "x", "help": "ctrl+h", "favourite": "5" }
     }));
-    cfg.config_path = std::env::temp_dir().join("skwd-keymsg-test.json");
+    cfg.path = std::env::temp_dir().join("skwd-keymsg-test.json");
     let km = crate::infrastructure::config::load_bindings(&cfg);
     let none = keyboard::Modifiers::default();
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("x".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("x".into()), none, PICKER, false, None),
         Some(Message::OpenPlaylists)
     ));
-    assert!(key_message(&km, &keyboard::Key::Character("p".into()), none, PICKER).is_none());
+    assert!(
+        key_message(&km, &keyboard::Key::Character("p".into()), none, PICKER, false, None)
+            .is_none()
+    );
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("h".into()), keyboard::Modifiers::CTRL, PICKER),
+        key_message(
+            &km,
+            &keyboard::Key::Character("h".into()),
+            keyboard::Modifiers::CTRL,
+            PICKER,
+            false,
+            None
+        ),
         Some(Message::ToggleHelp)
     ));
-    assert!(key_message(&km, &keyboard::Key::Character("h".into()), none, PICKER).is_none());
+    assert!(
+        key_message(&km, &keyboard::Key::Character("h".into()), none, PICKER, false, None)
+            .is_none()
+    );
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("5".into()), none, PICKER),
+        key_message(&km, &keyboard::Key::Character("5".into()), none, PICKER, false, None),
         Some(Message::KeyFavourite)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Character("X".into()), keyboard::Modifiers::SHIFT, PICKER),
+        key_message(
+            &km,
+            &keyboard::Key::Character("X".into()),
+            keyboard::Modifiers::SHIFT,
+            PICKER,
+            false,
+            None
+        ),
         Some(Message::OpenPlaylists)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Named(Named::ArrowLeft), none, PICKER),
+        key_message(&km, &keyboard::Key::Named(Named::ArrowLeft), none, PICKER, false, None),
         Some(Message::KeyPrev)
     ));
     assert!(matches!(
@@ -714,16 +794,18 @@ fn custom_keymap() {
             &km,
             &keyboard::Key::Named(Named::ArrowLeft),
             keyboard::Modifiers::SHIFT,
-            PICKER
+            PICKER,
+            false,
+            None,
         ),
         Some(Message::SetColorFilter(i64::MIN))
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Named(Named::Escape), none, PICKER),
+        key_message(&km, &keyboard::Key::Named(Named::Escape), none, PICKER, false, None),
         Some(Message::Exit)
     ));
     assert!(matches!(
-        key_message(&km, &keyboard::Key::Named(Named::Enter), none, PICKER),
+        key_message(&km, &keyboard::Key::Named(Named::Enter), none, PICKER, false, None),
         Some(Message::ApplyCurrent)
     ));
 }
@@ -795,7 +877,11 @@ fn keybind_capture_popup_flow() {
     assert!(app.panels.settings.keybind_capture.is_some());
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("p".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("p".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     assert!(app.panels.settings.open);
     assert!(app.panels.settings.keybind_capture.is_none());
@@ -805,7 +891,11 @@ fn keybind_capture_popup_flow() {
     );
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("x".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("x".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     assert!(app.panels.settings.keybind_capture.is_none());
     assert_eq!(app.config.str_path("keys.playlists"), "x");
@@ -826,6 +916,7 @@ fn keybind_capture_popup_flow() {
         Message::KeyPressed(
             keyboard::Key::Named(keyboard::key::Named::Escape),
             keyboard::Modifiers::default(),
+            None,
         ),
     );
     assert!(app.panels.settings.keybind_capture.is_none());
@@ -863,7 +954,7 @@ fn keybind_capture_binds_and_resets() {
 
     let _ = update(&mut app, Message::Settings(SettingsMsg::KeybindCapture("keys.flip".into(), 0)));
     let mods = keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT | keyboard::Modifiers::ALT;
-    let _ = update(&mut app, Message::KeyPressed(keyboard::Key::Character("D".into()), mods));
+    let _ = update(&mut app, Message::KeyPressed(keyboard::Key::Character("D".into()), mods, None));
     assert_eq!(app.config.str_path("keys.flip"), "ctrl+alt+shift+d");
     assert_eq!(
         app.input.bindings.lookup_key(
@@ -930,7 +1021,11 @@ fn capture_steals_trigger() {
         update(&mut app, Message::Settings(SettingsMsg::KeybindCapture("keys.settings".into(), 0)));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("p".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(
+            keyboard::Key::Character("p".into()),
+            keyboard::Modifiers::default(),
+            None,
+        ),
     );
     assert_eq!(
         app.input.bindings.lookup_key(&KeyId::Char("p".into()), Mods::NONE, PICKER),
@@ -957,13 +1052,20 @@ fn external_config_adopt() {
         "components": { "wallpaperSelector": { "sandyDuration": 777.0 } },
         "transition": { "durationMs": 750.0 }
     });
-    std::fs::write(&app.config.config_path, external.to_string()).unwrap();
+    std::fs::write(&app.config.path, external.to_string()).unwrap();
     assert!(app.adopt_external_config());
     assert_eq!(app.config.sandy_duration(), 777.0);
     assert_eq!(app.config.num_path("transition.durationMs"), 750.0);
     let none = keyboard::Modifiers::default();
     assert!(matches!(
-        key_message(&app.input.bindings, &keyboard::Key::Character("x".into()), none, PICKER),
+        key_message(
+            &app.input.bindings,
+            &keyboard::Key::Character("x".into()),
+            none,
+            PICKER,
+            false,
+            None
+        ),
         Some(Message::KeyFavourite)
     ));
     assert!(!app.adopt_external_config());
@@ -1047,6 +1149,38 @@ fn hand_right_click_flips_and_esc_closes() {
 }
 
 #[test]
+fn hand_back_fits() {
+    use crate::domain::input::MouseButton;
+    let mut app = test_app();
+    let name = "Navajo Sandstone formations at sunrise in Utah with a long descriptive name";
+    let walls: Vec<Value> =
+        (0..8).map(|idx| wall(&format!("{name} {idx}"), "static", idx * 20, idx)).collect();
+    seed(&mut app, &walls);
+    app.scene.mode = Mode::Hand;
+    app.scene.viewport = (1366.0, 768.0);
+    run_frames(&mut app, 3);
+    let (x, y) = hit_center(&app, 0);
+    let _ = update(&mut app, Message::Click(x, y, MouseButton::Right));
+    run_frames(&mut app, 150);
+    let back = app.scene.render.back.as_ref().expect("back placed");
+    let layout = crate::frontend::ui::back_layout(back);
+    let (left, top, width, height) = layout.card;
+    assert!(layout.overflow <= 0.0, "overflow {} scale {}", layout.overflow, layout.scale);
+    for (control, rect) in layout.controls() {
+        assert!(
+            rect.0 >= left - 0.01
+                && rect.1 >= top - 0.01
+                && rect.0 + rect.2 <= left + width + 0.01
+                && rect.1 + rect.3 <= top + height + 0.01,
+            "{} {rect:?} of {:?} scale {}",
+            control.name(),
+            layout.card,
+            layout.scale
+        );
+    }
+}
+
+#[test]
 fn hand_v_key_reveals_and_esc_folds_the_row() {
     let (mut app, mut now) = hand_app(8);
     let press = |app: &mut App, key: &str| {
@@ -1055,8 +1189,10 @@ fn hand_v_key_reveals_and_esc_folds_the_row() {
             Message::KeyPressed(
                 keyboard::Key::Character(key.into()),
                 keyboard::Modifiers::default(),
+                None,
             ),
         );
+        let _ = update(app, Message::KeyReleased(keyboard::Key::Character(key.into())));
     };
     press(&mut app, "v");
     assert!(app.scene.hand_reveal_open());
@@ -1152,7 +1288,7 @@ fn choose_displays_shortcut_can_be_rebound_and_reset() {
     assert_eq!(app.panels.settings.keybind_capture.as_ref().unwrap().action, InputAction::Effects);
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("m".into()), keyboard::Modifiers::SHIFT),
+        Message::KeyPressed(keyboard::Key::Character("m".into()), keyboard::Modifiers::SHIFT, None),
     );
     assert_eq!(app.config.str_path("keys.effects"), "shift+m");
     assert_eq!(
@@ -1174,7 +1310,7 @@ fn choose_displays_shortcut_can_be_rebound_and_reset() {
     let _ = update(&mut app, Message::KeyReleased(keyboard::Key::Character("m".into())));
     let _ = update(
         &mut app,
-        Message::KeyPressed(keyboard::Key::Character("m".into()), keyboard::Modifiers::SHIFT),
+        Message::KeyPressed(keyboard::Key::Character("m".into()), keyboard::Modifiers::SHIFT, None),
     );
     assert_eq!(
         app.panels.effects.as_ref().unwrap().mode(),
@@ -1481,7 +1617,7 @@ fn dialog_return_bar() {
     let _ = update(&mut app, Message::ToggleFilterBar);
     app.runtime_state.overlay = Some(iced::window::Id::unique());
     let _ = crate::app::warm::stash(&mut app);
-    let _ = crate::app::warm::unstash(&mut app);
+    let _ = crate::app::warm::unstash(&mut app, crate::app::warm::RestoreLibrary::Preserve);
     assert!(!app.chrome.filter_bar_visible);
 }
 
@@ -1683,6 +1819,29 @@ fn settle_bar(app: &mut App) {
     for _ in 0..30 {
         app.chrome.tick_filter_bar(0.05);
     }
+}
+
+#[test]
+fn tap_reveals_bar() {
+    use crate::domain::input::MouseButton;
+    let mut app = hover_app();
+    let zone = placed_zone(&mut app).center();
+    assert!(!app.chrome.filter_bar_shown());
+    let _ = update(&mut app, Message::Click(zone.x, zone.y, MouseButton::Left));
+    assert!(app.chrome.filter_bar_shown());
+    assert!(!app.hover_filter_bar(zone.x, zone.y), "already shown");
+}
+
+#[test]
+#[should_panic(expected = "hard_exit(0) reached under test")]
+fn zone_click_then_exit() {
+    use crate::domain::input::MouseButton;
+    let mut app = hover_app();
+    let zone = placed_zone(&mut app).center();
+    let click = Message::Click(zone.x, zone.y, MouseButton::Left);
+    let _ = update(&mut app, click.clone());
+    assert!(app.chrome.filter_bar_shown(), "first click only reveals");
+    let _ = update(&mut app, click);
 }
 
 #[test]
@@ -1890,13 +2049,13 @@ fn flags_follow_external_config() {
     let mut app = test_app();
     let flags =
         json!({ "general": { "filterBarVisibility": "hover", "searchAlwaysVisible": true } });
-    std::fs::write(&app.config.config_path, flags.to_string()).unwrap();
+    std::fs::write(&app.config.path, flags.to_string()).unwrap();
     assert!(app.adopt_external_config());
     assert!(!app.chrome.filter_bar_visible);
     assert!(app.tags.cloud_open);
     let flags =
         json!({ "general": { "filterBarVisibility": "always", "searchAlwaysVisible": false } });
-    std::fs::write(&app.config.config_path, flags.to_string()).unwrap();
+    std::fs::write(&app.config.path, flags.to_string()).unwrap();
     assert!(app.adopt_external_config());
     assert!(app.chrome.filter_bar_visible);
     assert!(!app.tags.cloud_open);

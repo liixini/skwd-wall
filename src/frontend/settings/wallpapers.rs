@@ -5,20 +5,26 @@ mod tests;
 use std::collections::HashSet;
 
 use crate::contracts::settings::drawing::{self, Phase};
-use crate::contracts::settings::transitions::preset_duration_ms;
+use crate::contracts::settings::transitions;
 use crate::contracts::settings::{SettingsSource, keys};
 use crate::i18n::{text, tr, tr_args};
 
 use super::category::{APP, DISPLAYS, INTEGRATIONS, PLAYBACK, TRANSITIONS};
+use super::library::PACK_INVALID;
+use super::pages::selected_reason;
 use super::places::{
     Asleep, Bind, Choice, LIST_KEY, PlaceSource, SUMMARY_JOINER, bind, checks, column, listed,
-    looked, note, noted, park, rows, spoken, take,
+    looked, marked, note, noted, park, pointed, rows, spoken, take, warned,
 };
-use super::tables::{DRAWING_LIBRARY_SCOPE, DRAWING_SCOPE_KEY, SHADER_FAMILY_KEY};
+use super::tables::{SHADER_FAMILY_KEY, transition_name};
 use super::tabs::{
-    RuntimeStatus, asleep_rows, niri_rows, plasma_lock_rows, take_card, take_control_paths,
+    Counted, Detection, RuntimeStatus, asleep_rows, detection, niri_rows, plasma_lock_rows,
+    take_card, take_control_paths,
 };
-use super::{ActionId, Cell, Control, Look, Note, Row, Say, Section, SectionId, Trim};
+use super::{
+    ActionId, Cell, Control, Group, GroupKind, Look, Note, Notice, Row, Say, Section, SectionId,
+    Span, Trim,
+};
 
 use keys::drawing as draw;
 use keys::paper;
@@ -26,13 +32,14 @@ use keys::playback;
 use keys::transition;
 use keys::we_render as scenes;
 
-pub(super) const BORROWED: [&str; 2] = [keys::performance::GPU_DEVICE, paper::VIDEO_MULTI_PROCESS];
+pub(super) const BORROWED: [&str; 3] =
+    [keys::performance::GPU_DEVICE, paper::VIDEO_MULTI_PROCESS, paper::SOFTWARE_VIDEO_DECODE];
 
 pub(super) const DISPLAY_LIST: &str = "settings-tab-displays";
 pub(super) const PLAY: &str = "settings-wallpapers-play";
-pub(super) const MOTION: &str = "settings-section-wallpaper-transitions";
+pub(crate) const MOTION: &str = "settings-section-wallpaper-transitions";
 pub(super) const AWWW: &str = "settings-section-awww-transition";
-pub(crate) const DRAWING: &str = "settings-wallpapers-drawing";
+pub(crate) const PREPARATION: &str = "settings-wallpapers-preparation";
 pub(super) const SOUND: &str = "settings-wallpapers-sound";
 pub(super) const PAUSE: &str = "settings-playback-pause-title";
 pub(super) const PLASMA: &str = "settings-wallpapers-plasma";
@@ -45,15 +52,15 @@ const SCENES_CARD: &str = "settings-section-workshop-rendering";
 const MOTION_CARD: &str = "settings-section-wallpaper-transitions";
 const SAND_CARD: &str = "settings-section-transition-performance";
 const DRAWING_CARD: &str = "settings-drawing-card";
-const MOTION_TITLE: &str = "settings-transitions-transitions-card";
+pub(super) const MOTION_TITLE: &str = "settings-transitions-transitions-card";
 
 const DISPLAYS_DESC: &str = "settings-wallpapers-displays-desc";
 const DISPLAYS_SAY: &str = "settings-wallpapers-displays-say";
 const LOCK_TITLE: &str = "settings-wallpapers-lock";
-const LOCK_HINT: &str = "settings-wallpapers-lock-hint";
+const LOCK_HINT: &str = "settings-wallpapers-lock-only";
 const PLAY_DESC: &str = "settings-wallpapers-play-desc";
 const PLAY_SAY: &str = "settings-wallpapers-play-say";
-const LAYER_BOTTOM: &str = "settings-wallpapers-layer-bottom";
+const LAYER_BACKGROUND: &str = "settings-wallpapers-layer-background";
 const GPU_HINT: &str = "settings-wallpapers-gpu-hint";
 const TIMEOUT_HINT: &str = "settings-wallpapers-timeout-hint";
 const ANIMATED: &str = "settings-wallpapers-animated";
@@ -61,23 +68,14 @@ const SCENES_TITLE: &str = "settings-wallpapers-scenes";
 const SCENES_HINT: &str = "settings-wallpapers-scenes-hint";
 const PARTICLES_HINT: &str = "settings-wallpapers-particles-hint";
 const MOTION_DESC: &str = "settings-wallpapers-transitions-desc";
-const MOTION_SAY: &str = "settings-wallpapers-transitions-say";
+const MOTION_SAY: &str = "settings-wallpapers-transitions-kept";
 const MOTION_OFF: &str = "settings-wallpapers-transitions-off";
 const MOTION_OFF_FOOT: &str = "settings-wallpapers-transitions-off-foot";
 const PREVIEW: &str = "settings-transitions-preview-card";
+const PREPARED_PREVIEW: &str = "settings-wallpapers-preview-prepared";
 const PREVIEW_TITLE: &str = "settings-transitions-show-preview-label";
 const PREVIEW_HINT: &str = "settings-wallpapers-preview-hint";
-const TIMING: &str = "settings-automation-timing";
-const SAND: &str = "settings-transitions-family-sand";
-const QUALITY_SHORT: &str = "settings-wallpapers-quality-short";
-const QUALITY_HINT: &str = "settings-wallpapers-quality-hint";
-const SHARPEN_HINT: &str = "settings-wallpapers-sharpen-hint";
-const MONITORS: &str = "settings-wallpapers-monitors";
-const PRIMARY_HINT: &str = "settings-wallpapers-primary-hint";
-const PRIMARY_BLANK: &str = "settings-wallpapers-primary-blank";
-const PRIMARY_ONLY: &str = "settings-transitions-scope-primary";
-const PRIMARY_ONLY_HINT: &str = "settings-wallpapers-primary-only-hint";
-const PRIMARY_COUNT: &str = "settings-wallpapers-primary-count";
+pub(super) const PRIMARY_BLANK: &str = "settings-wallpapers-primary-blank";
 const AWWW_DESC: &str = "settings-wallpapers-awww-desc";
 const AWWW_SAY: &str = "settings-wallpapers-awww-say";
 const AWWW_NONE: &str = "settings-wallpapers-awww-none";
@@ -88,25 +86,55 @@ const POSITION_HINT: &str = "settings-wallpapers-position-hint";
 const BEZIER_HINT: &str = "settings-wallpapers-bezier-hint";
 const BEZIER_BLANK: &str = "settings-wallpapers-bezier-blank";
 const INVERT_HINT: &str = "settings-wallpapers-invert-hint";
-const DRAWING_DESC: &str = "settings-wallpapers-drawing-desc";
-const DRAWING_SAY: &str = "settings-wallpapers-drawing-say";
+const PREPARATION_DESC: &str = "settings-wallpapers-preparation-desc";
+const PREPARATION_SAY: &str = "settings-wallpapers-preparation-say";
+const COUNTING: &str = "settings-wallpapers-preparation-counting";
+const UNCOUNTED: &str = "settings-wallpapers-preparation-uncounted";
 const DRAWING_BLOCKED: &str = "settings-wallpapers-drawing-blocked";
-const COLOURS_FILES: &str = "settings-wallpapers-colours-files";
-const PREPARING: &str = "settings-wallpapers-preparing";
-const PAPER_INK: &str = "settings-wallpapers-paper-ink";
+const PLAN: &str = "settings-wallpapers-plan";
+const STANDS_IN: &str = "settings-wallpapers-preview-stands-in";
+pub(crate) const PREPARING: &str = "settings-wallpapers-preparing";
 const PREPARE: &str = "settings-wallpapers-prepare";
-const SCOPE_VIEW: &str = "settings-wallpapers-scope-view";
-const SCOPE_LIBRARY: &str = "settings-wallpapers-prepare-all";
-const PREPARE_ROW: &str = "settings-drawing-scope-label";
-const PACK: &str = "settings-drawing-pack-label";
-const PACK_READY: &str = "settings-wallpapers-pack-ready";
-const PACK_NONE: &str = "settings-wallpapers-pack-none";
+const PREPARE_NOW: &str = "settings-wallpapers-prepare-now";
+pub(crate) const PACK: &str = "settings-drawing-pack-label";
 const PACK_BLANK: &str = "settings-wallpapers-pack-blank";
 const CACHE: &str = "settings-drawing-cache-label";
 const UNAVAILABLE: &str = "settings-drawing-unavailable-label";
 const PROGRESS: &str = "settings-drawing-progress-label";
 const DEVICE_HINT: &str = "settings-wallpapers-device-hint";
 const MEMORY_HINT: &str = "settings-wallpapers-memory-hint";
+const DEVICE_GPU_HINT: &str = "settings-wallpapers-device-gpu-hint";
+const MEMORY_GPU_HINT: &str = "settings-wallpapers-memory-gpu-hint";
+const MEMORY_INTEGRATED: &str = "settings-wallpapers-memory-integrated";
+const DEVICE_CPU_HINT: &str = "settings-wallpapers-device-cpu-hint";
+const MEMORY_CPU_HINT: &str = "settings-wallpapers-memory-cpu-hint";
+const PACK_GPU: &str = "settings-wallpapers-pack-gpu";
+const PACK_LIGHT: &str = "settings-wallpapers-pack-light";
+const PACK_ACTION: &str = "settings-drawing-pack-action";
+pub(super) const NO_GPU_SAY: &str = "settings-wallpapers-no-gpu-say";
+const NO_GPU_FOUND: &str = "settings-wallpapers-no-gpu-found";
+const NO_GPU_CHOOSE: &str = "settings-wallpapers-no-gpu-choose";
+const NO_GPU_TITLE: &str = "settings-wallpapers-no-gpu-title";
+pub(crate) const PROCESSOR: &str = "settings-wallpapers-processor";
+const PROCESSOR_HINT: &str = "settings-wallpapers-processor-hint";
+const SLOW_SAY: &str = "settings-wallpapers-slow-say";
+const SLOW_MEMORY: &str = "settings-wallpapers-slow-memory";
+const SLOW_CORES: &str = "settings-wallpapers-slow-cores";
+const SLOW_UNKNOWN: &str = "settings-wallpapers-slow-unknown";
+const SLOW_MEMORY_FIX: &str = "settings-wallpapers-slow-memory-fix";
+const SLOW_CORES_FIX: &str = "settings-wallpapers-slow-cores-fix";
+const SLOW_UNKNOWN_FIX: &str = "settings-wallpapers-slow-unknown-fix";
+const SLOW_CONTACT: &str = "settings-wallpapers-slow-contact";
+const GB_TENTHS: u64 = 10;
+const DISCORD: &str = "https://discord.gg/cgxy8EEVmz";
+const LIGHT: &str = "settings-wallpapers-light";
+const LIGHT_HINT: &str = "settings-wallpapers-light-hint";
+const LIGHT_INSTALLED: &str = "settings-wallpapers-light-installed";
+const SWITCH: &str = "drawing-upgrade-switch";
+const FILES_DESC: &str = "settings-wallpapers-files-desc";
+const PREPARING_SAY: &str = "settings-wallpapers-preparing-say";
+const SCOPE_SELECTED_PHRASE: &str = "settings-wallpapers-scope-selected-phrase";
+const SCOPE_VIEW_PHRASE: &str = "settings-wallpapers-scope-view-phrase";
 const SOUND_DESC: &str = "settings-wallpapers-sound-desc";
 const SOUND_SAY: &str = "settings-wallpapers-sound-say";
 const SOUND_MUTED: &str = "settings-wallpapers-sound-muted";
@@ -114,6 +142,7 @@ const VOLUME_HEADING: &str = "settings-wallpapers-volume";
 const OTHER_APPS: &str = "settings-wallpapers-other-apps";
 const PAUSE_DESC: &str = "settings-wallpapers-pause-desc";
 const PAUSE_SAY: &str = "settings-wallpapers-pause-say";
+const PAUSE_BLIND: &str = "settings-wallpapers-pause-blind";
 const PAUSE_APPS: &str = "settings-wallpapers-pause-apps";
 const PAUSE_NONE: &str = "settings-wallpapers-pause-none";
 const PAUSE_RULES: &str = "settings-wallpapers-pause-rules";
@@ -146,23 +175,13 @@ const RULE: &str = "settings-niri-rule-label";
 
 const LOCKS: [&str; 3] = ["none", "one", "some"];
 const DETECTING: &str = "detecting";
-const COUNTS: [&str; 3] = ["none", "all", "some"];
+const COVERAGE_STATES: [&str; 3] = ["empty", "stale", "ready"];
 const STEP_HINT: &str = "settings-paper-awww-step-desc";
 const LAYER_SLOT: Bind<'_> = Bind::new("layer", paper::WALLPAPER_LAYER);
 const SCOPE_SLOT: Bind<'_> = Bind::new("scope", playback::FULLSCREEN_SCOPE);
 const MODE_SLOT: Bind<'_> = Bind::new("mode", keys::plasma::LOCK_SCREEN_MODE);
 const BACKEND_SLOT: Bind<'_> = Bind::new("backend", paper::ENGINE);
 const FILL_SLOT: Bind<'_> = Bind::new("fill", keys::display::FILL_MODE);
-const FAMILY_SLOT: Bind<'_> = Bind::new("family", SHADER_FAMILY_KEY);
-const SHADER_SLOT: Bind<'_> = Bind::new("shader", transition::SHADER);
-pub(super) const DURATION_SLOT: Bind<'_> = Bind::new("duration", transition::DURATION_MS);
-const RATE_SLOT: Bind<'_> = Bind::new("rate", transition::FPS);
-const DRAW_SLOT: Bind<'_> = Bind::new("duration", draw::DURATION_MS);
-const PREPARE_ROWS: [(&str, Option<&str>); 3] = [
-    (draw::AUTO_PREPARE, None),
-    (draw::DEVICE, Some(DEVICE_HINT)),
-    (draw::MEMORY_LIMIT_MIB, Some(MEMORY_HINT)),
-];
 pub(super) const VOLUME_SLOT: Bind<'_> = Bind::new("volume", keys::wallpaper::VOLUME);
 const DIM_SLOT: Bind<'_> = Bind::new("dim", keys::niri::BACKDROP_DIM);
 const IMAGE_SLOT: Bind<'_> =
@@ -173,9 +192,13 @@ const AWWW_SLOTS: [Bind<'_>; 3] = [
     Bind::new("duration", paper::AWWW_TRANSITION_DURATION_MS),
 ];
 
-const DRAWN: Choice = Choice { arg: "state", values: ["off", "on"] };
+const CUT: Choice = Choice { arg: "cut", values: ["no", "yes"] };
 const DUCKS: Choice = Choice { arg: "duck", values: ["no", "yes"] };
+const BLIND: Choice = Choice { arg: "blind", values: ["some", "all"] };
 const LISTED: Choice = Choice { arg: "apps", values: ["no", "yes"] };
+const BATTERY: Choice = Choice { arg: "battery", values: ["no", "yes"] };
+const AUTOMATIC: Choice = Choice { arg: "auto", values: ["no", "yes"] };
+const SCOPE_ARG: &str = "scope";
 const SCENES_AS: Choice = Choice { arg: "scenes", values: ["poster", "live"] };
 const BLURRED: Choice = Choice { arg: "blur", values: ["no", "yes"] };
 const RECOLOURED: Choice = Choice { arg: "auto", values: ["no", "yes"] };
@@ -183,15 +206,25 @@ const DIM_CELL: usize = 2;
 const STATE_ARG: &str = "state";
 const NAMES_ARG: &str = "names";
 const KIND_ARG: &str = "kind";
-const MS_ARG: &str = "ms";
 const RULES_ARG: &str = "rules";
 const SHOWN_ARG: &str = "source";
-const BOTTOM: &str = "bottom";
-const RANDOM: &str = "random";
-const NONE: &str = "none";
-const SANDY_MS: u32 = 4000;
-const TIMED: &str = "preset";
+const BACKGROUND: &str = "background";
+const RANDOM: &str = transitions::RANDOM;
+const NONE: &str = transitions::NONE;
+const REASON_ARG: &str = "reason";
+const PLAYED_ARG: &str = "played";
+const WANTED_ARG: &str = "wanted";
+const SHADER_ARG: &str = "shader";
+const OTHERWISE_ARG: &str = "otherwise";
+const READY_ARG: &str = "ready";
+const TOTAL_ARG: &str = "total";
+const STALE_ARG: &str = "stale";
+const SIDES_ARG: &str = "sides";
+const SIDES_BOTH: &str = "settings-wallpapers-sides-both";
+const SIDES_DRAWING: &str = "settings-wallpapers-sides-drawing";
+const SIDES_SUBJECT_FIRST: &str = "settings-wallpapers-sides-subject-first";
 const SHADED: &str = "shader";
+const EFFECT_ARG: &str = "effect";
 const LIVE: &str = "live";
 const STATIC: &str = "static";
 const FOLLOW: &str = "follow";
@@ -225,14 +258,14 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
     let mut playback = source.cards(PLAYBACK);
     let mut motion = source.cards(TRANSITIONS);
     let mut sections =
-        vec![displays(source), play(source, &mut playback), transitions(cfg, &mut motion)];
+        vec![displays(source), play(source, &mut playback), transitions(source, &mut motion)];
     let awww_rows = take_card(&mut motion, text(AWWW));
     if !awww_rows.is_empty() {
         sections.push(awww(cfg, awww_rows));
     }
-    sections.push(drawing(source, take_card(&mut motion, text(DRAWING_CARD))));
-    sections.push(sound(cfg, take_card(&mut playback, text(AUDIO_CARD))));
-    sections.push(pause(cfg, take_card(&mut playback, text(PAUSE))));
+    sections.extend(preparation(source, take_card(&mut motion, text(DRAWING_CARD))));
+    sections.push(sound(source, take_card(&mut playback, text(AUDIO_CARD))));
+    sections.push(pause(source, take_card(&mut playback, text(PAUSE))));
     sections.push(plasma(cfg));
     if cfg.is_niri() {
         sections.push(niri(source));
@@ -259,18 +292,17 @@ pub(super) fn asleep(sections: &[Section], source: &PlaceSource<'_>) -> Vec<Asle
 fn wakes(path: &str) -> Option<&'static str> {
     match path {
         transition::PREVIEW_FPS => Some(transition::PREVIEW),
-        transition::PRESET_TIMING => Some(SHADER_FAMILY_KEY),
         transition::DURATION_MS => Some(transition::PRESET_TIMING),
-        transition::SHADER | transition::SAND_QUALITY | transition::SAND_SHARP => {
-            Some(SHADER_FAMILY_KEY)
-        }
+        transition::PRESET_TIMING
+        | transition::SHADER
+        | transition::OTHERWISE
+        | transition::SAND_QUALITY => Some(SHADER_FAMILY_KEY),
         scenes::FPS | scenes::SCALING | scenes::DISABLE_PARTICLES => Some(keys::features::STEAM),
         keys::niri::OVERVIEW_ONLY_PLAYBACK => Some(keys::niri::OVERVIEW_MODE),
         keys::niri::FULL_WIDTH_PAUSE => Some(playback::FULLSCREEN),
         keys::plasma::LOCK_SCREEN_IMAGE | keys::plasma::LOCK_SCREEN_DYNAMIC => {
             Some(keys::plasma::LOCK_SCREEN_MODE)
         }
-        _ if path.starts_with(transition::SHADER_SCOPES) => Some(SHADER_FAMILY_KEY),
         _ if path.starts_with(AWWW_PREFIX) => Some(paper::ENGINE),
         _ if path.starts_with(NIRI_PREFIX) => Some(keys::niri::OVERVIEW_BACKDROP),
         _ => None,
@@ -303,10 +335,6 @@ pub(super) fn blanked(rows: Vec<Row>, blank: &'static str) -> Vec<Row> {
         .collect()
 }
 
-fn segment(title: &'static str) -> Row {
-    Row::of(tr(title).to_string(), String::new(), Control::Segment)
-}
-
 fn phrased(slot: Bind<'static>, key: Option<&'static str>) -> Bind<'static> {
     Bind { blank: key, ..slot }
 }
@@ -321,23 +349,28 @@ fn displays(source: &PlaceSource<'_>) -> Section {
     let mut cards = source.cards(DISPLAYS);
     let mut pool = take_card(&mut cards, text(DISPLAYS_CARD));
     let head = take_control_paths(&mut pool, &[keys::display::FILL_MODE]);
-    let (mut placements, mut locks, mut locked) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut live, mut gone, mut plain, mut locked) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for Row { title, desc, control, look } in pool {
         let Control::StackBar { summary, rows: mut inner, .. } = control else {
-            placements.push(Row { title, desc, control, look });
+            plain.push(Row { title, desc, control, look });
             continue;
         };
+        let lead = take(&mut inner, |control| matches!(control, Control::Screen(_)));
+        let connected = lead
+            .iter()
+            .any(|row| matches!(&row.control, Control::Screen(screen) if screen.connected));
         let hint = if summary.is_empty() { desc } else { [desc, summary].join(SUMMARY_JOINER) };
         let lock = take(&mut inner, |control| matches!(control, Control::Toggle { .. }));
         if lock.iter().any(|row| row.control.switched_on() == Some(true)) {
             locked.push(title.clone());
         }
-        let shut = tr_args!(LOCK_TITLE, name => title.as_str());
-        let lock_hint = locks.is_empty().then(|| tr(LOCK_HINT));
-        locks.extend(headed(lock, &shut, lock_hint));
         let placement = take(&mut inner, |control| matches!(control, Control::Chips { .. }));
-        placements.extend(headed(placement, &title, Some(&hint)));
-        placements.extend(looked(noted(inner, None), Cell::Beside));
+        let rows = if connected { &mut live } else { &mut gone };
+        rows.extend(lead);
+        rows.extend(headed(placement, &title, Some(&hint)));
+        rows.extend(inner);
+        rows.extend(headed(lock, &tr_args!(LOCK_TITLE, name => title.as_str()), None));
     }
     let detecting = !source.runtime.connected && source.runtime.statuses.is_empty();
     let state = match locked.len() {
@@ -348,9 +381,16 @@ fn displays(source: &PlaceSource<'_>) -> Section {
     };
     let names: Vec<&str> = locked.iter().map(String::as_str).collect();
     let names = if names.is_empty() { String::new() } else { listed(LIST_KEY, &names) };
+    live.extend(gone);
+    let tabled = !live.is_empty();
+    let table = Group {
+        note: Some(tr(LOCK_HINT).to_string()),
+        ..Group::new(GroupKind::Displays, None, live)
+    };
     let section = Section {
         head,
-        groups: vec![column(None, placements), column(None, locks)],
+        groups: vec![if tabled { table } else { column(None, plain) }],
+        span: if tabled { Span::Full } else { Span::Column },
         ..Section::new(SectionId::new(DISPLAYS, DISPLAY_LIST), tr(DISPLAY_LIST), tr(DISPLAYS_DESC))
     };
     spoken(section, |section| {
@@ -365,7 +405,10 @@ fn play(source: &PlaceSource<'_>, playback: &mut Vec<(super::Card, Vec<Row>)>) -
     let mut borrowed: Vec<_> = source.cards(APP).into_iter().flat_map(|(_, rows)| rows).collect();
     let mut engine = rows(&mut borrowed, &[(keys::performance::GPU_DEVICE, Some(GPU_HINT))]);
     engine.extend(rows(&mut pool, &[(paper::LOAD_TIMEOUT_SECONDS, Some(TIMEOUT_HINT))]));
-    engine.extend(rows(&mut borrowed, &[(paper::VIDEO_MULTI_PROCESS, None)]));
+    engine.extend(rows(
+        &mut borrowed,
+        &[(paper::VIDEO_MULTI_PROCESS, None), (paper::SOFTWARE_VIDEO_DECODE, None)],
+    ));
     let head = take_control_paths(&mut pool, &[paper::ENGINE, paper::WALLPAPER_LAYER]);
     let mut animated = headed(
         take_control_paths(&mut scene_rows, &[scenes::FPS]),
@@ -378,117 +421,85 @@ fn play(source: &PlaceSource<'_>, playback: &mut Vec<(super::Card, Vec<Row>)>) -
     let section = Section {
         head,
         groups: vec![column(None, engine), column(Some(ANIMATED), animated)],
-        trim: Trim::Bottom,
         ..Section::new(SectionId::new(PLAYBACK, PLAY), tr(PLAY), tr(PLAY_DESC))
     };
     let layer = cfg.text(paper::WALLPAPER_LAYER);
-    let bottom = (layer.is_empty() || layer == BOTTOM).then_some(LAYER_BOTTOM);
-    let layer = phrased(LAYER_SLOT, bottom);
+    let background = (layer.is_empty() || layer == BACKGROUND).then_some(LAYER_BACKGROUND);
+    let layer = phrased(LAYER_SLOT, background);
     spoken(section, |section| bind(section, PLAY_SAY, &[BACKEND_SLOT, layer], &[]))
 }
 
-fn is_scope(control: &Control) -> bool {
-    control.path().is_some_and(|path| path.starts_with(transition::SHADER_SCOPES))
-        && matches!(control, Control::Dropdown { .. })
+fn fallback_notes(source: &PlaceSource<'_>, chosen: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(plan) = source.runtime.plan.filter(|plan| plan.played.played != plan.played.wanted)
+    {
+        let played = &plan.played;
+        let mut args = fluent::FluentArgs::new();
+        args.set(REASON_ARG, played.reason.label());
+        args.set(PLAYED_ARG, transition_name(&played.played));
+        args.set(WANTED_ARG, transition_name(&played.wanted));
+        let (arg, value) = CUT.pick(played.played == NONE);
+        args.set(arg, value);
+        lines.push(crate::i18n::format(PLAN, &args));
+    }
+    let needy = transitions::needs_of(chosen) != transitions::Needs::Nothing;
+    if needy && source.runtime.coverage.is_some() {
+        lines.push(covered(source.runtime));
+    }
+    lines
 }
 
-fn primary_only(pool: &mut Vec<Row>) -> Vec<Row> {
-    let members = take(pool, is_scope);
-    if members.is_empty() {
-        return Vec::new();
-    }
-    let all = members.len();
-    let picked: Vec<_> = members.iter().filter(|row| row.control.ticked() == Some(true)).collect();
-    let state = match picked.len() {
-        0 => COUNTS[0],
-        count if count == all => COUNTS[1],
-        _ => COUNTS[2],
-    };
-    let caption = if let [one] = picked.as_slice() {
-        one.title.clone()
-    } else {
-        tr_args!(PRIMARY_COUNT, state => state, shown => picked.len(), all => all)
-    };
-    let mut lead = checks(tr(PRIMARY_ONLY), caption, members);
-    if let Some(first) = lead.first_mut() {
-        first.look.note = Note::Own(tr(PRIMARY_ONLY_HINT).to_string());
-    }
-    lead
+fn broken(played: &transitions::Played) -> bool {
+    use transitions::Reason;
+    let failed = matches!(played.reason, Reason::SourceUnavailable | Reason::Failed);
+    failed && played.played != played.wanted
 }
 
-fn transitions(cfg: &dyn SettingsSource, cards: &mut Vec<(super::Card, Vec<Row>)>) -> Section {
+fn stand_in(cfg: &dyn SettingsSource, chosen: &str) -> Option<String> {
+    let needy = transitions::needs_of(chosen) != transitions::Needs::Nothing;
+    if !needy || !cfg.flag_default_true(transition::PREVIEW) {
+        return None;
+    }
+    if transitions::needs_of(chosen) == transitions::Needs::Analysis {
+        return Some(tr(PREPARED_PREVIEW).to_string());
+    }
+    let otherwise = cfg.text(transition::OTHERWISE);
+    let mut args = fluent::FluentArgs::new();
+    args.set(SHADER_ARG, transition_name(chosen));
+    args.set(OTHERWISE_ARG, transition_name(&otherwise));
+    let (arg, value) = CUT.pick(otherwise == NONE);
+    args.set(arg, value);
+    Some(crate::i18n::format(STANDS_IN, &args))
+}
+
+fn transitions(source: &PlaceSource<'_>, cards: &mut Vec<(super::Card, Vec<Row>)>) -> Section {
+    let cfg = source.cfg;
     let mut pool = take_card(cards, text(MOTION_CARD));
     pool.extend(take_card(cards, text(SAND_CARD)));
     let master = take_control_paths(&mut pool, &[transition::ENABLED]).pop();
     let on = master.as_ref().and_then(|row| row.control.switched_on()).unwrap_or(true);
-    let shader = take_control_paths(&mut pool, &[transition::SHADER]);
-    let head_paths = [SHADER_FAMILY_KEY, transition::DURATION_MS, transition::FPS];
-    let mut head = take_control_paths(&mut pool, &head_paths[..1]);
-    head.extend(shader);
-    head.extend(take_control_paths(&mut pool, &head_paths[1..]));
-    let preset = rows(&mut pool, &[(transition::PRESET_TIMING, None)]);
+    let chosen = cfg.text(transition::SHADER);
     let mut preview = headed(
         take_control_paths(&mut pool, &[transition::PREVIEW]),
         tr(PREVIEW_TITLE),
         Some(tr(PREVIEW_HINT)),
     );
-    let rate = take_control_paths(&mut pool, &[transition::PREVIEW_FPS]);
-    preview.extend(looked(noted(rate, None), Cell::Joined));
+    let preview_rate = take_control_paths(&mut pool, &[transition::PREVIEW_FPS]);
+    preview.extend(looked(noted(preview_rate, None), Cell::Joined));
     let stage = take(&mut pool, |control| matches!(control, Control::Preview));
-    let timed = !preset.is_empty();
-    let timed_ms = preset_duration_ms(&cfg.text(transition::SHADER));
-    let quality_hint = if cfg.number(transition::DURATION_MS) < f64::from(SANDY_MS) {
-        tr_args!(QUALITY_SHORT, ms => SANDY_MS.to_string())
-    } else {
-        tr(QUALITY_HINT).to_string()
-    };
-    let mut sand_rows = noted(take_control_paths(&mut pool, &[transition::SAND_QUALITY]), None);
-    for row in &mut sand_rows {
-        row.look.note = Note::Own(quality_hint.clone());
-    }
-    sand_rows.extend(rows(&mut pool, &[(transition::SAND_SHARP, Some(SHARPEN_HINT))]));
-    let primary_field =
-        blanked(rows(&mut pool, &[(transition::SAND_PRIMARY, Some(PRIMARY_HINT))]), PRIMARY_BLANK);
-    let family = cfg.text(transition::SHADER);
-    let random = family.is_empty() || family == RANDOM;
-    let scoped = if random { Vec::new() } else { primary_only(&mut pool) };
-    let unscoped = take(&mut pool, is_scope);
-    let mut left = preview;
-    if timed {
-        left.push(segment(TIMING));
-        left.extend(preset);
-    }
-    if !sand_rows.is_empty() {
-        left.push(segment(SAND));
-        left.extend(sand_rows);
-    }
-    let mut right = primary_field;
-    right.extend(scoped);
-    right.extend(stage);
-    let has_duration = head.iter().any(|row| row.control.path() == Some(transition::DURATION_MS));
-    let kind = if random {
-        RANDOM
-    } else if has_duration {
-        SHADED
-    } else {
-        TIMED
-    };
-    let mut slots = vec![FAMILY_SLOT];
-    if !random {
-        slots.push(SHADER_SLOT);
-    }
-    if has_duration {
-        slots.push(DURATION_SLOT);
-    }
-    slots.push(RATE_SLOT);
+    let random = chosen.is_empty() || chosen == RANDOM;
+    let kind = if random { RANDOM } else { SHADED };
+    let effect = transition_name(&chosen);
     let id = SectionId::new(TRANSITIONS, MOTION);
-    head.extend(unscoped);
+    let mut preview_group = column(Some(PREVIEW), preview);
+    preview_group.note = stand_in(cfg, &chosen);
     let mut section = Section {
         master,
-        head,
-        groups: vec![column(Some(PREVIEW), left), column(Some(MONITORS), right)],
+        head: vec![pointed(SHADER_FAMILY_KEY)],
+        groups: vec![preview_group, column(None, stage)],
         ..Section::new(id, tr(MOTION_TITLE), tr(MOTION_DESC))
     };
+    let mut lines = fallback_notes(source, &chosen);
     if !on {
         let parked: Vec<_> = std::mem::take(&mut section.groups)
             .into_iter()
@@ -502,13 +513,22 @@ fn transitions(cfg: &dyn SettingsSource, cards: &mut Vec<(super::Card, Vec<Row>)
         let mut section =
             spoken(section, |_| Some(Say { text: tr(MOTION_OFF).to_string(), ..Say::default() }));
         park(&mut section, transition::ENABLED, |_| true);
+        notes(&mut section, &lines);
         return section;
     }
-    let ms = timed_ms.unwrap_or_default().to_string();
+    if source.runtime.plan.is_some_and(|plan| broken(&plan.played)) {
+        let line = lines.remove(0);
+        return warned(section, line, lines);
+    }
     let mut section = spoken(section, |section| {
-        bind(section, MOTION_SAY, &slots, &[(KIND_ARG, kind), (MS_ARG, &ms)])
+        bind(
+            section,
+            MOTION_SAY,
+            &super::places::NO_SLOTS,
+            &[(KIND_ARG, kind), (EFFECT_ARG, &effect)],
+        )
     });
-    park(&mut section, SHADER_FAMILY_KEY, |row| is_scope(&row.control));
+    notes(&mut section, &lines);
     section
 }
 
@@ -540,7 +560,6 @@ fn awww(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
     let section = Section {
         head,
         groups: vec![column(None, left), column(None, right)],
-        trim: Trim::Bottom,
         ..Section::new(SectionId::new(PLAYBACK, AWWW), tr(AWWW), tr(AWWW_DESC))
     };
     let current = cfg.text(paper::AWWW_TRANSITION_TYPE);
@@ -553,9 +572,166 @@ fn awww(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
     spoken(section, |section| bind(section, AWWW_SAY, &AWWW_SLOTS, &[]))
 }
 
+struct Hints {
+    files: Option<&'static str>,
+    device: &'static str,
+    memory: &'static str,
+}
+
+const GPU_HINTS: Hints =
+    Hints { files: Some(PACK_GPU), device: DEVICE_GPU_HINT, memory: MEMORY_GPU_HINT };
+const PROCESSOR_HINTS: Hints =
+    Hints { files: None, device: DEVICE_CPU_HINT, memory: MEMORY_CPU_HINT };
+const LIGHT_HINTS: Hints =
+    Hints { files: Some(PACK_LIGHT), device: DEVICE_HINT, memory: MEMORY_HINT };
+const PLAIN_HINTS: Hints = Hints { files: None, ..LIGHT_HINTS };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readiness {
+    Unknown,
+    Gpu,
+    NoGpu,
+    Processor,
+    Light,
+    Broken,
+    Slow(drawing::CpuTimeout),
+}
+
+impl Readiness {
+    const fn hints(self) -> &'static Hints {
+        match self {
+            Self::Gpu | Self::NoGpu => &GPU_HINTS,
+            Self::Processor | Self::Slow(_) => &PROCESSOR_HINTS,
+            Self::Light => &LIGHT_HINTS,
+            Self::Unknown | Self::Broken => &PLAIN_HINTS,
+        }
+    }
+
+    fn said(self, runtime: RuntimeStatus<'_>, lines: &[String]) -> Say {
+        let (text, notes) = match self {
+            Self::NoGpu => (
+                tr(NO_GPU_SAY).to_string(),
+                vec![tr(NO_GPU_FOUND).into(), tr(NO_GPU_CHOOSE).into()],
+            ),
+            Self::Broken => (
+                tr(PACK_INVALID).to_string(),
+                runtime.drawing.and_then(|status| status.error.clone()).into_iter().collect(),
+            ),
+            Self::Slow(timeout) => {
+                let [cause, fix] = slow_lines(timeout.cause);
+                (
+                    tr_args!(SLOW_SAY, seconds => timeout.limit_seconds),
+                    vec![cause, fix, tr_args!(SLOW_CONTACT, link => DISCORD)],
+                )
+            }
+            Self::Unknown | Self::Gpu | Self::Processor | Self::Light => {
+                let line = lines.join(SUMMARY_JOINER);
+                let notes = Some(line).filter(|line| !line.is_empty()).into_iter().collect();
+                return Say { text: covered(runtime), notes, ..Say::default() };
+            }
+        };
+        Say { text, notes, warns: true, ..Say::default() }
+    }
+}
+
+fn readiness(status: Option<&drawing::Status>, cfg: &dyn SettingsSource) -> Readiness {
+    let Some(status) = status else { return Readiness::Unknown };
+    if let Some(timeout) = status.cpu_timeout {
+        return Readiness::Slow(timeout);
+    }
+    let confirmed = cfg.flag(draw::CPU_CONFIRMED);
+    if status.policy.issue == Some(drawing::PackIssue::GpuRequired) && !confirmed {
+        return Readiness::NoGpu;
+    }
+    let refused = status.pack == drawing::PackState::Invalid && status.policy.issue.is_none();
+    if refused && status.phase != Phase::Checking {
+        return Readiness::Broken;
+    }
+    if status.pack != drawing::PackState::Available {
+        return Readiness::Unknown;
+    }
+    if !status.policy.gpu_first {
+        return Readiness::Light;
+    }
+    if chose_processor(cfg) { Readiness::Processor } else { Readiness::Gpu }
+}
+
+pub(super) fn memory_hint(source: &PlaceSource<'_>) -> String {
+    let status = source.runtime.drawing;
+    let ready = readiness(status, source.cfg);
+    let hint = tr(ready.hints().memory);
+    if !status.is_some_and(|status| status.policy.gpu_first) || chose_processor(source.cfg) {
+        return hint.to_owned();
+    }
+    let integrated = tr_args!(MEMORY_INTEGRATED, memory => drawing::CPU_CUTOUT_PEAK_GB);
+    [hint, integrated.as_str()].join(SUMMARY_JOINER)
+}
+
+fn slow_lines(cause: drawing::SlowCause) -> [String; 2] {
+    let (line, fix) = match cause {
+        drawing::SlowCause::LowMemory { free_mib, check_mib, .. } => {
+            let [free, needed] = short_memory_gb(free_mib, check_mib);
+            (tr_args!(SLOW_MEMORY, free => free, needed => needed), SLOW_MEMORY_FIX)
+        }
+        drawing::SlowCause::FewCores { cores } => (
+            tr_args!(SLOW_CORES, cores => cores, minimum => drawing::CPU_MIN_CORES),
+            SLOW_CORES_FIX,
+        ),
+        drawing::SlowCause::TimeLimit => (tr(SLOW_UNKNOWN).to_string(), SLOW_UNKNOWN_FIX),
+    };
+    [line, tr(fix).into()]
+}
+
+fn short_memory_gb(free_mib: u64, check_mib: u64) -> [f64; 2] {
+    let free = free_mib * GB_TENTHS / drawing::MIB_PER_GIB;
+    let needed = (check_mib * GB_TENTHS).div_ceil(drawing::MIB_PER_GIB);
+    [free, needed].map(|tenths| tenths as f64 / GB_TENTHS as f64)
+}
+
+fn chose_processor(cfg: &dyn SettingsSource) -> bool {
+    cfg.flag(draw::CPU_CONFIRMED)
+        && drawing::Device::parse(&cfg.text(draw::DEVICE)) == Some(drawing::Device::Cpu)
+}
+
+pub(crate) fn processor_cost(key: &str) -> String {
+    tr_args!(key, memory => drawing::CPU_CUTOUT_PEAK_GB, seconds => drawing::CPU_CUTOUT_SECONDS)
+}
+
+fn ways(readiness: Readiness, light: bool) -> Vec<Row> {
+    let boxed = |title: &str, desc: String, control: Control| Row {
+        look: Look { notice: Some(Notice::Row), ..Look::default() },
+        ..Row::of(title.to_string(), desc, control)
+    };
+    let button = |id, label: &str| Control::ActionBtn { id, label: label.to_string() };
+    match readiness {
+        Readiness::NoGpu => vec![
+            boxed(tr(NO_GPU_TITLE), String::new(), Control::Static),
+            boxed(
+                tr(PROCESSOR),
+                processor_cost(PROCESSOR_HINT),
+                button(ActionId::UseProcessor, tr(PROCESSOR)),
+            ),
+            boxed(
+                tr(LIGHT),
+                tr_args!(
+                    if light { LIGHT_INSTALLED } else { LIGHT_HINT },
+                    memory => drawing::LIGHT_PACK_PEAK_GB
+                ),
+                button(ActionId::ChooseLighterPack, tr(if light { SWITCH } else { PACK_ACTION })),
+            ),
+        ],
+        Readiness::Unknown
+        | Readiness::Gpu
+        | Readiness::Processor
+        | Readiness::Light
+        | Readiness::Broken
+        | Readiness::Slow(_) => Vec::new(),
+    }
+}
+
 struct Prepared {
     files: Vec<Row>,
-    hidden: Vec<Row>,
+    spare: Vec<Row>,
     prepare: Vec<Row>,
     running: Vec<Row>,
     preview: Vec<Row>,
@@ -570,18 +746,21 @@ struct PrepareSpec<'a> {
     install: bool,
     path: &'a str,
     size: Option<&'a str>,
-    library: bool,
-    busy: bool,
+    kind: Option<&'a str>,
 }
 
 fn prepared(pool: &mut Vec<Row>, spec: &PrepareSpec<'_>) -> Prepared {
     let choose = acted(pool, |id| *id == ActionId::ChooseDrawingPack);
     let detach = acted(pool, |id| *id == ActionId::DetachDrawingPack);
-    let (shown, mut hidden) =
+    let (shown, spare) =
         if spec.missing || detach.is_empty() { (choose, detach) } else { (detach, choose) };
     let hint = match spec.size {
-        Some(size) if !spec.path.is_empty() => [spec.path, size].join(SUMMARY_JOINER),
-        Some(size) => size.to_string(),
+        Some(size) => [spec.path, size]
+            .into_iter()
+            .chain(spec.kind)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(SUMMARY_JOINER),
         None if spec.install => tr(super::DRAWING_PACK_INSTALL).to_string(),
         None => tr(PACK_BLANK).to_string(),
     };
@@ -592,7 +771,6 @@ fn prepared(pool: &mut Vec<Row>, spec: &PrepareSpec<'_>) -> Prepared {
             *label = tr(PREPARE).to_string();
         }
     }
-    let every = acted(pool, |id| *id == ActionId::PrepareAllDrawings);
     let resume = acted(pool, |id| *id == ActionId::ResumeDrawing);
     let pause = acted(pool, |id| *id == ActionId::PauseDrawing);
     let cancel = acted(pool, |id| *id == ActionId::CancelDrawing);
@@ -603,70 +781,30 @@ fn prepared(pool: &mut Vec<Row>, spec: &PrepareSpec<'_>) -> Prepared {
     let lead = running.next().map(|row| headed(vec![row], tr(PROGRESS), None));
     let mut rest = lead.unwrap_or_default();
     rest.extend(looked(noted(running.collect(), None), Cell::Joined));
-    let (prepare, dormant) =
-        if spec.library || spec.busy { (every, single) } else { (single, every) };
-    hidden.extend(dormant);
     let preview =
         looked(noted(acted(pool, |id| *id == ActionId::PreviewDrawing), None), Cell::Value);
-    Prepared {
-        files,
-        hidden,
-        prepare: looked(noted(prepare, None), Cell::Joined),
-        running: rest,
-        preview,
-    }
+    Prepared { files, spare, prepare: single, running: rest, preview }
 }
 
-fn scoped(rows: Vec<Row>, runtime: RuntimeStatus<'_>) -> Vec<Row> {
-    rows.into_iter()
-        .map(|mut row| {
-            if let Control::Dropdown { path, options, current, .. } = &mut row.control {
-                *path = DRAWING_SCOPE_KEY.to_string();
-                for (value, label) in options.iter_mut() {
-                    if value == draw::SCOPE_VIEW {
-                        *label = tr_args!(SCOPE_VIEW, count => runtime.drawing_view_count);
-                    }
-                }
-                options.push((DRAWING_LIBRARY_SCOPE.to_string(), tr(SCOPE_LIBRARY).to_string()));
-                if runtime.drawing_job.library {
-                    *current = DRAWING_LIBRARY_SCOPE.to_string();
-                }
-            }
-            row
-        })
-        .collect()
-}
-
-fn drawing(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
+fn preparation(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> [Section; 2] {
     let cfg = source.cfg;
     let status = source.runtime.drawing;
-    let master = take_control_paths(&mut pool, &[draw::ENABLED]).pop();
-    let duration = take_control_paths(&mut pool, &[draw::DURATION_MS]);
-    let battery = rows(&mut pool, &[(draw::ON_BATTERY, None)]);
-    let auto = rows(&mut pool, &PREPARE_ROWS);
-    let mut colours =
-        headed(take_control_paths(&mut pool, &[draw::PAPER_COLOR]), tr(PAPER_INK), None);
-    colours.extend(looked(
-        noted(take_control_paths(&mut pool, &[draw::INK_COLOR]), None),
-        Cell::Beside,
-    ));
-    colours.extend(rows(&mut pool, &[(draw::INK, None)]));
-    let scope = scoped(noted(take_control_paths(&mut pool, &[draw::SCOPE]), None), source.runtime);
+    let ready = readiness(status, cfg);
+    let hints = ready.hints();
+    let runtime = rows(&mut pool, &[(draw::DEVICE, Some(hints.device))]);
     let selection = take(&mut pool, |control| matches!(control, Control::StackBar { .. }));
     let statics = take(&mut pool, |control| matches!(control, Control::Static));
     let pack_state = status.map_or(drawing::PackState::Missing, |status| status.pack);
-    let missing = pack_state != drawing::PackState::Available;
+    let unusable = ready == Readiness::NoGpu;
+    let missing = pack_state != drawing::PackState::Available && !unusable;
     let is_path = |row: &Row| status.is_some_and(|status| status.pack_path == row.title);
     let path_row = statics.iter().find(|row| is_path(row));
-    let busy = source.runtime.drawing_job.running
-        || status.is_some_and(|status| matches!(status.phase, Phase::Preparing | Phase::Paused));
     let spec = PrepareSpec {
         missing,
         install: status.is_some_and(drawing::Status::pack_missing),
         path: path_row.map_or("", |row| row.title.as_str()),
         size: path_row.map(|row| row.desc.as_str()),
-        library: source.runtime.drawing_job.library,
-        busy,
+        kind: hints.files.map(tr),
     };
     let plan = prepared(&mut pool, &spec);
     let clear = acted(&mut pool, |id| *id == ActionId::ClearDrawingCache);
@@ -678,15 +816,10 @@ fn drawing(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
         headed(clear, tr(CACHE), cache_size)
     };
     let blocked = statics.iter().any(|row| row.title == tr(UNAVAILABLE));
-    let quiet = status.is_none_or(|status| matches!(status.phase, Phase::Idle | Phase::Ready));
     let mut lines = Vec::new();
-    if !blocked && (quiet || pack_state == drawing::PackState::Invalid) {
+    if !blocked && pack_state == drawing::PackState::Invalid {
         let pack = statics.iter().find(|row| row.title == tr(PACK));
-        lines.push(match pack_state {
-            drawing::PackState::Available => tr(PACK_READY).to_string(),
-            drawing::PackState::Missing => tr(PACK_NONE).to_string(),
-            drawing::PackState::Invalid => pack.map_or_else(String::new, |row| row.desc.clone()),
-        });
+        lines.extend(pack.map(|row| row.desc.clone()));
     }
     for row in &statics {
         let known = row.title == tr(PACK)
@@ -697,50 +830,94 @@ fn drawing(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
             lines.push(note(row));
         }
     }
-    if source.runtime.drawing_selection.is_some() {
+    if source.runtime.drawing_selection.is_some() && selected_reason(source).is_none() {
         for row in &selection {
             if let Control::StackBar { summary, .. } = &row.control {
                 lines.push([summary.as_str(), row.desc.as_str()].join(SUMMARY_JOINER));
             }
         }
     }
-    let lines: Vec<_> = lines.into_iter().filter(|line| !line.is_empty()).collect();
-    let mut prepare_row = headed(scope, tr(PREPARE_ROW), None);
-    prepare_row.extend(looked(noted(plan.prepare, None), Cell::Joined));
-    let mut left = colours;
-    left.extend(plan.files);
+    let mut lines: Vec<_> = lines.into_iter().filter(|line| !line.is_empty()).collect();
+    let prepare_row = headed(plan.prepare, tr(PREPARE_NOW), Some(scope_phrase(cfg)));
+    let mut left = plan.files;
+    left.extend(runtime);
     left.extend(cache);
-    left.extend(plan.preview);
-    let mut right = prepare_row;
-    right.extend(plan.running);
-    right.extend(battery);
-    right.extend(auto);
-    let mut head = duration;
-    head.extend(plan.hidden);
-    let mut section = Section {
-        master,
-        head,
-        groups: vec![column(Some(COLOURS_FILES), left), column(Some(PREPARING), right)],
-        trim: Trim::Bottom,
-        ..Section::new(SectionId::new(TRANSITIONS, DRAWING), tr(DRAWING), tr(DRAWING_DESC))
+    let ways = ways(ready, status.is_some_and(|status| status.light_path.is_some()));
+    let groups = if ways.is_empty() {
+        vec![Group::new(GroupKind::Spread, None, left)]
+    } else {
+        vec![column(None, left), column(None, ways)]
     };
-    section.head.extend(selection);
-    let on = cfg.flag(draw::ENABLED);
-    let state = DRAWN.pick(on);
-    let mut section = spoken(section, |section| {
-        if on && blocked {
-            return Some(Say { text: tr(DRAWING_BLOCKED).to_string(), ..Say::default() });
-        }
-        bind(section, DRAWING_SAY, &[DRAW_SLOT], &[state])
-    });
-    park(&mut section, draw::ENABLED, |row| {
-        row.control.path() != Some(draw::DURATION_MS) || (on && blocked)
-    });
-    notes(&mut section, &lines);
-    section
+    let section = Section {
+        head: plan.spare.into_iter().chain(selection).collect(),
+        groups,
+        undivided: true,
+        ..Section::new(SectionId::new(TRANSITIONS, PREPARATION), tr(PACK), tr(FILES_DESC))
+    };
+    let used = cfg.text(transition::SHADER) == transitions::DRAWING
+        || status.is_some_and(|status| status.pinned > 0);
+    if used && blocked {
+        lines.insert(0, tr(DRAWING_BLOCKED).to_string());
+    }
+    let mut files = spoken(section, |_| Some(ready.said(source.runtime, &lines)));
+    park(&mut files, draw::DEVICE, |_| true);
+    let mut work = prepare_row;
+    work.extend(plan.running);
+    work.extend(plan.preview);
+    [files, preparing(source, work)]
 }
 
-fn sound(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
+fn scope_phrase(cfg: &dyn SettingsSource) -> &'static str {
+    tr(if cfg.text(draw::SCOPE) == draw::SCOPE_VIEW {
+        SCOPE_VIEW_PHRASE
+    } else {
+        SCOPE_SELECTED_PHRASE
+    })
+}
+
+fn preparing(source: &PlaceSource<'_>, work: Vec<Row>) -> Section {
+    let cfg = source.cfg;
+    let section = Section {
+        groups: vec![column(None, work)],
+        ..Section::new(SectionId::new(TRANSITIONS, PREPARING), tr(PREPARING), tr(PREPARATION_DESC))
+    };
+    let args = [
+        (SCOPE_ARG, scope_phrase(cfg)),
+        BATTERY.pick(cfg.flag(draw::ON_BATTERY)),
+        AUTOMATIC.pick(cfg.flag(draw::AUTO_PREPARE)),
+    ];
+    spoken(section, |section| bind(section, PREPARING_SAY, &super::places::NO_SLOTS, &args))
+}
+
+fn covered(runtime: RuntimeStatus<'_>) -> String {
+    let coverage = match runtime.coverage {
+        None => return tr(COUNTING).to_string(),
+        Some(Counted::Unavailable) => return tr(UNCOUNTED).to_string(),
+        Some(Counted::Known(coverage)) => coverage,
+    };
+    let state = if coverage.total == 0 {
+        COVERAGE_STATES[0]
+    } else if coverage.stale > 0 {
+        COVERAGE_STATES[1]
+    } else {
+        COVERAGE_STATES[2]
+    };
+    let mut args = fluent::FluentArgs::new();
+    args.set(STATE_ARG, state);
+    args.set(READY_ARG, coverage.ready);
+    args.set(TOTAL_ARG, coverage.total);
+    args.set(STALE_ARG, coverage.stale);
+    let sides = match runtime.drawing.and_then(|status| status.exclude) {
+        None => tr(SIDES_BOTH).to_string(),
+        Some(drawing::CacheSide::Drawing) => tr(SIDES_SUBJECT_FIRST).to_string(),
+        Some(drawing::CacheSide::SubjectFirst) => tr(SIDES_DRAWING).to_string(),
+    };
+    args.set(SIDES_ARG, sides);
+    crate::i18n::format(PREPARATION_SAY, &args)
+}
+
+fn sound(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
+    let cfg = source.cfg;
     let head = take_control_paths(&mut pool, &[keys::wallpaper::VOLUME]);
     let statuses = take(&mut pool, |control| matches!(control, Control::Static));
     let mute = rows(&mut pool, &[(keys::wallpaper::MUTE, None)]);
@@ -754,6 +931,14 @@ fn sound(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
         ..Section::new(SectionId::new(PLAYBACK, SOUND), tr(SOUND), tr(SOUND_DESC))
     };
     let muted = cfg.flag(keys::wallpaper::MUTE);
+    let told: Vec<String> = statuses.iter().map(note).collect();
+    let deaf = source
+        .runtime
+        .playback
+        .is_some_and(|status| !status.other_audio_supported && !status.audio_ducked);
+    if deaf && !muted && !told.is_empty() {
+        return warned(section, told.join(SUMMARY_JOINER), Vec::new());
+    }
     let duck = DUCKS.pick(cfg.flag(playback::MUTE_ON_OTHER_AUDIO));
     let mut section = spoken(section, |section| {
         if muted {
@@ -764,11 +949,17 @@ fn sound(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
     if muted {
         park(&mut section, keys::wallpaper::MUTE, |_| true);
     }
-    notes(&mut section, &statuses.iter().map(note).collect::<Vec<_>>());
+    notes(&mut section, &told);
     section
 }
 
-fn pause(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
+fn state_line(row: &Row) -> String {
+    let parts = [row.title.as_str(), row.desc.as_str()];
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(SUMMARY_JOINER)
+}
+
+fn pause(source: &PlaceSource<'_>, mut pool: Vec<Row>) -> Section {
+    let cfg = source.cfg;
     let head = take_control_paths(&mut pool, &[playback::FULLSCREEN_SCOPE]);
     let statuses = take(&mut pool, |control| matches!(control, Control::Static));
     let windows = PAUSE_WINDOWS.map(|(path, _)| (path, None));
@@ -804,6 +995,20 @@ fn pause(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
         [one] => (*one).to_string(),
         many => tr_args!(PAUSE_RULES, count => many.len()),
     };
+    let blind = match source.runtime.playback.map(|status| detection(cfg, status)) {
+        Some(Detection::Unavailable) => Some(true),
+        Some(Detection::Partial) => Some(false),
+        Some(Detection::Off | Detection::Ready) | None => None,
+    };
+    let mut told: Vec<String> = statuses.iter().map(state_line).collect();
+    if let Some(all) = blind {
+        let mut args = marked();
+        for (arg, value) in [BLIND.pick(all), LISTED.pick(apps)] {
+            args.set(arg, value);
+        }
+        let reason = told.drain(1..).collect();
+        return warned(section, crate::i18n::format(PAUSE_BLIND, &args), reason);
+    }
     let mut section = spoken(section, |section| {
         if !picked.is_empty() {
             let args = [(RULES_ARG, rules.as_str()), LISTED.pick(apps)];
@@ -815,7 +1020,10 @@ fn pause(cfg: &dyn SettingsSource, mut pool: Vec<Row>) -> Section {
     if picked.is_empty() {
         park(&mut section, playback::FULLSCREEN, |_| true);
     }
-    notes(&mut section, &statuses.iter().map(note).collect::<Vec<_>>());
+    let running = source.runtime.playback.is_some_and(|status| !status.processes.is_empty());
+    let applications = if running { told.split_off(1) } else { Vec::new() };
+    notes(&mut section, &told);
+    notes(&mut section, &applications);
     section
 }
 
@@ -933,6 +1141,8 @@ fn niri(source: &PlaceSource<'_>) -> Section {
     park(&mut section, keys::niri::OVERVIEW_BACKDROP, |row| {
         off || row.control.path() != Some(keys::niri::BACKDROP_DIM)
     });
-    notes(&mut section, &statics.iter().map(|row| row.desc.clone()).collect::<Vec<_>>());
+    if !off {
+        notes(&mut section, &statics.iter().map(|row| row.desc.clone()).collect::<Vec<_>>());
+    }
     section
 }

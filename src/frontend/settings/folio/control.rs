@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Frame, Stroke};
-use iced::widget::{button, column, container, stack, text, text_input};
+use iced::widget::{button, stack, text, text_input};
 use iced::{Alignment, Border, Color, Element, Event, Length, Rectangle, mouse, window};
 
 use crate::app::Message;
@@ -15,23 +15,25 @@ use crate::frontend::animation::{MotionProfile, MotionTier};
 use crate::frontend::components::with_alpha;
 use crate::frontend::theme::Palette;
 use crate::frontend::ui::calm;
-use crate::frontend::ui::{label, legible_type_scale, motion_slot, row};
+use crate::frontend::ui::{
+    TYPE_SMALL, column, container, label, legible_type_scale, motion_slot, row, start,
+};
 use crate::i18n::tr;
 
 use super::super::{ActionId, Control, SettingsMsg};
-use super::cut_field;
 use super::diamond_toggle::{ToggleIdentity, ToggleSpec, diamond_toggle};
-use super::dropdown::{DropdownSpec, dropdown};
 use super::number_editor::{NumberSpec, number_editor};
+use crate::frontend::ui::cut_field;
+use crate::frontend::ui::{DropdownSpec, dropdown};
 
 pub(super) const CONFIRM_KEY: &str = "settings-control-confirm";
 const BUTTON_FRAME: Duration = Duration::from_millis(16);
 const COMPACT_BUTTON_HEIGHT: f32 = 30.0;
-const BUTTON_TEXT_SIZE: f32 = 11.0;
 const BUTTON_LINE_LEADING: f32 = 1.3;
 const WRAP_SLACK: f32 = 0.9;
 const BUTTON_TEXT_ALPHA: f32 = 0.9;
 const BUTTON_FILL_ALPHA: f32 = 0.96;
+const ACCENT_FILL: f32 = 0.14;
 const BUTTON_OUTLINE_ALPHA: f32 = 0.48;
 const PROCESS_EDITOR_WIDTH: f32 = 210.0;
 const PROCESS_PICK_WIDTH: f32 = 30.0;
@@ -39,18 +41,13 @@ const PROCESS_EDITOR_GAP: f32 = 7.0;
 const PROCESS_TEXT_SIZE: f32 = 13.0;
 const PROCESS_PICK_LABEL: &str = "…";
 
-pub(super) fn label_width(label: &str, scale: f32) -> f32 {
-    crate::frontend::ui::cached_line_width(
-        label,
-        BUTTON_TEXT_SIZE * legible_type_scale(scale),
-        crate::frontend::ui::UI_FONT,
-    )
-}
-
 pub(super) fn button_width(label: &str, scale: f32) -> f32 {
-    let text = label_width(label, scale);
-    (text + crate::frontend::ui::FOLIO_BUTTON_INSET * scale)
-        .max(crate::frontend::ui::FOLIO_BUTTON_MIN_WIDTH * scale)
+    crate::frontend::ui::folio_action_width_in(
+        label,
+        scale,
+        crate::frontend::ui::FOLIO_BUTTON_MIN_WIDTH,
+        f32::INFINITY,
+    )
 }
 
 pub(super) fn fitted_button(label: &str, max: f32, scale: f32) -> (f32, ButtonHeight) {
@@ -58,32 +55,9 @@ pub(super) fn fitted_button(label: &str, max: f32, scale: f32) -> (f32, ButtonHe
     if natural <= max {
         return (natural, ButtonHeight::Compact);
     }
-    let size = BUTTON_TEXT_SIZE * legible_type_scale(scale);
+    let size = TYPE_SMALL * legible_type_scale(scale);
     let room = (max - crate::frontend::ui::FOLIO_BUTTON_INSET * scale) * WRAP_SLACK;
-    (max, ButtonHeight::Lines(wrapped_lines(label, room, size)))
-}
-
-fn wrapped_lines(label: &str, room: f32, size: f32) -> usize {
-    let measure = |text: &str| {
-        crate::frontend::ui::cached_line_width(text, size, crate::frontend::ui::UI_FONT)
-    };
-    let space = measure(" ");
-    let mut lines = 1;
-    let mut line = 0.0;
-    for word in label.split_whitespace() {
-        let width = measure(word);
-        if line > 0.0 && line + space + width <= room {
-            line += space + width;
-            continue;
-        }
-        if line > 0.0 {
-            lines += 1;
-        }
-        let breaks = (width / room).ceil().max(1.0) as usize - 1;
-        lines += breaks;
-        line = width - breaks as f32 * room;
-    }
-    lines
+    (max, ButtonHeight::Lines(crate::frontend::ui::wrapped_lines(label, room, size)))
 }
 
 #[derive(Debug, Default)]
@@ -124,6 +98,7 @@ impl ButtonFillState {
 
 struct ButtonFill {
     active: bool,
+    accent: bool,
     destructive: bool,
     enabled: bool,
     palette: Palette,
@@ -162,7 +137,12 @@ impl canvas::Program<Message> for ButtonFill {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill(
             &cut_field::fill(bounds.size(), self.scale),
-            if self.enabled {
+            if self.accent {
+                with_alpha(
+                    calm::tint(self.palette.background, self.palette.primary, ACCENT_FILL),
+                    BUTTON_FILL_ALPHA * self.fade,
+                )
+            } else if self.enabled {
                 with_alpha(self.palette.background, BUTTON_FILL_ALPHA * self.fade)
             } else {
                 with_alpha(self.palette.surface_container, 0.42 * self.fade)
@@ -185,14 +165,14 @@ impl canvas::Program<Message> for ButtonFill {
         let emphasized = self.focused || cursor.is_over(bounds);
         let outline = if self.destructive {
             self.palette.error
-        } else if emphasized {
+        } else if emphasized || self.accent {
             self.palette.primary
         } else {
             self.palette.outline
         };
         let alpha = if !self.enabled {
             0.18
-        } else if emphasized {
+        } else if emphasized || self.accent {
             0.9
         } else {
             BUTTON_OUTLINE_ALPHA
@@ -219,7 +199,10 @@ fn overlay_style(
     button::Style {
         background: None,
         text_color: if disabled {
-            with_alpha(palette.surface_text, 0.34 * fade)
+            with_alpha(
+                calm::tint(palette.surface, palette.surface_text, super::sections::BODY.dim_alpha),
+                fade,
+            )
         } else if active {
             if destructive {
                 with_alpha(palette.error_text, fade)
@@ -242,6 +225,7 @@ pub(super) enum ButtonHeight {
     Compact,
     Action,
     Lines(usize),
+    Fixed(f32),
 }
 
 impl ButtonHeight {
@@ -250,8 +234,9 @@ impl ButtonHeight {
         match self {
             Self::Compact => COMPACT_BUTTON_HEIGHT * fixed,
             Self::Action => cut_field::HEIGHT * fixed,
+            Self::Fixed(px) => px * fixed,
             Self::Lines(count) => {
-                let line = BUTTON_TEXT_SIZE * legible_type_scale(scale) * BUTTON_LINE_LEADING;
+                let line = TYPE_SMALL * legible_type_scale(scale) * BUTTON_LINE_LEADING;
                 COMPACT_BUTTON_HEIGHT * fixed + count.saturating_sub(1) as f32 * line
             }
         }
@@ -274,10 +259,11 @@ pub(super) struct ButtonSpec<'a> {
     pub width: f32,
     pub height: ButtonHeight,
     pub motion: MotionProfile,
+    pub accent: bool,
 }
 
 fn caption<'a>(label: String, wraps: bool, scale: f32) -> Element<'a, Message> {
-    let size = BUTTON_TEXT_SIZE * legible_type_scale(scale);
+    let size = TYPE_SMALL * legible_type_scale(scale);
     let label = if wraps {
         let inset = crate::frontend::ui::FOLIO_BUTTON_INSET * scale / 2.0;
         let words = calm::Piece::Inked { text: label.into(), size, ink: None };
@@ -308,10 +294,12 @@ pub(super) fn fixed_button(spec: ButtonSpec<'_>) -> Element<'_, Message> {
         width,
         height,
         motion,
+        accent,
     } = spec;
     let enabled = message.is_some();
     let backdrop: Element<'_, Message> = iced::widget::canvas(ButtonFill {
         active,
+        accent,
         destructive,
         enabled,
         palette: *palette,
@@ -362,24 +350,40 @@ fn option_button(
         width,
         height: ButtonHeight::Compact,
         motion,
+        accent: false,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn choice_buttons<'a>(
-    path: &str,
+struct ChoicesSpec<'a, 'c> {
+    path: &'c str,
     options: Vec<(String, String)>,
-    current: &str,
-    disabled: &[String],
-    palettes: &[(String, Vec<String>)],
-    keyboard_focused: bool,
+    current: &'c str,
+    disabled: &'c [String],
+    palettes: &'c [(String, Vec<String>)],
+    focused: bool,
     focused_choice: Option<usize>,
-    available_width: f32,
+    width: f32,
     scale: f32,
     palette: &'a Palette,
     fade: f32,
     motion: MotionProfile,
-) -> Element<'a, Message> {
+}
+
+fn choice_buttons<'a>(spec: ChoicesSpec<'a, '_>) -> Element<'a, Message> {
+    let ChoicesSpec {
+        path,
+        options,
+        current,
+        disabled,
+        palettes,
+        focused: keyboard_focused,
+        focused_choice,
+        width: available_width,
+        scale,
+        palette,
+        fade,
+        motion,
+    } = spec;
     let items = options
         .into_iter()
         .enumerate()
@@ -403,6 +407,7 @@ fn choice_buttons<'a>(
                 width,
                 height: ButtonHeight::Compact,
                 motion,
+                accent: false,
             });
             let item = if let Some(colors) = colors {
                 let mut strip = row![].width(Length::Fixed(width));
@@ -572,6 +577,7 @@ pub(super) fn widget<'a>(
                 .font(crate::frontend::ui::UI_FONT)
                 .size(13.0 * legible_type_scale(scale))
                 .padding([8.0 * scale, 10.0 * scale])
+                .align_x(start())
                 .width(Length::Fill)
                 .style(move |_theme, _status| {
                     crate::frontend::ui::workbench_input_style(
@@ -708,47 +714,50 @@ pub(super) fn widget<'a>(
         }
         Control::Dropdown { path, options, current, palettes } => {
             if palettes.is_empty() {
-                dropdown(DropdownSpec {
-                    path,
-                    options,
-                    current,
-                    scale,
-                    fade,
-                    palette,
-                    focused: keyboard_focused,
-                })
+                dropdown(
+                    DropdownSpec {
+                        options,
+                        current,
+                        scale,
+                        fade,
+                        palette,
+                        focused: keyboard_focused,
+                        width: Length::Fixed(cut_field::WIDTH * scale),
+                    },
+                    move |key| Message::Settings(SettingsMsg::Pick(path.clone(), key)),
+                )
             } else {
-                choice_buttons(
-                    &path,
+                choice_buttons(ChoicesSpec {
+                    path: &path,
                     options,
-                    &current,
-                    &[],
-                    &palettes,
-                    keyboard_focused,
+                    current: &current,
+                    disabled: &[],
+                    palettes: &palettes,
+                    focused: keyboard_focused,
                     focused_choice,
-                    available_width,
+                    width: available_width,
                     scale,
                     palette,
                     fade,
                     motion,
-                )
+                })
             }
         }
         Control::Chips { path, options, current, disabled, background } => {
-            let choices = choice_buttons(
-                &path,
+            let choices = choice_buttons(ChoicesSpec {
+                path: &path,
                 options,
-                &current,
-                &disabled,
-                &[],
-                keyboard_focused,
+                current: &current,
+                disabled: &disabled,
+                palettes: &[],
+                focused: keyboard_focused,
                 focused_choice,
-                available_width,
+                width: available_width,
                 scale,
                 palette,
                 fade,
                 motion,
-            );
+            });
             if let Some(background) = background {
                 let shown = background.placement_visible;
                 let reveal = reveals
@@ -779,6 +788,7 @@ pub(super) fn widget<'a>(
                     .on_submit(Message::Settings(SettingsMsg::Commit))
                     .size(PROCESS_TEXT_SIZE * legible_type_scale(scale))
                     .padding([8.0 * scale, 10.0 * scale])
+                    .align_x(start())
                     .width(Length::Fixed(
                         (PROCESS_EDITOR_WIDTH - PROCESS_PICK_WIDTH - PROCESS_EDITOR_GAP) * scale,
                     ))
@@ -796,10 +806,11 @@ pub(super) fn widget<'a>(
                     scale,
                     palette,
                 );
-                let discover = iced::widget::tooltip(
+                let discover = crate::frontend::ui::tip(
                     discover,
-                    text(label).font(crate::frontend::ui::UI_FONT),
+                    label,
                     iced::widget::tooltip::Position::Top,
+                    crate::frontend::ui::TipLook { palette, scale, face: None },
                 );
                 return keyed_control(
                     row![input, discover]
@@ -827,6 +838,7 @@ pub(super) fn widget<'a>(
                 width,
                 height: ButtonHeight::Action,
                 motion,
+                accent: false,
             })
         }
         Control::ActionChips { items } => wrapped_options(
@@ -849,6 +861,7 @@ pub(super) fn widget<'a>(
                             width,
                             height: ButtonHeight::Compact,
                             motion,
+                            accent: false,
                         }),
                     )
                 })
@@ -863,7 +876,9 @@ pub(super) fn widget<'a>(
             with_alpha(palette.surface_text, 0.68 * fade),
         )
         .into(),
-        Control::Segment | Control::Static => text("").into(),
+        Control::Segment | Control::Static | Control::Screen(_) | Control::Fold { .. } => {
+            text("").into()
+        }
         Control::Code { snippet } => label(
             snippet,
             crate::frontend::ui::TYPE_SMALL,

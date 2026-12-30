@@ -86,7 +86,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = Inga spellistor matchar sökningen.
 playlists-picker-hint = Välj vilka bakgrunder som ska visas. Uppspelningen ändras inte.
-playlists-filter-help = Filter reference
+playlists-filter-help = Filterreferens
 playlists-help-combine = Separera filter med mellanslag. Varje filter måste matcha, utom mappregler: ett objekt i någon av de angivna mapparna räknas. Citera sökvägar som innehåller mellanslag.
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

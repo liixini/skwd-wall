@@ -5,6 +5,7 @@ use crate::domain::library::catalog::WallpaperKind;
 
 use super::model::Effects;
 
+#[cfg_attr(test, derive(Debug))]
 pub(in crate::frontend::effects) struct PreviewSourceState {
     pub(in crate::frontend::effects) path: String,
     pub(in crate::frontend::effects) thumb: Option<String>,
@@ -133,7 +134,7 @@ impl Effects {
     }
 }
 
-fn next_source_version() -> u64 {
+pub(crate) fn next_source_version() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static VERSION: AtomicU64 = AtomicU64::new(1);
     VERSION.fetch_add(1, Ordering::Relaxed)

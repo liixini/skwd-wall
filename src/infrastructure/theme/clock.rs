@@ -2,7 +2,14 @@ use std::time::Duration;
 
 use crate::domain::studio::Mode;
 
+#[cfg(test)]
+thread_local! {
+    pub static STUDIO_CLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn studio_time() -> (Mode, Duration) {
+    #[cfg(test)]
+    STUDIO_CLOCKS.with(|count| count.set(count.get() + 1));
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64);

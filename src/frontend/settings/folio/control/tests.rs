@@ -103,7 +103,7 @@ fn pre_wrap_caption(label: &str) -> Element<'static, Message> {
     container(
         text(label.to_owned())
             .font(crate::frontend::ui::UI_FONT)
-            .size(BUTTON_TEXT_SIZE * legible_type_scale(1.0)),
+            .size(TYPE_SMALL * legible_type_scale(1.0)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -136,6 +136,15 @@ fn wrapped_height_fits_text() {
     let scale = 1.5;
     let (_, height) = fitted_button(FIT_SAMPLE, FIT_MAX * scale, scale);
     let ButtonHeight::Lines(lines) = height else { panic!("wrapped") };
-    let line = BUTTON_TEXT_SIZE * legible_type_scale(scale) * BUTTON_LINE_LEADING;
+    let line = TYPE_SMALL * legible_type_scale(scale) * BUTTON_LINE_LEADING;
     assert!(height.pixels(scale) >= lines as f32 * line, "{lines}");
+}
+
+#[test]
+fn disabled_label_dims() {
+    let palette = Palette::default();
+    let style = overlay_style(false, false, 1.0, &palette, button::Status::Disabled);
+    let dim =
+        calm::tint(palette.surface, palette.surface_text, super::super::sections::BODY.dim_alpha);
+    assert_eq!(style.text_color, dim);
 }

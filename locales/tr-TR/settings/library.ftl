@@ -7,11 +7,8 @@ settings-library-watch-unknown-label = İzleyici durumu alınamıyor
 settings-library-watch-unknown-desc = Bu arka plan hizmeti kitaplık izleme durumunu bildirmiyor. skwd-walld'yi güncelleyin veya yeniden başlatın.
 settings-library-watch-poll-failed-label = Tarama bir kitaplık klasörünü okuyamıyor
 settings-library-watch-poll-failed-desc = Yapılandırılan tüm kitaplık klasörlerinin bağlı ve okunabilir olduğunu kontrol edin. Tarama { $interval } saniye sonra yeniden denenecek.
-settings-library-watch-polling-label = Düzenli tarama yedeği etkin
-settings-library-watch-polling-desc = Yerel izleme { $count ->
-    [one] bir kitaplık klasörü
-   *[other] { $count } kitaplık klasörü
-    } için başarısız oldu. Her { $interval } saniyede en fazla { $budget } öğe kontrol edilir. Son başarılı eşitleme: { $convergence }.
+settings-library-watch-polling-label = Düzenli denetim etkin
+settings-library-watch-polling-desc = Her { $interval } saniyede en fazla { $budget } öğe denetlenir. Son başarılı eşitleme: { $convergence }.
 settings-library-watch-recovering-label = Yerel izleme yeniden çalışıyor
 settings-library-watch-recovering-desc = Yerel izleyici yeniden etkin. Kitaplığın güncel olduğu doğrulanmadan önce tam devir taraması sürüyor.
 settings-library-watch-unavailable-label = Kitaplık izleme kullanılamıyor
@@ -54,6 +51,8 @@ settings-profiles-hidden-inside = { $count ->
     [one] İçinde { $count } gizli
    *[other] İçinde { $count } gizli
     }
+settings-profiles-copy-name = { $name } kopya
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Kopyala
 settings-profiles-helm-desc = Bunu etkin profil yapar; döndürme ve zamanlamalar onu izler.
 settings-profiles-flag-desc = Bu profilde tek bir seçici açar ve etkin olanı olduğu gibi bırakır.

@@ -27,6 +27,7 @@ pub(super) fn push_item(
     let width = text_width(label, size, nerd_font) + 24.0 * scale + skew;
     output.push((
         BarItem {
+            enabled: true,
             x: *x,
             y,
             w: width,

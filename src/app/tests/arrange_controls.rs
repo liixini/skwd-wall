@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::strand::Rect;
-use crate::frontend::arrange::{ArrangeMsg, Pointer, Target};
+use crate::frontend::arrange::{ArrangeMsg, Pointer, StudioMsg, Target};
 use skwd_config::keys::{filter_bar, selector};
 use skwd_config::picker_layout::{Alignment, Component, Reference, Size};
 
@@ -42,6 +42,8 @@ fn click(app: &mut App, at: [f32; 2]) {
 }
 
 fn drag(app: &mut App, from: [f32; 2], to: [f32; 2]) {
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    let [from, to] = crate::frontend::arrange::tests::held(editor, from, to);
     point(app, Pointer::Press(from));
     for step in 1..=8 {
         let share = step as f32 / 8.0;
@@ -64,8 +66,13 @@ fn rect(app: &App, target: Target) -> Rect {
 }
 
 fn plate(app: &App, id: &str) -> [f32; 2] {
-    let plates = app.panels.arrange.as_ref().unwrap().editor.plates();
-    plates.iter().find(|(name, _)| name == id).map(|(_, rect)| rect.centre()).unwrap()
+    let editor = &app.panels.arrange.as_ref().unwrap().editor;
+    let plates = editor.plates();
+    plates
+        .iter()
+        .find(|(name, _)| name == id)
+        .map(|(_, rect)| editor.stage_point(rect.centre()))
+        .unwrap()
 }
 
 #[test]
@@ -78,8 +85,8 @@ fn reset_keeps_other_components() {
     drag(&mut app, picker, [picker[0] + 70.0, picker[1] + 20.0]);
     let centre = rect(&app, Target::Picker).centre();
     click(&mut app, centre);
-    let reset = plate(&app, "tool:Reset");
-    click(&mut app, reset);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Reset));
+    settle(&mut app);
     assert!(app.config.position(Component::Picker).is_none());
     assert_eq!(app.config.num_path(selector::TAG_CLOUD_POSITION_X), moved);
 }
@@ -96,8 +103,8 @@ fn reset_keeps_other_outputs() {
     assert!(app.config.position(Component::Picker).is_some());
     let centre = rect(&app, Target::Picker).centre();
     click(&mut app, centre);
-    let reset = plate(&app, "tool:Reset");
-    click(&mut app, reset);
+    edit(&mut app, ArrangeMsg::Studio(StudioMsg::Reset));
+    settle(&mut app);
     assert!(app.config.position(Component::Picker).is_none());
     assert_eq!(app.config.layout_profile("DP-2", viewport).unwrap(), other);
 }
@@ -166,38 +173,15 @@ fn conflict_prompt_resolves() {
     let original = crate::app::update::arrange::snapshot(&app);
     let mut external = app.config.document().clone();
     external["components"]["wallpaperSelector"]["tagCloudPositionX"] = json!(3);
-    std::fs::write(&app.config.config_path, serde_json::to_vec(&external).unwrap()).unwrap();
-    let done = plate(&app, "done");
-    click(&mut app, done);
+    std::fs::write(&app.config.path, serde_json::to_vec(&external).unwrap()).unwrap();
+    edit(&mut app, ArrangeMsg::Done);
+    settle(&mut app);
     assert!(app.panels.arrange.as_ref().unwrap().conflict.is_some());
     let keep = plate(&app, "choice:Keep");
     click(&mut app, keep);
     assert!(app.panels.arrange.is_none());
     assert!(!app.config.is_transient());
     let _ = original;
-}
-
-#[test]
-fn displays_plate_needs_output() {
-    let app = begin();
-    assert!(
-        app.panels.arrange.as_ref().unwrap().editor.plates().iter().any(|(id, _)| id == "displays")
-    );
-    let mut plain = test_app();
-    plain.scene.viewport = VIEWPORT;
-    edit(&mut plain, ArrangeMsg::Begin);
-    settle(&mut plain);
-    assert!(
-        !plain
-            .panels
-            .arrange
-            .as_ref()
-            .unwrap()
-            .editor
-            .plates()
-            .iter()
-            .any(|(id, _)| id == "displays")
-    );
 }
 
 #[test]
@@ -210,14 +194,15 @@ fn conflict_choices_preserve_siblings() {
         app.config.set_key(filter_bar::POSITION_Y, json!(30));
         let mut external = original.clone();
         external["filterBar"] = json!({"positionX": 75, "external": true});
-        std::fs::write(&app.config.config_path, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::write(&app.config.path, serde_json::to_vec(&external).unwrap()).unwrap();
         let crate::infrastructure::config::LayoutSaveError::Conflict(reviewed) =
-            app.config.finish_layout(&original, true).unwrap_err()
+            finish_layout(&mut app, &original).unwrap_err()
         else {
             panic!("expected conflict")
         };
         assert_eq!(*reviewed, external);
         app.config.resolve_layout(&original, &reviewed, keep).unwrap();
+        app.config.layout_finished().unwrap().unwrap();
         assert_eq!(app.config.num_path(filter_bar::POSITION_X), if keep { 25.0 } else { 75.0 });
         assert_eq!(app.config.num_path(filter_bar::POSITION_Y), 30.0);
         assert_eq!(app.config.document()["filterBar"]["external"], true);
@@ -234,14 +219,15 @@ fn conflict_review_detects_changes() {
     reviewed["filterBar"] = json!({"positionX": 75});
     let mut latest = reviewed.clone();
     latest["filterBar"]["positionX"] = json!(90);
-    std::fs::write(&app.config.config_path, serde_json::to_vec(&latest).unwrap()).unwrap();
+    std::fs::write(&app.config.path, serde_json::to_vec(&latest).unwrap()).unwrap();
+    app.config.resolve_layout(&original, &reviewed, true).unwrap();
     assert!(matches!(
-        app.config.resolve_layout(&original, &reviewed, true),
+        app.config.layout_finished().unwrap(),
         Err(crate::infrastructure::config::LayoutSaveError::Conflict(_))
     ));
     assert_eq!(app.config.num_path(filter_bar::POSITION_X), 25.0);
     assert_eq!(
-        serde_json::from_slice::<Value>(&std::fs::read(&app.config.config_path).unwrap()).unwrap(),
+        serde_json::from_slice::<Value>(&std::fs::read(&app.config.path).unwrap()).unwrap(),
         latest
     );
 }
@@ -305,4 +291,19 @@ fn slices_drag_keeps_size() {
     let grid = app.scene.configured_frame_bounds().unwrap();
     assert!((grid.width - 0.4 * VIEWPORT.0).abs() < 1.0);
     assert!((grid.height - 0.5 * VIEWPORT.1).abs() < 1.0);
+}
+
+#[test]
+fn dragged_frame_reads_short() {
+    use crate::frontend::settings::number_caption;
+    let mut app = framed("wall");
+    let from = rect(&app, Target::Picker).centre();
+    drag(&mut app, from, [from[0] - 37.0, from[1] + 23.0]);
+    for key in [selector::FRAME_X, selector::FRAME_Y, selector::FRAME_WIDTH, selector::FRAME_HEIGHT]
+    {
+        let raw = app.panels.settings.inputs.get(key).cloned().unwrap_or_default();
+        let shown = number_caption(key, &raw, "");
+        let decimals = shown.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        assert!(decimals <= 2, "{key} shows {shown}");
+    }
 }

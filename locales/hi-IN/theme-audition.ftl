@@ -48,12 +48,12 @@ settings-playback-paused-process = रुका हुआ: { $names } चल र
 settings-playback-paused-fullscreen = रुका हुआ: फ़ुलस्क्रीन विंडो
 settings-playback-paused-focused = रुका हुआ: फ़ोकस वाली विंडो
 settings-playback-resuming = फिर चलाने की प्रतीक्षा
-settings-playback-no-rule = कोई स्वचालित रोक नियम सक्रिय नहीं है
+settings-playback-no-rule = अभी कुछ भी वॉलपेपर को नहीं रोक रहा
 
 settings-paper-layer-label = वॉलपेपर लेयर
 settings-paper-layer-desc = वीडियो और सीन के लिए Wayland लेयर। ओवरव्यू के पीछे सक्रिय वॉलपेपर दिखाने के लिए Niri के place-within-backdrop नियम के साथ पृष्ठभूमि चुनें।
-settings-paper-layer-bottom = निचली परत (डिफ़ॉल्ट)
-settings-paper-layer-background = पृष्ठभूमि
+settings-paper-layer-bottom = निचली परत
+settings-paper-layer-background = पृष्ठभूमि (डिफ़ॉल्ट)
 settings-paper-layer-top = ऊपरी परत
 settings-paper-layer-overlay = ओवरले
 settings-paper-overview-only-label = केवल Niri ओवरव्यू में एनिमेट करें

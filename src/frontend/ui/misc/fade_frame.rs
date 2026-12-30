@@ -45,6 +45,15 @@ impl<'a> FadeFrame<'a> {
         self.raw.with_save(|frame| body(&mut FadeFrame { raw: frame, fade }));
     }
 
+    pub fn with_fade(&mut self, factor: f32, body: impl FnOnce(&mut FadeFrame<'_>)) {
+        body(&mut FadeFrame { raw: self.raw, fade: self.fade * factor });
+    }
+
+    pub fn layer(&mut self, body: impl FnOnce(&mut FadeFrame<'_>)) {
+        let whole = Rectangle::with_size(self.raw.size());
+        self.with_clip(whole, body);
+    }
+
     pub fn with_clip(&mut self, rect: Rectangle, body: impl FnOnce(&mut FadeFrame<'_>)) {
         let fade = self.fade;
         self.raw.with_clip(rect, |frame| body(&mut FadeFrame { raw: frame, fade }));

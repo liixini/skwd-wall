@@ -25,3 +25,6 @@ settings-paths-removed-excluded = Исключённая папка убрана
 settings-paths-watch-polling = Опрос
 settings-paths-watch-error = Не читается
 settings-paths-watch-error-note = Проверьте, что она смонтирована и доступна для чтения. Опрос продолжает повторять попытки.
+
+settings-paths-smb-share = Общий ресурс SMB
+settings-paths-smb-share-desc = Отметьте уже подключённый ресурс SMB для рекурсивного сканирования. Исключённые папки по-прежнему не попадают в библиотеку.

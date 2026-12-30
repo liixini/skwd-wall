@@ -50,6 +50,17 @@ impl<'r> Sheet<'r> {
         self.done.push(self.current);
         self.done.into_iter().map(Frame::into_geometry).collect()
     }
+
+    pub fn drawn(
+        renderer: &'r iced::Renderer,
+        size: iced::Size,
+        ink: Ink,
+        body: impl FnOnce(&mut Pen<'_>),
+    ) -> Vec<Geometry> {
+        let mut sheet = Self::new(renderer, Rectangle::with_size(size));
+        body(&mut Pen::new(&mut sheet, iced::Vector::ZERO, 1.0, ink));
+        sheet.finish()
+    }
 }
 
 impl Layers for Sheet<'_> {

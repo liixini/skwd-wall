@@ -1,10 +1,11 @@
 use iced::{Point, Rectangle};
 
-use crate::contracts::rendering::INSTANCE_FLAGS;
+use crate::contracts::rendering::{INSTANCE_FLAGS, SECTOR, SECTOR_HUB_X, SECTOR_HUB_Y};
 use crate::frontend::scene::layout::{GridParams, Hit, Mode};
 use crate::frontend::scene::{BackPanel, Chrome, InstanceRaw, TransSnap};
 use crate::rendering::scene::PROJECTED;
 
+use super::lifecycle::WALL_BAR_GAP;
 use super::model::SceneCore;
 
 const MIN_FRAME_FRACTION: f32 = 0.05;
@@ -34,6 +35,10 @@ impl Placement {
     pub(super) fn instances(self, instances: &mut [InstanceRaw]) {
         for inst in instances {
             (inst.rect[0], inst.rect[1]) = self.point(inst.rect[0], inst.rect[1]);
+            if inst.misc[INSTANCE_FLAGS] & SECTOR != 0 {
+                let (x, y) = (inst.shape[SECTOR_HUB_X], inst.shape[SECTOR_HUB_Y]);
+                (inst.shape[SECTOR_HUB_X], inst.shape[SECTOR_HUB_Y]) = self.point(x, y);
+            }
             if inst.misc[INSTANCE_FLAGS] & PROJECTED != 0 {
                 for quad in [&mut inst.quad_a, &mut inst.quad_b] {
                     for pair in quad.chunks_exact_mut(2) {
@@ -47,6 +52,10 @@ impl Placement {
     pub(super) fn hits(self, hits: &mut [Hit]) {
         for hit in hits {
             (hit.cx, hit.cy) = self.point(hit.cx, hit.cy);
+            if let Some(wedge) = &mut hit.sector {
+                let [x, y] = wedge.frame.origin;
+                wedge.frame.origin = self.point(x, y).into();
+            }
             if let Some(quad) = &mut hit.quad {
                 for point in quad {
                     (point[0], point[1]) = self.point(point[0], point[1]);
@@ -63,6 +72,9 @@ impl Placement {
 
     pub(super) fn back(self, back: &mut BackPanel) {
         (back.cx, back.cy) = self.point(back.cx, back.cy);
+        if let Some(shown) = &mut back.unfurled {
+            (shown[0], shown[1]) = self.point(shown[0], shown[1]);
+        }
     }
 
     pub(super) fn transition(self, trans: &mut TransSnap) {
@@ -91,6 +103,11 @@ impl SceneCore {
         {
             gp.cols = gp.columns_in(target.width);
             gp.rows = gp.rows_in(target.height);
+        } else if self.mode == Mode::Grid
+            && let Some((rail, _)) = self.filter_bar_rail
+        {
+            let beside = self.viewport.0 - rail - WALL_BAR_GAP * self.motion.scale;
+            gp.cols = gp.cols.min(gp.columns_in(beside));
         }
         gp
     }
@@ -100,6 +117,10 @@ impl SceneCore {
         let source = self.natural_frame?;
         let target = self.placed_frame(source, self.picker_frame_bounds()?);
         Some(Placement::between(source, target))
+    }
+
+    pub(crate) fn frame_moves_picker(&self) -> bool {
+        !self.mode.fullscreen() && !matches!(self.mode, Mode::Sandy | Mode::Hand)
     }
 
     pub(crate) fn frame_sizes_picker(&self) -> bool {

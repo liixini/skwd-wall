@@ -18,10 +18,8 @@ struct VsOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
-    var out: VsOut;
     let uv = vec2<f32>(f32((idx << 1u) & 2u), f32(idx & 2u));
-    out.pos = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
-    return out;
+    return VsOut(vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0));
 }
 
 fn luma(c: vec3<f32>) -> f32 {

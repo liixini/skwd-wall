@@ -48,12 +48,12 @@ settings-playback-paused-process = مکث: { $names } در حال اجرا اس�
 settings-playback-paused-fullscreen = مکث: پنجرهٔ تمام‌صفحه
 settings-playback-paused-focused = مکث: پنجرهٔ متمرکز
 settings-playback-resuming = در انتظار ادامهٔ پخش
-settings-playback-no-rule = هیچ قانون مکث خودکاری فعال نیست
+settings-playback-no-rule = اکنون چیزی کاغذدیواری‌ها را متوقف نکرده است
 
 settings-paper-layer-label = لایهٔ کاغذدیواری
 settings-paper-layer-desc = لایهٔ Wayland برای ویدیوها و صحنه‌ها. با قانون place-within-backdrop در Niri از لایهٔ «پس‌زمینه» استفاده کنید تا کاغذدیواری فعال پشت نمای کلی نمایش داده شود.
-settings-paper-layer-bottom = پایین (پیش‌فرض)
-settings-paper-layer-background = پس‌زمینه
+settings-paper-layer-bottom = پایین
+settings-paper-layer-background = پس‌زمینه (پیش‌فرض)
 settings-paper-layer-top = بالا
 settings-paper-layer-overlay = روی‌هم‌نمایی
 settings-paper-overview-only-label = پویانمایی فقط در نمای کلی Niri

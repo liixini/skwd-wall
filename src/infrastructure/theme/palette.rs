@@ -2,13 +2,9 @@ use serde_json::Value;
 
 use crate::contracts::picker::{PaletteSpec, palette_keys};
 
-pub fn load_palette(cache_dir: &str) -> PaletteSpec {
-    let path = format!("{cache_dir}/colors.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return PaletteSpec::default();
-    };
-    serde_json::from_str::<Value>(&text)
-        .map_or_else(|_| PaletteSpec::default(), |value| decode_palette(&value))
+pub fn read_palette(cache_dir: &str) -> Option<Value> {
+    let text = std::fs::read_to_string(format!("{cache_dir}/colors.json")).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 pub fn decode_palette(value: &Value) -> PaletteSpec {
@@ -23,6 +19,7 @@ pub fn decode_palette(value: &Value) -> PaletteSpec {
         surface_variant: pick(&["surfaceVariant", "surface_variant"]),
         surface_container: pick(&["surfaceContainer", "surface_container"]),
         background: pick(&["background"]),
+        background_text: pick(palette_keys::BACKGROUND_TEXT),
         outline: pick(&["outline"]),
         tertiary: pick(&["tertiary"]),
         secondary: pick(palette_keys::SECONDARY),

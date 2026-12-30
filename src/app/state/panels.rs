@@ -14,6 +14,13 @@ pub(crate) struct StrandEntries {
     pub(crate) room: usize,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CardTextEdit {
+    pub(crate) key: String,
+    pub(crate) saved: String,
+    pub(crate) input: String,
+}
+
 #[derive(Default)]
 pub(crate) struct PanelsState {
     pub(crate) arrange: Option<super::arrange::ArrangeSession>,
@@ -25,6 +32,8 @@ pub(crate) struct PanelsState {
     pub(crate) transition_preview: TransitionPreviewState,
     pub(crate) playlists: Option<crate::frontend::playlists::Playlists>,
     pub(crate) card_picker: Option<crate::frontend::playlists::CardPicker>,
+    pub(crate) transition_chooser: Option<crate::frontend::playlists::TransitionChooser>,
+    pub(crate) card_text: Option<CardTextEdit>,
     pub(crate) effects: Option<crate::frontend::effects::Effects>,
     pub(crate) schedule: Option<crate::frontend::schedule_editor::ScheduleEditor>,
     pub(crate) theme_designer: Option<crate::frontend::theme_designer::ThemeDesigner>,
@@ -39,7 +48,7 @@ impl PanelsState {
     pub(crate) fn audio_view(&self) -> (bool, bool, bool, bool) {
         (
             self.settings.open,
-            self.settings.tab == crate::frontend::settings::place::WALLPAPERS,
+            self.settings.tab == crate::frontend::settings::page::WALLPAPERS_DISPLAYS,
             self.effects.is_some(),
             self.audio.is_some(),
         )

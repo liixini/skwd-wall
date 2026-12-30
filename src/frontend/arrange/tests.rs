@@ -1,16 +1,15 @@
 use paper_control::Palette;
 
-use super::model::{
-    Anchor, ArrangeMsg, Bead, Board, Button, CornerStep, Effect, Family, Grid, Pointer, Shelf,
-    Step, Style, Target,
-};
+use super::model::{Anchor, ArrangeMsg, Board, Button, Effect, Grid, Pointer, Step, Target};
 use super::state::{Arrange, Hit};
+use super::studio::{Object, STAGE, Studio, Zoom, matching, stage};
 use crate::app::{
     ENTRY_HEIGHT, ENTRY_PAD, SWATCH_CELL, SWATCH_STACK_GAP, rest_bottom, swatch_height,
 };
-use crate::domain::strand::{Command, Item, Rect, zone_top};
+use crate::domain::strand::{Command, Rect};
+use crate::frontend::settings::{Control, Row, StudioCard, StudioFace, StudioSetting};
 use crate::frontend::strand::raster::ink;
-use crate::frontend::strand::tokens::{FRAME, TIMING};
+use crate::frontend::strand::tokens::TIMING;
 
 const OUTPUT: [f32; 2] = [1600.0, 900.0];
 const TICK: f32 = 1.0 / 60.0;
@@ -21,6 +20,7 @@ const SEARCH: Rect = Rect::new(1300.0, 60.0, 200.0, 40.0);
 const ENTRY_WIDTH: f32 = 115.0;
 const STRIP_CELLS: f32 = 6.0;
 const LOWEST: [f32; 2] = [1366.0, 768.0];
+const HALF: f32 = 0.5;
 const ENTRY: Rect = floats(OUTPUT)[0];
 const STRIP: Rect = floats(OUTPUT)[1];
 
@@ -40,10 +40,6 @@ fn tones() -> paper_widgets::Tones {
     ink(&Palette { text: [230, 230, 230], accent: [170, 190, 255], shade: [20, 22, 30] }, 0.05)
 }
 
-fn bead(id: &str, shown: bool) -> Bead {
-    Bead { id: id.to_owned(), title: id.to_owned(), shown }
-}
-
 fn board() -> Board {
     Board {
         rects: [PICKER, BAR, SEARCH, ENTRY, STRIP],
@@ -53,28 +49,11 @@ fn board() -> Board {
             Button { id: "type:static".to_owned(), rect: Rect::new(510.0, 64.0, 60.0, 32.0) },
             Button { id: "random".to_owned(), rect: Rect::new(580.0, 64.0, 60.0, 32.0) },
         ],
-        shelves: vec![
-            Shelf {
-                family: Family::Types,
-                beads: vec![bead("type:static", true), bead("type:video", false)],
-            },
-            Shelf {
-                family: Family::Tools,
-                beads: vec![
-                    bead("random", true),
-                    bead("theme", false),
-                    bead("arrange", true),
-                    bead("swatch", true),
-                ],
-            },
-        ],
-        style: Style { layout: "Slices", spacing: Some(1), corners: Some(CornerStep::Step(1)) },
         grid: None,
+        movable: true,
         resizable: true,
         steps: 0,
-        displays: false,
-        copy: None,
-        prompt: None,
+        conflict: false,
     }
 }
 
@@ -96,7 +75,20 @@ fn click(arrange: &mut Arrange, at: [f32; 2]) -> Vec<Effect> {
     effects
 }
 
+pub(crate) fn held(arrange: &Arrange, from: [f32; 2], to: [f32; 2]) -> [[f32; 2]; 2] {
+    let Some(target) = arrange.object_at(from).filter(|_| !arrange.grips(from)) else {
+        return [from, to];
+    };
+    let edge = [arrange.rect(target).x + 1.0, from[1]];
+    [edge, [to[0] + edge[0] - from[0], to[1]]]
+}
+
 fn drag(arrange: &mut Arrange, from: [f32; 2], to: [f32; 2]) -> Vec<Effect> {
+    let [from, to] = held(arrange, from, to);
+    sweep(arrange, from, to)
+}
+
+fn sweep(arrange: &mut Arrange, from: [f32; 2], to: [f32; 2]) -> Vec<Effect> {
     let mut effects = arrange.update(Pointer::Press(from));
     let steps = 8;
     for step in 1..=steps {
@@ -109,31 +101,190 @@ fn drag(arrange: &mut Arrange, from: [f32; 2], to: [f32; 2]) -> Vec<Effect> {
     effects
 }
 
-fn bead_at(arrange: &Arrange, bead: (usize, usize)) -> [f32; 2] {
-    arrange.spool.slot(arrange.now, bead)
-}
-
 #[test]
-fn entry_gates_input() {
-    let mut arrange = Arrange::new(OUTPUT, board(), tones());
-    assert!(arrange.entering());
-    assert!(arrange.hit(PICKER.centre()).is_none());
-    settle(&mut arrange);
+fn opens_on_picker() {
+    let arrange = editor();
     assert!(arrange.hits_ready());
-    assert_eq!(arrange.hit(PICKER.centre()), Some(Hit::Object(Target::Picker)));
+    assert_eq!(arrange.selection.id, Some(Target::Picker));
+    assert_eq!(arrange.studio.object, Object::Picker);
 }
 
 #[test]
-fn click_selects_and_unfurls() {
+fn click_picks_object() {
     let mut arrange = editor();
-    assert!(click(&mut arrange, PICKER.centre()).is_empty());
-    assert_eq!(arrange.selection.id, Some(Target::Picker));
+    assert!(click(&mut arrange, SEARCH.centre()).is_empty());
+    assert_eq!(arrange.selection.id, Some(Target::Search));
+    assert_eq!(arrange.studio.object, Object::Search);
+}
+
+#[test]
+fn desktop_click_picks_transitions() {
+    let mut arrange = editor();
+    click(&mut arrange, [40.0, 860.0]);
+    assert!(arrange.selection.id.is_none());
+    assert_eq!(arrange.studio.object, Object::Transitions);
+}
+
+#[test]
+fn button_off_bar_hides() {
+    let mut arrange = editor();
+    click(&mut arrange, BAR.centre());
     settle(&mut arrange);
-    let frame = arrange.selection.frame_rect().expect("frame");
-    assert_eq!(frame, PICKER.padded(FRAME.pad));
-    let bar = arrange.bar(Target::Picker, frame);
-    assert!(bar.plates.iter().all(|plate| arrange.selection.opening(arrange.now, plate) > 0.99));
-    assert!(bar.plates.last().is_some_and(|plate| plate.rect.bottom() <= frame.y));
+    let button = arrange.board.buttons[1].rect.centre();
+    assert_eq!(arrange.hit(button), Some(Hit::Button(1)));
+    let effects = drag(&mut arrange, button, [button[0], button[1] + 300.0]);
+    assert!(matches!(effects.first(), Some(Effect::Reorder { id, .. }) if id == "random"));
+    assert_eq!(effects.last(), Some(&Effect::Hide("random".to_owned())));
+}
+
+#[test]
+fn button_along_bar_drops() {
+    let mut arrange = editor();
+    click(&mut arrange, BAR.centre());
+    settle(&mut arrange);
+    let button = arrange.board.buttons[1].rect.centre();
+    let effects = drag(&mut arrange, button, [button[0] + 200.0, button[1]]);
+    assert_eq!(effects.last(), Some(&Effect::Drop));
+}
+
+#[test]
+fn zoomed_gem_reach() {
+    let mut arrange = editor();
+    arrange.set_stage(HALF, [0.0; 2]);
+    let frame = arrange.framed().expect("frame");
+    let reach = crate::frontend::strand::tokens::FRAME.gem_hit;
+    let near = [frame.right() + reach * 1.5, frame.bottom()];
+    assert_eq!(arrange.hit(near), Some(Hit::Gem(2)));
+    arrange.set_stage(1.0, [0.0; 2]);
+    assert_ne!(arrange.hit(near), Some(Hit::Gem(2)));
+}
+
+#[test]
+fn zoomed_drag_follows_pointer() {
+    let mut arrange = editor();
+    arrange.set_stage(HALF, [0.0; 2]);
+    settle(&mut arrange);
+    let frame = arrange.framed().expect("frame");
+    let gem = [frame.right(), frame.bottom()];
+    let to = [gem[0] - 200.0, gem[1] - 100.0];
+    let effects = drag(&mut arrange, gem, to);
+    let rect = effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::Place(Target::Picker, rect) => Some(*rect),
+            _ => None,
+        })
+        .expect("resized");
+    assert_eq!([rect.x, rect.y], [PICKER.x, PICKER.y]);
+    settle(&mut arrange);
+    let after = arrange.framed().expect("frame");
+    assert!((after.right() - to[0]).abs() < 1.0, "{after:?} {to:?}");
+    assert!((after.bottom() - to[1]).abs() < 1.0, "{after:?} {to:?}");
+}
+
+#[test]
+fn fit_fills_free_area() {
+    let fitted = stage(LOWEST, &Studio::default(), 1.0);
+    let free = LOWEST[0] - STAGE.column - 2.0 * STAGE.margin[0];
+    assert!((fitted.zoom * LOWEST[0] - free).abs() < 0.01);
+    assert_eq!(fitted.at[0], STAGE.margin[0]);
+    assert!((2.0 * fitted.at[1] + fitted.zoom * LOWEST[1] - LOWEST[1]).abs() < 0.01, "centred");
+    assert_eq!(fitted.content, [LOWEST[0] - STAGE.column, LOWEST[1]]);
+}
+
+#[test]
+fn hidden_panel_grows_stage() {
+    let open = stage(LOWEST, &Studio::default(), 1.0);
+    let closed = stage(LOWEST, &Studio { panel: false, ..Studio::default() }, 1.0);
+    assert!(closed.zoom > open.zoom);
+    assert_eq!(closed.area[0], LOWEST[0] - STAGE.rail);
+}
+
+#[test]
+fn full_zoom_scrolls() {
+    let full = stage(LOWEST, &Studio { zoom: Zoom::Full, ..Studio::default() }, 1.0);
+    assert_eq!(full.zoom, 1.0);
+    assert!(full.content[0] > full.area[0] && full.content[1] > full.area[1]);
+}
+
+fn setting(label: &str, path: &str, reason: Option<&str>) -> StudioSetting {
+    let control = Control::Number { key: path.to_owned(), path: path.to_owned(), unit: "px" };
+    StudioSetting {
+        row: Row::of(label.to_owned(), String::new(), control),
+        reason: reason.map(str::to_owned),
+        fold: None,
+        head: None,
+        hint: None,
+        place: None,
+        was: None,
+        shape: crate::frontend::settings::StudioShape::Ruled,
+    }
+}
+
+fn sample() -> Vec<StudioCard> {
+    vec![
+        StudioCard {
+            key: "studio-card-size",
+            title: "Size and layout".to_owned(),
+            hint: String::new(),
+            face: StudioFace::Rows,
+            settings: vec![
+                setting("Slant", "selector.skewOffset", None),
+                setting("Space between", "selector.sliceSpacing", None),
+            ],
+        },
+        StudioCard {
+            key: "studio-card-corners",
+            title: "Corners".to_owned(),
+            hint: String::new(),
+            face: StudioFace::Rows,
+            settings: vec![setting(
+                "Corner size",
+                "selector.cornerAll",
+                Some("pick Round corners"),
+            )],
+        },
+    ]
+}
+
+fn labels(cards: &[StudioCard]) -> Vec<&str> {
+    cards.iter().flat_map(|card| &card.settings).map(|each| each.row.title.as_str()).collect()
+}
+
+#[test]
+fn search_keeps_card() {
+    let found = matching(&sample(), "Slant");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Size and layout");
+    assert_eq!(labels(&found), ["Slant"]);
+}
+
+#[test]
+fn search_title_keeps_rows() {
+    assert_eq!(labels(&matching(&sample(), "corners")), ["Corner size"]);
+    assert_eq!(matching(&sample(), " ").len(), 2);
+    assert!(matching(&sample(), "zebra").is_empty());
+}
+
+#[test]
+fn search_reads_keys() {
+    assert_eq!(labels(&matching(&sample(), "sliceSpacing")), ["Space between"]);
+}
+
+#[test]
+fn search_everyday_words() {
+    crate::i18n::with_language("en-US", || {
+        assert_eq!(labels(&matching(&sample(), "gap")), ["Space between"]);
+        assert_eq!(labels(&matching(&sample(), "round")), ["Corner size"]);
+        assert_eq!(labels(&matching(&sample(), "bigger")).len(), 3);
+    });
+}
+
+#[test]
+fn search_finds_inactive() {
+    let found = matching(&sample(), "corner size");
+    assert_eq!(found[0].settings[0].reason.as_deref(), Some("pick Round corners"));
 }
 
 #[test]
@@ -220,53 +371,6 @@ fn grid_resize_counts_cells() {
 }
 
 #[test]
-fn button_on_thread_hides() {
-    let mut arrange = editor();
-    click(&mut arrange, BAR.centre());
-    settle(&mut arrange);
-    let button = arrange.board.buttons[1].rect.centre();
-    assert_eq!(arrange.hit(button), Some(Hit::Button(1)));
-    let below = [button[0], zone_top(OUTPUT[1]) + 40.0];
-    let effects = drag(&mut arrange, button, below);
-    assert!(matches!(effects.first(), Some(Effect::Reorder(id, _)) if id == "random"));
-    assert_eq!(effects.last(), Some(&Effect::Hide("random".to_owned())));
-    assert!(arrange.spool.toast.is_some());
-    assert_eq!(arrange.spool.travels.len(), 1);
-}
-
-#[test]
-fn hidden_bead_click_shows() {
-    let mut arrange = editor();
-    let hidden = bead_at(&arrange, (1, 1));
-    let hovered = arrange.hit(hidden);
-    if hovered == Some(Hit::Item(Item::Group(1))) {
-        arrange.update(Pointer::Move(hidden));
-        settle(&mut arrange);
-    }
-    let hidden = bead_at(&arrange, (1, 1));
-    let effects = click(&mut arrange, hidden);
-    assert_eq!(effects, vec![Effect::Show("theme".to_owned(), None)]);
-    assert_eq!(arrange.selection.id, Some(Target::Bar));
-    let mut shown = board();
-    shown.shelves[1].beads[1].shown = true;
-    shown.buttons.push(Button { id: "theme".to_owned(), rect: Rect::new(650.0, 64.0, 60.0, 32.0) });
-    arrange.sync(shown, tones());
-    assert_eq!(arrange.spool.threads.len(), 1);
-}
-
-#[test]
-fn pulled_bead_shows_where_dropped() {
-    let mut arrange = editor();
-    let hidden = bead_at(&arrange, (0, 1));
-    let effects = drag(&mut arrange, hidden, [700.0, 80.0]);
-    assert!(matches!(effects.first(), Some(Effect::Show(id, Some(_))) if id == "type:video"));
-    assert!(
-        effects.iter().any(|effect| matches!(effect, Effect::Reorder(id, _) if id == "type:video"))
-    );
-    assert_eq!(effects.last(), Some(&Effect::Drop));
-}
-
-#[test]
 fn escape_deselects_then_cancels() {
     let mut arrange = editor();
     click(&mut arrange, SEARCH.centre());
@@ -309,25 +413,6 @@ fn nudges_coalesce() {
 }
 
 #[test]
-fn preview_hides_chrome() {
-    let mut arrange = editor();
-    let extra = arrange
-        .spool
-        .laid
-        .as_ref()
-        .and_then(|laid| laid.plan.items.iter().find(|placed| placed.item == Item::Extra(0)))
-        .map(|placed| [placed.x + 4.0, arrange.spool.thread_at(placed.x)])
-        .expect("preview plate");
-    assert_eq!(click(&mut arrange, extra), vec![Effect::Message(ArrangeMsg::Preview)]);
-    settle(&mut arrange);
-    assert!(arrange.previewing());
-    assert!(arrange.hit(PICKER.centre()).is_none());
-    let back = arrange.back_rect().centre();
-    assert_eq!(click(&mut arrange, back), vec![Effect::Message(ArrangeMsg::Preview)]);
-    assert!(!arrange.previewing());
-}
-
-#[test]
 fn idle_after_settle() {
     let mut arrange = editor();
     click(&mut arrange, PICKER.centre());
@@ -336,67 +421,9 @@ fn idle_after_settle() {
     assert!(arrange.shown(Target::Picker).is_none());
 }
 
-#[test]
-fn object_drag_keeps_thread_cached() {
-    let mut arrange = editor();
-    assert!(arrange.thread_still());
-    let from = PICKER.centre();
-    arrange.update(Pointer::Press(from));
-    for step in 1..=10 {
-        arrange.update(Pointer::Move([from[0] - 12.0 * step as f32, from[1]]));
-        arrange.tick(TICK);
-        assert!(arrange.thread_still());
-    }
-    arrange.update(Pointer::Release([from[0] - 120.0, from[1]]));
-    click(&mut arrange, BAR.centre());
-    settle(&mut arrange);
-    let button = arrange.board.buttons[1].rect.centre();
-    arrange.update(Pointer::Press(button));
-    arrange.update(Pointer::Move([button[0], zone_top(OUTPUT[1]) + 40.0]));
-    arrange.tick(TICK);
-    assert!(!arrange.thread_still());
-}
-
-#[test]
-fn plate_row_clears_bar() {
-    let mut start = board();
-    start.rects[0] = Rect::new(160.0, 130.0, 1280.0, 540.0);
-    let mut arrange = Arrange::new(OUTPUT, start, tones());
-    settle(&mut arrange);
-    click(&mut arrange, [800.0, 400.0]);
-    settle(&mut arrange);
-    let frame = arrange.selection.frame_rect().expect("frame");
-    let bar = arrange.bar(Target::Picker, frame);
-    assert!(!bar.overlaps(&[BAR, SEARCH]));
-    assert!(bar.below);
-}
-
-#[test]
-fn hide_toast_survives_tick_before_record() {
-    let mut arrange = editor();
-    click(&mut arrange, BAR.centre());
-    settle(&mut arrange);
-    let button = arrange.board.buttons[1].rect.centre();
-    let below = [button[0], zone_top(OUTPUT[1]) + 40.0];
-    arrange.update(Pointer::Press(button));
-    arrange.update(Pointer::Move(below));
-    let effects = arrange.update(Pointer::Release(below));
-    assert_eq!(effects, vec![Effect::Hide("random".to_owned())]);
-    arrange.tick(TICK);
-    arrange.recorded();
-    for _ in 0..20 {
-        arrange.tick(TICK);
-    }
-    let toast = arrange.spool.toast.as_ref().expect("toast");
-    assert!(toast.leave > arrange.now);
-    arrange.recorded();
-    assert!(arrange.spool.toast.as_ref().is_some_and(|toast| toast.leave <= arrange.now));
-}
-
 fn hidden_board() -> Board {
     let mut hidden = board();
     hidden.present[Target::Arrange.index()] = false;
-    hidden.shelves[1].beads[2].shown = false;
     hidden
 }
 
@@ -419,7 +446,7 @@ fn floating_plate_drags() {
 }
 
 #[test]
-fn drop_near_thread_keeps() {
+fn swatch_drags() {
     let mut arrange = editor();
     let from = [STRIP.right() - 4.0, STRIP.centre()[1]];
     assert_eq!(arrange.hit(from), Some(Hit::Object(Target::Swatch)));
@@ -432,37 +459,9 @@ fn hidden_plate_absent() {
     let mut arrange = Arrange::new(OUTPUT, hidden_board(), tones());
     settle(&mut arrange);
     assert_ne!(arrange.hit(ENTRY.centre()), Some(Hit::Object(Target::Arrange)));
-    let expected = [Target::Picker, Target::Bar, Target::Search, Target::Swatch, Target::Picker];
+    let expected = [Target::Bar, Target::Search, Target::Swatch, Target::Picker, Target::Bar];
     let order: Vec<_> = expected.iter().map(|_| tab(&mut arrange)).collect();
     assert_eq!(order, expected.map(Some));
-}
-
-#[test]
-fn hide_plate_toolbar() {
-    let mut arrange = editor();
-    click(&mut arrange, [ENTRY.x + 4.0, ENTRY.centre()[1]]);
-    settle(&mut arrange);
-    assert_eq!(arrange.selection.id, Some(Target::Arrange));
-    let plates = arrange.plates();
-    let hide = plates.iter().find(|(id, _)| id == "tool:Hide").expect("hide plate").1;
-    assert!(plates.iter().any(|(id, _)| id == "tool:Reset"));
-    assert_eq!(click(&mut arrange, hide.centre()), vec![Effect::Hide("arrange".to_owned())]);
-    assert!(arrange.selection.id.is_none());
-    assert!(arrange.spool.toast.is_some());
-}
-
-#[test]
-fn bead_shows_plate() {
-    let mut arrange = Arrange::new(OUTPUT, hidden_board(), tones());
-    settle(&mut arrange);
-    arrange.update(Pointer::Move(bead_at(&arrange, (1, 2))));
-    settle(&mut arrange);
-    let spot = bead_at(&arrange, (1, 2));
-    assert_eq!(click(&mut arrange, spot), vec![Effect::Show("arrange".to_owned(), None)]);
-    arrange.sync(board(), tones());
-    assert_eq!(arrange.selection.id, Some(Target::Arrange));
-    assert_eq!(arrange.spool.threads.len(), 1);
-    assert!(arrange.shoot.is_none());
 }
 
 #[test]
@@ -474,41 +473,82 @@ fn hidden_selection_drops() {
 }
 
 #[test]
-fn thread_fits_lowest() {
-    let mut start = board();
-    let shelf = |family, count: usize| Shelf {
-        family,
-        beads: (0..count).map(|at| bead(&format!("{family:?}{at}"), true)).collect(),
-    };
-    start.shelves = vec![
-        shelf(Family::Types, 4),
-        shelf(Family::Sort, 7),
-        shelf(Family::Colours, 13),
-        shelf(Family::Tools, 12),
-    ];
-    start.rects[Target::Picker.index()] = Rect::new(100.0, 100.0, 1166.0, 400.0);
-    start.rects[Target::Search.index()] = Rect::new(1000.0, 20.0, 200.0, 40.0);
-    let [entry, strip] = floats(LOWEST);
-    start.rects[Target::Arrange.index()] = entry;
-    start.rects[Target::Swatch.index()] = strip;
-    let plan = |board: Board| {
-        let mut arrange = Arrange::new(LOWEST, board, tones());
-        settle(&mut arrange);
-        arrange.spool.laid.as_ref().expect("laid").plan.clone()
-    };
-    let mut clear = start.clone();
-    clear.present[Target::Arrange.index()] = false;
-    clear.present[Target::Swatch.index()] = false;
-    let laid = plan(start);
-    assert!(laid.fits);
-    assert_eq!(laid, plan(clear));
+fn column_fits_locales() {
+    use super::view::{CANCEL, COLUMN, FINDS, FIT, FULL, HIDE, PLAYS, TITLE, ZOOM, object_label};
+    use crate::frontend::strand::labels::DONE;
+    use crate::frontend::ui::studio_kit::{KIT, TYPE};
+    use crate::frontend::ui::{UI_FONT, cached_line_width};
+    let wide = |text: &str, size: f32| cached_line_width(text, size, UI_FONT);
+    let inner = STAGE.column - 2.0 * COLUMN.side;
+    let mut faults = Vec::new();
+    for language in crate::i18n::LANGUAGES {
+        crate::i18n::with_language(language.tag, || {
+            let tr = crate::i18n::tr;
+            let cell = (inner - 3.0 * KIT.segment_gap) / 4.0 - 2.0 * (COLUMN.switch[1] + KIT.edge);
+            for object in Object::ALL {
+                let words = crate::frontend::settings::unbreakable(object_label(object));
+                let word = words.iter().map(|part| wide(part, TYPE.control)).fold(0.0, f32::max);
+                if word > cell {
+                    faults.push(format!("{} switch {}", language.tag, object_label(object)));
+                }
+                if wide(tr(FINDS[object.page()]), TYPE.control)
+                    > inner - COLUMN.glass - COLUMN.item_gap - 2.0 * COLUMN.field[1]
+                {
+                    faults.push(format!("{} search {:?}", language.tag, object));
+                }
+            }
+            let plays =
+                PLAYS.iter().flatten().map(|key| wide(tr(key), TYPE.control)).fold(0.0, f32::max);
+            let play = plays + COLUMN.play[1] + COLUMN.play[3] + COLUMN.play_icon + COLUMN.gap;
+            if play > inner / 2.0 {
+                faults.push(format!("{} play {play}", language.tag));
+            }
+            let zoom = [FIT, FULL].map(|key| wide(tr(key), TYPE.control) + 2.0 * COLUMN.zoom[1]);
+            let cancel = wide(&crate::i18n::tr_args!(CANCEL, count => "99".to_owned()), TYPE.row);
+            let footer = wide(tr(ZOOM), TYPE.control)
+                + zoom.iter().sum::<f32>()
+                + cancel
+                + wide(tr(DONE), TYPE.row)
+                + 4.0 * COLUMN.plate[1]
+                + 4.0 * COLUMN.footer_gap;
+            if footer > inner {
+                faults.push(format!("{} footer {footer}", language.tag));
+            }
+            let title = wide(&crate::i18n::capitals(tr(TITLE)), TYPE.mark)
+                + wide(tr(HIDE), TYPE.control)
+                + COLUMN.hide_icon
+                + 3.0 * COLUMN.title_gap;
+            if title > inner {
+                faults.push(format!("{} title {title}", language.tag));
+            }
+        });
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[test]
-fn corners_each_plate() {
-    let style = Style { layout: "Slices", spacing: None, corners: Some(CornerStep::Each) };
-    let label = crate::i18n::with_language("en-US", || {
-        super::labels::tool(super::model::Tool::Corners, &style)
-    });
-    assert_eq!(label, "Corners · Each");
+fn gem_drag_stays_editor() {
+    let arrange = editor();
+    let frame = arrange.framed().expect("frame");
+    assert!(arrange.grips([frame.right(), frame.bottom()]));
+}
+
+#[test]
+fn picker_inside_stays_live() {
+    let mut arrange = editor();
+    arrange.deselect();
+    settle(&mut arrange);
+    assert!(!arrange.grips(PICKER.centre()));
+    let effects = sweep(&mut arrange, PICKER.centre(), [PICKER.centre()[0] + 120.0, 300.0]);
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Place(..))));
+    assert_eq!(arrange.selection.id, Some(Target::Picker));
+}
+
+#[test]
+fn picker_edge_moves_frame() {
+    let mut arrange = editor();
+    let edge = [PICKER.x + 2.0, PICKER.centre()[1]];
+    assert!(arrange.grips(edge));
+    let effects = drag(&mut arrange, edge, [edge[0] + 80.0, edge[1]]);
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Place(Target::Picker, _))));
 }

@@ -1,15 +1,26 @@
 use serde_json::{Value, json};
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Pending};
 
 impl App {
+    pub(in crate::app) fn write_playlist(&mut self, method: &str, params: Value) {
+        self.call_tracked(method, params, Pending::PlWrite);
+    }
+
     pub(in crate::app) fn refresh_playlists(&mut self) {
-        self.call_tracked("playlist.list", json!({}), Pending::PlList);
+        self.request_playlists(Pending::PlList);
+    }
+
+    pub(in crate::app) fn request_playlists(&mut self, kind: Pending) {
+        self.call_tracked("playlist.list", json!({}), kind);
     }
 
     pub(in crate::app) fn refresh_playlist_members(&mut self, id: i64) {
-        self.call_tracked("playlist.members", json!({ "id": id }), Pending::PlMembers);
+        self.request_playlist_members(id, Pending::PlMembers);
+    }
+
+    pub(in crate::app) fn request_playlist_members(&mut self, id: i64, kind: Pending) {
+        self.call_tracked("playlist.members", json!({ "id": id }), kind);
     }
 
     pub(in crate::app) fn open_card_picker(&mut self, key: String, name: String) {
@@ -45,7 +56,7 @@ impl App {
         } else {
             map.insert(field.to_string(), json!(value));
         }
-        self.daemon.client.call("playlist.update", Value::Object(map));
+        self.write_playlist("playlist.update", Value::Object(map));
         self.refresh_playlists();
         if self.panels.playlists.as_ref().and_then(|playlist| playlist.selected) == Some(id) {
             self.refresh_playlist_members(id);

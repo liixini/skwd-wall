@@ -159,6 +159,15 @@ pub enum StudioMsg {
     SkipIntro,
 }
 
+impl StudioMsg {
+    pub const fn repeats(&self) -> bool {
+        match self {
+            Self::Step(row, ..) => !matches!(row, Row::Compare),
+            other => matches!(other, Self::Row(_) | Self::SchemeStep(_) | Self::Name(_)),
+        }
+    }
+}
+
 pub fn cycle(index: usize, dir: i8, len: usize) -> usize {
     (index as isize + isize::from(dir)).rem_euclid(len as isize) as usize
 }

@@ -57,13 +57,9 @@ settings-tab-note-displays = 各ディスプレイに表示中の内容を確認
 settings-tab-note-sources = 新しい壁紙を探してダウンロードする場所を選びます。
 settings-tab-note-automation = 壁紙の変更に合わせてスケジュールやコマンドを実行します。
 settings-tab-note-theme = 壁紙の色をデスクトップの他の部分にどう適用するかを選びます。
-settings-studio-preview = レイアウトをプレビュー
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = 設定を検索
-settings-studio-title = { $mode } を調整
-settings-studio-intro = レイアウトのファミリーを選び、レイアウト全体または個々のカードを調整します。
-settings-studio-back = < 設定
 settings-control-enabled = 有効
 settings-control-disabled = 無効
 settings-control-confirm = { $label } を確定
@@ -115,14 +111,12 @@ settings-place-bar = バーと検索
 settings-place-wallpapers = 壁紙
 settings-place-keybinds = キー操作
 settings-place-system = システム
-settings-place-note-home = どの設定も検索ひとつで見つかります。変更はその場で保存されます。
 settings-place-note-bar = ピッカー上部のフィルターバーと、壁紙検索の始まり方。
 settings-place-note-wallpapers = 各ディスプレイの表示内容と、再生・音声・休止の仕方。
 settings-place-note-colours = 色の出どころ、見え方、行き先を上から順に。
 settings-place-note-library = フォルダー、誰がどれを見るか、そしてSkwdが保持するファイル。
 settings-place-note-automation = あなたがいなくても起こること：ローテーション、スケジュール、起動、独自のコマンド。
 settings-place-note-system = ピッカーの性能、バッテリー、言語、ヘルプ。
-settings-place-index-home = すべてを検索するか、よく使う項目から始めます。
 settings-place-index-layout = ピッカーの形、位置、開き方。
 settings-place-index-bar = フィルター、検索オプション、セマンティックモデル、表示し続けるパネルを選びます。
 settings-place-index-library = 場所、プロファイル、サムネイル、キャッシュ、復元。
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }、{ $second }、{ $third }と{ $fourth }
         [many] { $first }、{ $second }、{ $third }など
     }
+settings-studio-open = 「レイアウト」を開く

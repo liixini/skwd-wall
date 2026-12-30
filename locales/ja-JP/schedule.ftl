@@ -171,3 +171,7 @@ schedule-weather-snowy = 雪
 schedule-weather-stormy = 嵐
 schedule-weather-foggy = 霧
 schedule-weather-windy = 強風
+
+schedule-kind-appearance = システムの外観
+schedule-sentence-appearance = システムの外観が { $appearance }
+schedule-appearance-none = 指定なし

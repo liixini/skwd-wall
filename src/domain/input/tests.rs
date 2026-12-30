@@ -179,8 +179,8 @@ fn invalid_override_fallback() {
         map.lookup_mouse(MouseSpec { mods: Mods::NONE, button: MouseButton::Right }, PICKER),
         Some(InputAction::Flip)
     );
-    assert_eq!(map.conflicts(), vec![(InputAction::Favourite, InputAction::Playlists)]);
-    assert_eq!(holders(&map, InputAction::Playlists, "f"), vec![InputAction::Favourite]);
+    assert_eq!(map.conflicts(), Vec::new());
+    assert_eq!(holders(&map, InputAction::Playlists, "f"), Vec::new());
     assert_eq!(holders(&map, InputAction::Playlists, "z"), Vec::new());
 }
 
@@ -254,9 +254,15 @@ fn scopes_limit_conflicts_and_stealing() {
     assert!(!InputScope::Downloads.overlaps(InputScope::Picker));
     assert!(InputScope::Everywhere.overlaps(InputScope::Picker));
     assert!(InputScope::Search.overlaps(InputScope::Fields));
-    let map = InputMap::from_bindings([(InputAction::SourceSteam, "1".to_string())]);
+    let map = InputMap::from_bindings([
+        (InputAction::SourceWallhaven, "1".to_string()),
+        (InputAction::SourceSteam, "1".to_string()),
+    ]);
     assert_eq!(map.conflicts(), vec![(InputAction::SourceWallhaven, InputAction::SourceSteam)]);
-    let map = InputMap::from_bindings([(InputAction::Playlists, "1".to_string())]);
+    let map = InputMap::from_bindings([
+        (InputAction::Playlists, "1".to_string()),
+        (InputAction::SourceWallhaven, "1".to_string()),
+    ]);
     assert_eq!(map.conflicts(), vec![(InputAction::Playlists, InputAction::SourceWallhaven)]);
     let map = InputMap::default();
     assert_eq!(holders(&map, InputAction::Autocomplete, "tab"), Vec::new());
@@ -411,4 +417,31 @@ fn older_reader_key() {
     );
     assert_eq!(map.triggers(InputAction::NavLeft), &[key("h"), key("h")]);
     assert_eq!(parse_binding("none, h"), None);
+}
+
+#[test]
+fn vim_keeps_its_letter() {
+    let map = InputMap::from_bindings([(InputAction::NavRight, "right, l".to_string())]);
+    let lookup = |mods| map.lookup_key(&KeyId::Char("l".into()), mods, PICKER);
+    assert_eq!(lookup(Mods::NONE), Some(InputAction::NavRight));
+    assert_eq!(lookup(Mods::new(false, false, true)), Some(InputAction::LayoutStudio));
+    assert_eq!(map.conflicts(), Vec::new());
+}
+
+#[test]
+fn own_key_beats_default() {
+    let map = InputMap::from_bindings([(InputAction::Playlists, "shift+l".to_string())]);
+    let lookup = map.lookup_key(&KeyId::Char("l".into()), Mods::new(false, false, true), PICKER);
+    assert_eq!(lookup, Some(InputAction::Playlists));
+    assert_eq!(map.triggers(InputAction::LayoutStudio), &[]);
+    assert_eq!(map.conflicts(), Vec::new());
+}
+
+#[test]
+fn own_keys_still_conflict() {
+    let map = InputMap::from_bindings([
+        (InputAction::Playlists, "shift+l".to_string()),
+        (InputAction::Settings, "shift+l".to_string()),
+    ]);
+    assert_eq!(map.conflicts(), vec![(InputAction::Playlists, InputAction::Settings)]);
 }

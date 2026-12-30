@@ -48,12 +48,12 @@ settings-playback-paused-process = 已暂停：{ $names } 正在运行
 settings-playback-paused-fullscreen = 已暂停：全屏窗口
 settings-playback-paused-focused = 已暂停：焦点窗口
 settings-playback-resuming = 等待恢复
-settings-playback-no-rule = 没有生效的自动暂停规则
+settings-playback-no-rule = 目前没有任何内容暂停壁纸
 
 settings-paper-layer-label = 壁纸图层
 settings-paper-layer-desc = 视频和场景使用的 Wayland 图层。将“背景”与 Niri 的 place-within-backdrop 规则配合使用，可在概览后方显示当前壁纸。
-settings-paper-layer-bottom = 底层（默认）
-settings-paper-layer-background = 背景
+settings-paper-layer-bottom = 底层
+settings-paper-layer-background = 背景（默认）
 settings-paper-layer-top = 顶层
 settings-paper-layer-overlay = 覆盖层
 settings-paper-overview-only-label = 仅在 Niri 概览中播放动画

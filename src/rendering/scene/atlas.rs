@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::contracts::preview::{PREVIEW_HEIGHT, PREVIEW_WIDTH};
+use crate::contracts::rendering::{FAR, InstanceRaw, NEAR};
 
 pub const BC_ATLAS_SIZE: u32 = 2048;
 pub const RGBA_ATLAS_SIZE: u32 = 1024;
@@ -103,9 +104,10 @@ pub struct Slot {
 pub struct TierMap {
     pub slot_of: HashMap<usize, Slot>,
     free: Vec<u32>,
+    held: Vec<bool>,
     clock: u64,
-    previous_frame: std::collections::HashSet<usize>,
-    current_frame: std::collections::HashSet<usize>,
+    previous_frame: HashSet<usize>,
+    current_frame: HashSet<usize>,
 }
 
 impl TierMap {
@@ -113,9 +115,10 @@ impl TierMap {
         Self {
             slot_of: HashMap::new(),
             free: (0..capacity).rev().collect(),
+            held: vec![false; capacity as usize],
             clock: 0,
-            previous_frame: std::collections::HashSet::new(),
-            current_frame: std::collections::HashSet::new(),
+            previous_frame: HashSet::new(),
+            current_frame: HashSet::new(),
         }
     }
 
@@ -150,14 +153,16 @@ impl TierMap {
             slot.last_used = now;
             return None;
         }
-        let id = if let Some(id) = self.free.pop() {
-            id
+        let unheld = self.free.iter().rposition(|id| !self.held[*id as usize]);
+        let id = if let Some(at) = unheld {
+            self.free.remove(at)
         } else {
             let cand = self
                 .slot_of
                 .iter()
                 .filter(|(candidate, slot)| {
                     slot.state == SlotState::Ready
+                        && !self.held[slot.id as usize]
                         && !self.previous_frame.contains(candidate)
                         && !self.current_frame.contains(candidate)
                 })
@@ -191,6 +196,35 @@ impl TierMap {
             self.free.push(slot.id);
         }
     }
+
+    #[cfg(test)]
+    pub fn spare(&self) -> usize {
+        self.free.iter().filter(|&&id| !self.held[id as usize]).count()
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.held.len() as u32
+    }
+
+    fn hold(&mut self, id: u32) {
+        if let Some(held) = self.held.get_mut(id as usize) {
+            *held = true;
+        }
+    }
+
+    fn carry(&mut self, capacity: u32, moved: impl Fn(usize) -> Option<usize>) {
+        self.held.resize(self.capacity().max(capacity) as usize, false);
+        self.slot_of = std::mem::take(&mut self.slot_of)
+            .into_iter()
+            .filter(|(_, slot)| slot.state == SlotState::Ready)
+            .filter_map(|(idx, slot)| Some((moved(idx)?, slot)))
+            .collect();
+        for frame in [&mut self.previous_frame, &mut self.current_frame] {
+            *frame = frame.iter().filter_map(|&idx| moved(idx)).collect();
+        }
+        let taken: HashSet<u32> = self.slot_of.values().map(|slot| slot.id).collect();
+        self.free = (0..self.capacity()).rev().filter(|id| !taken.contains(id)).collect();
+    }
 }
 
 mod tier_tests;
@@ -199,12 +233,12 @@ pub struct AtlasMap {
     pub near: TierMap,
     pub far: TierMap,
     pub far_layers: u32,
-    pub failed: std::collections::HashSet<usize>,
-    pub near_failed: std::collections::HashSet<usize>,
+    pub failed: HashSet<usize>,
+    pub near_failed: HashSet<usize>,
     size: u32,
     far_cols: u32,
     far_per_layer: u32,
-    near_capacity: u32,
+    far_cap: u32,
 }
 
 impl AtlasMap {
@@ -222,17 +256,42 @@ impl AtlasMap {
             near: TierMap::new(budget.near_cap),
             far: TierMap::new(far_capacity),
             far_layers,
-            failed: std::collections::HashSet::new(),
-            near_failed: std::collections::HashSet::new(),
+            failed: HashSet::new(),
+            near_failed: HashSet::new(),
             size,
             far_cols,
             far_per_layer,
-            near_capacity: budget.near_cap,
+            far_cap: budget.far_cap,
         }
     }
 
     pub fn near_capacity(&self) -> u32 {
-        self.near_capacity
+        self.near.capacity()
+    }
+
+    pub fn hold<'a>(&mut self, bodies: impl Iterator<Item = &'a InstanceRaw>) {
+        self.near.held.fill(false);
+        self.far.held.fill(false);
+        for body in bodies {
+            let [tier, layer, ..] = body.misc;
+            if tier == NEAR {
+                self.near.hold(layer);
+            } else if tier == FAR {
+                let [col, row] = [(body.uv[0], FAR_W), (body.uv[1], FAR_H)]
+                    .map(|(at, side)| (at * self.size as f32) as u32 / side);
+                self.far.hold(layer * self.far_per_layer + row * self.far_cols + col);
+            }
+        }
+    }
+
+    pub fn carry(&mut self, item_count: usize, moved: impl Fn(usize) -> Option<usize>) {
+        let wanted = item_count.max(1) + self.far.held.iter().filter(|&&held| held).count();
+        self.near.carry(self.near.capacity(), &moved);
+        self.far.carry((wanted as u32).min(self.far_cap), &moved);
+        self.far_layers = self.far_layers.max(self.far.capacity().div_ceil(self.far_per_layer));
+        for failed in [&mut self.failed, &mut self.near_failed] {
+            *failed = failed.iter().filter_map(|&idx| moved(idx)).collect();
+        }
     }
 
     pub fn near_px(id: u32) -> (u32, u32, u32) {

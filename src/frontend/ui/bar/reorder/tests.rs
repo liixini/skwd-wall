@@ -14,6 +14,7 @@ const SETTLE_STEPS: usize = 90;
 
 fn item(x: f32, y: f32, width: f32, action: BarAction) -> BarItem {
     BarItem {
+        enabled: true,
         x,
         y,
         w: width,
@@ -49,8 +50,11 @@ fn model(vertical: bool, rtl: bool) -> BarModel {
         height: if vertical { 81.0 } else { ITEM_HEIGHT },
         menu_up: false,
         menu_visible_rows: 0,
+        menu_slot: None,
         swatch_at: None,
         rtl,
+        ring: None,
+        facets: None,
     }
 }
 
@@ -129,8 +133,11 @@ fn wrapped_gap_keeps_slot() {
         height: 54.0,
         menu_up: false,
         menu_visible_rows: 0,
+        menu_slot: None,
         swatch_at: None,
         rtl: false,
+        ring: None,
+        facets: None,
     };
     let bar = Rectangle { x: 12.2, y: 978.0, width: initial.width, height: initial.height };
     let press = Point::new(266.0, 990.0);

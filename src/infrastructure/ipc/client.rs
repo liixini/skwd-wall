@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +9,9 @@ use futures_channel::mpsc::UnboundedSender;
 use log::{debug, info, warn};
 use serde_json::Value;
 
+use wall_proto::rpc;
+
+use crate::infrastructure::config::Writer;
 use crate::infrastructure::executable;
 use crate::infrastructure::runtime::Wake;
 
@@ -19,6 +22,7 @@ const LINE_BUF_MAX: usize = 64 * 1024;
 const SOCKET_WAIT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const SPAWN_COOLDOWN: Duration = Duration::from_secs(30);
+pub const READER_THREAD: &str = "ipc-reader";
 #[derive(Debug, Clone)]
 pub enum IpcMsg {
     Connected { list_id: u64 },
@@ -27,10 +31,18 @@ pub enum IpcMsg {
     Event { name: String, data: Value },
 }
 
+const UNSENT: i32 = -32000;
+
+const SKIPS_SAVES: [&str; 4] =
+    [rpc::WALL_PREHEAT, rpc::PICKER_SESSION_BEGIN, rpc::EFFECTS_DISCARD, rpc::WALL_ACTIVITIES];
+
 #[derive(Clone)]
 pub struct IpcHandle {
     stream: Arc<Mutex<Option<UnixStream>>>,
     next_id: Arc<AtomicU64>,
+    waiting: Arc<AtomicUsize>,
+    saves: Writer,
+    wake: Option<UnboundedSender<Wake>>,
 }
 
 fn resolve_socket_path() -> PathBuf {
@@ -40,40 +52,93 @@ fn resolve_socket_path() -> PathBuf {
 impl IpcHandle {
     #[cfg(test)]
     pub(super) fn disconnected() -> Self {
-        Self { stream: Arc::new(Mutex::new(None)), next_id: Arc::new(AtomicU64::new(1)) }
+        Self {
+            stream: Arc::new(Mutex::new(None)),
+            next_id: Arc::new(AtomicU64::new(1)),
+            waiting: Arc::default(),
+            saves: Writer::Inline,
+            wake: None,
+        }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg(test)]
+    pub(super) fn over(stream: UnixStream, saves: Writer, wake: UnboundedSender<Wake>) -> Self {
+        Self {
+            stream: Arc::new(Mutex::new(Some(stream))),
+            next_id: Arc::new(AtomicU64::new(1)),
+            waiting: Arc::default(),
+            saves,
+            wake: Some(wake),
+        }
+    }
+
+    #[cfg(not(test))]
     pub fn start(tx: UnboundedSender<Wake>) -> Self {
-        let handle =
-            Self { stream: Arc::new(Mutex::new(None)), next_id: Arc::new(AtomicU64::new(1)) };
+        let handle = Self {
+            stream: Arc::new(Mutex::new(None)),
+            next_id: Arc::new(AtomicU64::new(1)),
+            waiting: Arc::default(),
+            saves: Writer::shared(),
+            wake: Some(tx.clone()),
+        };
         let reader_handle = handle.clone();
         std::thread::Builder::new()
-            .name("ipc-reader".into())
+            .name(READER_THREAD.into())
             .spawn(move || reader_loop(&reader_handle, &tx, None))
             .expect("spawn ipc reader");
         handle
     }
 
     pub fn call(&self, method: &str, params: Value) -> u64 {
-        let Ok(mut guard) = self.stream.lock() else {
-            return 0;
-        };
-        let Some(stream) = guard.as_mut() else {
+        if !self.stream.lock().is_ok_and(|guard| guard.is_some()) {
             debug!("ipc call {method} dropped: not connected");
             return 0;
-        };
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = wall_proto::Request { method: method.to_string(), params, id };
         let mut buf = serde_json::to_vec(&req).unwrap_or_default();
         buf.push(b'\n');
-        if let Err(err) = stream.write_all(&buf).and_then(|()| stream.flush()) {
-            warn!("ipc write failed: {err}");
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-            *guard = None;
+        if SKIPS_SAVES.contains(&method) && self.waiting.load(Ordering::Acquire) == 0 {
+            return if self.send(method, &buf) { id } else { 0 };
+        }
+        let handle = self.clone();
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let sent = self.saves.after(move || {
+            let sent = handle.send(&req.method, &buf);
+            handle.waiting.fetch_sub(1, Ordering::AcqRel);
+            if !sent {
+                handle.unsent(id, &req.method);
+            }
+            sent
+        });
+        if sent == Some(false) {
             return 0;
         }
         id
+    }
+
+    fn unsent(&self, id: u64, method: &str) {
+        let Some(wake) = &self.wake else { return };
+        let error = wall_proto::ErrorInfo { code: UNSENT, message: format!("{method} not sent") };
+        let response = IpcMsg::Response { id, result: None, error: Some(error) };
+        let _ = wake.unbounded_send(Wake::Ipc(response));
+    }
+
+    fn send(&self, method: &str, buf: &[u8]) -> bool {
+        let Ok(mut guard) = self.stream.lock() else {
+            return false;
+        };
+        let Some(stream) = guard.as_mut() else {
+            debug!("ipc call {method} dropped: not connected");
+            return false;
+        };
+        if let Err(err) = stream.write_all(buf).and_then(|()| stream.flush()) {
+            warn!("ipc write failed: {err}");
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            *guard = None;
+            return false;
+        }
+        true
     }
 }
 
@@ -83,7 +148,7 @@ fn spawn_walld() {
         return;
     };
     let mut cmd = std::process::Command::new(&bin);
-    cmd.stdin(std::process::Stdio::null());
+    crate::infrastructure::own_env::restore(&mut cmd).stdin(std::process::Stdio::null());
     if crate::infrastructure::runtime::debug() {
         cmd.arg("--debug");
     }
@@ -218,6 +283,11 @@ fn try_spawn_walld(
         return false;
     }
     *last_spawn = Some(std::time::Instant::now());
+    if crate::infrastructure::handoff::intercepted(
+        crate::infrastructure::handoff::Handoff::DaemonSpawn,
+    ) {
+        return false;
+    }
     spawn_walld();
     info!("waiting for skwd-walld to bind {}", path.display());
     wait_for_socket(path, SOCKET_WAIT)

@@ -91,7 +91,8 @@ pub(super) fn sections(browser: &Browser) -> Vec<Section> {
         section.actions.push(HeadingAction {
             key: CLEAR_KEY,
             current: true,
-            message: Some(BrowserMsg::SteamTag(String::new(), false)),
+            message: BrowserMsg::SteamTag(String::new(), false),
+            enabled: true,
         });
     }
     sections.push(section);

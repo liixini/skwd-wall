@@ -79,3 +79,11 @@ settings-app-themes-reconnect-desc = Sauvegarde les fichiers actuels, puis appli
 
 settings-app-themes-custom-output-status = Une sortie personnalisée Skwd définit les couleurs de cette application
 settings-app-themes-custom-switch = Pour changer, choisissez le thème géré ci-dessous. Sinon, conservez ce réglage pour continuer à utiliser votre sortie personnalisée.
+settings-app-themes-potential-conflict = Configuration de couleurs externe possible
+settings-app-themes-review-action = Vérifier les modifications
+settings-app-themes-confirm-desc = Skwd enregistre vos réglages de couleurs actuels avant d’appliquer ses couleurs.
+settings-app-themes-keep = Conserver les réglages actuels
+settings-app-themes-confirm = Utiliser les couleurs de Skwd
+settings-app-themes-confirm-title = Utiliser les couleurs de Skwd dans { $app } ?
+settings-app-themes-found-line = { $marker } trouvé à la ligne { $line }.
+settings-app-themes-current-scheme = Jeu de couleurs KDE actuel : { $scheme }.

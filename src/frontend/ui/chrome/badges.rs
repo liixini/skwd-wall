@@ -5,7 +5,7 @@ use crate::frontend::scene::Chrome;
 use crate::frontend::theme::Palette;
 use crate::i18n::tr;
 
-use super::super::bar::{ICON_FAV, ICON_HIDDEN};
+use super::super::bar::{HIDDEN_BADGE_ALPHA, ICON_FAV, ICON_HIDDEN};
 use super::super::misc::{NERD_FONT, UI_FONT, mid_text};
 use super::super::{mirror_x_for, parallelogram, with_alpha};
 
@@ -245,7 +245,6 @@ fn draw_grid(
 const CORNER_GLYPH_Y: f32 = 11.0;
 const CORNER_GLYPH_SIZE: f32 = 14.0;
 const HIDDEN_BADGE_STEP: f32 = 18.0;
-const HIDDEN_BADGE_ALPHA: f32 = 0.75;
 
 fn draw_hex(
     frame: &mut Frame,

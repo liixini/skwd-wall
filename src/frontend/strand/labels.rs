@@ -5,7 +5,7 @@ use super::tokens::{GROUP, PLATE};
 use crate::domain::strand::Kind;
 use crate::frontend::components::Words;
 use crate::frontend::ui::cached_line_width;
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{capitals, tr, tr_args};
 
 const CANCEL: &str = "strand-cancel";
 const CANCEL_COUNT: &str = "strand-cancel-count";
@@ -89,7 +89,7 @@ pub fn anchor(row: usize, column: usize, offset: [f32; 2]) -> String {
 }
 
 pub fn shown(label: &str) -> String {
-    label.to_uppercase()
+    capitals(label)
 }
 
 pub fn plate_width(label: &str) -> f32 {

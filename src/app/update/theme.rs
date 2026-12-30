@@ -1,8 +1,7 @@
 use iced::Task;
 use serde_json::json;
 
-#[allow(clippy::wildcard_imports)]
-use super::super::*;
+use super::super::{App, Message, Pending};
 
 use crate::frontend::theme_designer::ThemeMsg;
 use crate::i18n::tr_args;
@@ -131,10 +130,11 @@ pub(super) fn select_theme_audition(
     if !backend_known || !key_known || !offered {
         return Task::none();
     }
-    set_theme_selection(app, backend);
-    app.config.save_key(key, json!(value));
-    update_pinned_wallpaper_settings(app);
-    app.daemon.client.call("wall.retheme", json!({}));
+    let mut writes: Vec<(&str, _)> = theme_selection(backend);
+    writes.push((key, json!(value)));
+    let wallpaper = selected_wallpaper_key(app);
+    save_theme_settings(app, wallpaper.as_deref(), writes);
+    app.send("wall.retheme", json!({}));
     app.theme.cache.clear();
     app.invalidate_swatch();
     app.theme.shell_preview_sent = None;
@@ -200,7 +200,7 @@ fn theme_delete_saved(app: &mut App, name: &str) -> Task<Message> {
         let palette = crate::frontend::theme::Palette::from_candidate(&candidate);
         app.theme.base_palette = palette;
         app.start_fade(&palette);
-        app.daemon.client.call("wall.retheme", json!({}));
+        app.send("wall.retheme", json!({}));
         app.invalidate_swatch();
         if let Some(designer) = app.panels.theme_designer.as_mut() {
             designer.start_from_preset(String::from("nord"), candidate);
@@ -211,27 +211,29 @@ fn theme_delete_saved(app: &mut App, name: &str) -> Task<Message> {
 }
 
 pub(super) fn theme_option(app: &mut App, key: &'static str, value: &'static str) -> Task<Message> {
-    if let Some(wallpaper) = selected_wallpaper_key(app) {
-        restore_wallpaper_settings(app, &wallpaper);
-    }
     if app.theme.shell_preview_sent.take().is_some() {
         app.daemon.client.call("wall.shell_preview_end", json!({}));
     }
-    if value == "toggle" {
-        let current = app.config.flag_default_config(key);
-        app.config.save_key(key, json!(!current));
+    let wallpaper = selected_wallpaper_key(app);
+    let writes = if value == "toggle" {
+        let pinned = wallpaper
+            .as_deref()
+            .and_then(|wallpaper| wallpaper_settings(app, wallpaper))
+            .and_then(|settings| settings.get(key)?.as_bool());
+        let current = pinned.unwrap_or_else(|| app.config.flag_default_config(key));
+        vec![(key, json!(!current))]
     } else if key == skwd_config::keys::matugen::COLOR_INDEX {
-        app.config.save_key(key, json!(value.parse::<u64>().unwrap_or(0)));
+        vec![(key, json!(value.parse::<u64>().unwrap_or(0)))]
     } else if key == skwd_config::keys::theme::BACKEND {
-        save_theme_selection(app, value);
+        theme_selection(value)
     } else {
-        app.config.save_key(key, json!(value));
-    }
-    update_pinned_wallpaper_settings(app);
+        vec![(key, json!(value))]
+    };
+    save_theme_settings(app, wallpaper.as_deref(), writes);
     if key == skwd_config::keys::theme::BACKEND {
         app.chrome.bar.menu = None;
     }
-    app.daemon.client.call("wall.retheme", json!({}));
+    app.send("wall.retheme", json!({}));
     app.theme.cache.clear();
     app.invalidate_swatch();
     app.chrome.bar.cache.clear();
@@ -239,9 +241,37 @@ pub(super) fn theme_option(app: &mut App, key: &'static str, value: &'static str
     Task::none()
 }
 
-pub(super) fn save_theme_selection(app: &mut App, value: &str) {
-    set_theme_selection(app, value);
-    app.config.persist();
+pub(crate) fn save_theme_settings(
+    app: &mut App,
+    wallpaper: Option<&str>,
+    writes: Vec<(&str, serde_json::Value)>,
+) {
+    use skwd_config::theme_profile;
+
+    let mut profiles = app.config.array_values(skwd_config::keys::theme::WALLPAPER_PROFILES);
+    let pinned = wallpaper.and_then(|key| {
+        let index = profiles.iter().position(|profile| {
+            profile["key"].as_str() == Some(key) && profile["settingsPinned"] == true
+        })?;
+        Some((key, index))
+    });
+    let Some((key, index)) = pinned else {
+        for (path, value) in writes {
+            app.config.set_key(path, value);
+        }
+        app.config.persist();
+        return;
+    };
+    let mut document = theme_profile::effective(app.config.root(), key);
+    for (path, value) in writes {
+        if theme_profile::KEYS.contains(&path) {
+            skwd_config::set(&mut document, path, value);
+        } else {
+            app.config.set_key(path, value);
+        }
+    }
+    profiles[index]["settings"] = serde_json::Value::Object(theme_profile::snapshot(&document));
+    app.config.save_key(skwd_config::keys::theme::WALLPAPER_PROFILES, json!(profiles));
 }
 
 pub(super) fn set_matugen_enabled(app: &mut App, enabled: bool) -> Task<Message> {
@@ -249,7 +279,6 @@ pub(super) fn set_matugen_enabled(app: &mut App, enabled: bool) -> Task<Message>
     app.config.set_key(skwd_config::keys::features::MATUGEN, json!(enabled));
     if !enabled && current != "matugen" {
         app.config.persist();
-        app.invalidate_settings();
         return Task::none();
     }
     if app.theme.shell_preview_sent.take().is_some() {
@@ -267,25 +296,27 @@ pub(super) fn set_matugen_enabled(app: &mut App, enabled: bool) -> Task<Message>
     task
 }
 
-fn set_theme_selection(app: &mut App, value: &str) {
+pub(super) fn theme_selection(value: &str) -> Vec<(&'static str, serde_json::Value)> {
     use skwd_config::keys::theme;
 
+    let mut writes = Vec::new();
     if value == "matugen" {
-        app.config.set_key(skwd_config::keys::features::MATUGEN, json!(true));
+        writes.push((skwd_config::keys::features::MATUGEN, json!(true)));
     }
     match value {
-        "static" => app.config.set_key(theme::POLICY, json!("fixed")),
-        "off" => app.config.set_key(theme::POLICY, json!("off")),
+        "static" => writes.push((theme::POLICY, json!("fixed"))),
+        "off" => writes.push((theme::POLICY, json!("off"))),
         "noctalia" | "dms" => {
-            app.config.set_key(theme::POLICY, json!("wallpaper"));
-            app.config.set_key(theme::AUTHORITY, json!(value));
+            writes.push((theme::POLICY, json!("wallpaper")));
+            writes.push((theme::AUTHORITY, json!(value)));
         }
         engine => {
-            app.config.set_key(theme::POLICY, json!("wallpaper"));
-            app.config.set_key(theme::AUTHORITY, json!("skwd"));
-            app.config.set_key(theme::ENGINE, json!(engine));
+            writes.push((theme::POLICY, json!("wallpaper")));
+            writes.push((theme::AUTHORITY, json!("skwd")));
+            writes.push((theme::ENGINE, json!(engine)));
         }
     }
+    writes
 }
 
 fn tdes_mutate(
@@ -330,7 +361,7 @@ fn save_wallpaper_profile(app: &mut App, enabled: Option<bool>) {
     app.config.save_key(skwd_config::keys::theme::WALLPAPER_PROFILES, json!(profiles));
     app.theme.cache.clear();
     app.invalidate_swatch();
-    app.daemon.client.call("wall.retheme", json!({}));
+    app.send("wall.retheme", json!({}));
     app.retick();
 }
 
@@ -364,16 +395,6 @@ fn toggle_wallpaper_settings(app: &mut App) {
         designer.settings_pinned = pinned;
     }
     app.retick();
-}
-
-pub(crate) fn restore_wallpaper_settings(app: &mut App, key: &str) {
-    let Some(settings) = wallpaper_settings(app, key) else { return };
-    for path in skwd_config::theme_profile::KEYS {
-        if let Some(value) = settings.get(path) {
-            app.config.set_key(path, value.clone());
-        }
-    }
-    app.config.persist();
 }
 
 pub(crate) fn wallpaper_settings_pinned(app: &App) -> bool {
@@ -436,27 +457,8 @@ pub(crate) fn wallpaper_theme_state_for(app: &App, key: &str) -> (String, bool) 
     (skwd_config::theme_backend(&root), true)
 }
 
-pub(crate) fn update_pinned_wallpaper_settings(app: &mut App) {
-    if let Some(key) = selected_wallpaper_key(app) {
-        update_pinned_settings_for(app, &key);
-    }
-}
-
-pub(crate) fn update_pinned_settings_for(app: &mut App, key: &str) {
-    let mut profiles = app.config.array_values(skwd_config::keys::theme::WALLPAPER_PROFILES);
-    let Some(profile) = profiles
-        .iter_mut()
-        .find(|profile| profile["key"].as_str() == Some(key) && profile["settingsPinned"] == true)
-    else {
-        return;
-    };
-    let settings = skwd_config::theme_profile::snapshot(app.config.root());
-    profile["settings"] = serde_json::Value::Object(settings);
-    app.config.save_key(skwd_config::keys::theme::WALLPAPER_PROFILES, json!(profiles));
-}
-
-fn selected_wallpaper_key(app: &App) -> Option<String> {
-    let index = app.scene.flipped().unwrap_or(app.scene.current);
+pub(crate) fn selected_wallpaper_key(app: &App) -> Option<String> {
+    let index = app.scene.flipped().unwrap_or_else(|| app.acting());
     let catalog = *app.library_session.filtered.get(index)? as usize;
     Some(app.library_session.library.catalog().items.get(catalog)?.key.clone())
 }

@@ -7,13 +7,8 @@ settings-library-watch-unknown-label = Состояние отслеживани
 settings-library-watch-unknown-desc = Эта служба не сообщает о состоянии отслеживания библиотеки. Обновите или перезапустите skwd-walld.
 settings-library-watch-poll-failed-label = Опрос не может прочитать папку библиотеки
 settings-library-watch-poll-failed-desc = Проверьте, что все настроенные папки библиотеки смонтированы и доступны для чтения. Повторный опрос через { $interval } с.
-settings-library-watch-polling-label = Резервный опрос активен
-settings-library-watch-polling-desc = Встроенное отслеживание не работает для { $count ->
-    [one] { $count } папки библиотеки
-    [few] { $count } папок библиотеки
-    [many] { $count } папок библиотеки
-   *[other] { $count } папки библиотеки
-    }. Каждые { $interval } с проверяется до { $budget } записей. Последняя успешная синхронизация: { $convergence }.
+settings-library-watch-polling-label = Периодическая проверка активна
+settings-library-watch-polling-desc = До { $budget } записей проверяются каждые { $interval } секунд. Последняя успешная синхронизация: { $convergence }.
 settings-library-watch-recovering-label = Встроенное отслеживание восстановлено
 settings-library-watch-recovering-desc = Встроенное отслеживание снова активно. Полное переходное сканирование ещё идёт, прежде чем библиотека будет считаться актуальной.
 settings-library-watch-unavailable-label = Отслеживание библиотеки недоступно
@@ -63,6 +58,8 @@ settings-profiles-hidden-inside = { $count ->
     [few] { $count } скрытые внутри
    *[many] { $count } скрытых внутри
     }
+settings-profiles-copy-name = { $name } копия
+settings-profiles-numbered-name = { $name } { $number }
 settings-profiles-copy-action = Копировать
 settings-profiles-helm-desc = Делает этот профиль активным, и ротация с расписаниями следуют ему.
 settings-profiles-flag-desc = Открывает выбор в этом профиле, не меняя активный.

@@ -11,8 +11,8 @@ fn drawing_wall(name: &str, kind: &str, key: &str) -> Value {
     item
 }
 
-fn open_drawing_card(app: &mut App) -> (String, (f32, f32)) {
-    seed(app, &[static_wall("a.png", 1)]);
+fn open_card(app: &mut App, wallpaper: Value) -> (String, (f32, f32)) {
+    seed(app, &[wallpaper]);
     app.scene.viewport = (800.0, 600.0);
     app.scene.set_visible(true);
     let _ = update(app, Message::KeyFlip);
@@ -22,50 +22,393 @@ fn open_drawing_card(app: &mut App) -> (String, (f32, f32)) {
     }
     let panel = app.scene.render.back.as_ref().expect("card back");
     let layout = crate::frontend::ui::back_layout(panel);
-    let action = layout.actions.drawing.expect("draw action");
+    let action = layout.actions.transition.expect("transition action");
     let action = crate::frontend::ui::back_bounds(panel, &layout, action);
-    let key = app.flipped_drawing_key().expect("static card").to_string();
+    let key = app.flipped_pin_key().expect("pinnable card").to_string();
     (key, (action.0 + action.2 * 0.5, action.1 + action.3 * 0.5))
 }
 
+fn open_drawing_card(app: &mut App) -> (String, (f32, f32)) {
+    open_card(app, static_wall("a.png", 1))
+}
+
+fn planned(app: &mut App, key: &str, pin: Option<&str>) {
+    let wanted = pin.unwrap_or("crossfade").to_string();
+    app.adopt_plan(
+        key.to_string(),
+        Some(wall_proto::transitions::Plan {
+            pin: pin.map(str::to_string),
+            played: wall_proto::transitions::Played {
+                played: wanted.clone(),
+                wanted,
+                reason: wall_proto::transitions::Reason::Chosen,
+                side: None,
+            },
+        }),
+    );
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+}
+
+fn choose(transition: Option<&'static str>) -> Message {
+    Message::TransitionChooser(crate::frontend::playlists::TransitionChooserMsg::Pin(transition))
+}
+
+fn click(app: &mut App, (x, y): (f32, f32)) {
+    let _ = update(app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
+}
+
+fn pin_calls(app: &App) -> Vec<Value> {
+    drain_calls(app)
+        .into_iter()
+        .filter(|(method, _)| method == wall_proto::rpc::TRANSITION_PIN)
+        .map(|(_, params)| params)
+        .collect()
+}
+
+fn card_state(app: &App) -> Option<crate::frontend::scene::CardTransition> {
+    app.scene.render.back.as_ref().and_then(|panel| panel.transition.clone())
+}
+
 #[test]
-fn card_draw_toggle() {
+fn flip_requests_plan() {
     let mut app = test_app();
-    let (key, (x, y)) = open_drawing_card(&mut app);
+    let (key, _) = open_drawing_card(&mut app);
+    assert!(drain_calls(&app).iter().any(|(method, params)| {
+        method == wall_proto::rpc::TRANSITION_PLAN && params["key"] == key
+    }));
+    assert_eq!(card_state(&app), Some(crate::frontend::scene::CardTransition::Checking));
+}
+
+#[test]
+fn card_opens_chooser() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
+    planned(&mut app, &key, Some("crossfade"));
+    click(&mut app, point);
+    let chooser = app.panels.transition_chooser.as_ref().expect("chooser");
+    assert_eq!(chooser.key, key);
+    assert_eq!(chooser.current.as_deref(), Some("crossfade"));
+    assert!(app.panels.card_picker.is_none());
+}
+
+#[test]
+fn chooser_sends_pin() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
+    planned(&mut app, &key, None);
+    click(&mut app, point);
     drain_calls(&app);
+    let _ = update(&mut app, choose(Some("crossfade")));
+    assert_eq!(pin_calls(&app), [json!({ "key": key, "transition": "crossfade" })]);
+    assert!(app.panels.transition_chooser.is_none());
+}
+
+#[test]
+fn default_sends_null() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
+    planned(&mut app, &key, Some("crossfade"));
+    click(&mut app, point);
+    drain_calls(&app);
+    let _ = update(&mut app, choose(None));
+    assert_eq!(pin_calls(&app), [json!({ "key": key, "transition": null })]);
+}
+
+#[test]
+fn card_names_pin() {
+    let mut app = test_app();
+    let (key, _) = open_drawing_card(&mut app);
+    planned(&mut app, &key, Some("crossfade"));
+    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
+    assert_eq!(state["card_back"]["drawing"]["label"], "Crossfade");
+    assert_eq!(state["card_back"]["drawing"]["enabled"], true);
+    planned(&mut app, &key, None);
+    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
+    assert_eq!(state["card_back"]["drawing"]["state"], "default");
+}
+
+#[test]
+fn card_waits_for_plan() {
+    let mut app = test_app();
+    let (_, point) = open_drawing_card(&mut app);
+    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
+    assert_eq!(state["card_back"]["drawing"]["state"], "checking");
+    assert_eq!(state["card_back"]["drawing"]["enabled"], false);
+    click(&mut app, point);
+    assert!(app.panels.transition_chooser.is_none());
+}
+
+pub(super) fn text_plate(app: &App) -> (f32, f32) {
+    let panel = app.scene.render.back.as_ref().expect("card back");
+    let layout = crate::frontend::ui::back_layout(panel);
+    let plate = layout.actions.text.expect("text plate");
+    let (x, y, width, height) = crate::frontend::ui::back_bounds(panel, &layout, plate);
+    (x + width * 0.5, y + height * 0.5)
+}
+
+fn text_calls(app: &App) -> Vec<Value> {
+    drain_calls(app)
+        .into_iter()
+        .filter(|(method, _)| method == wall_proto::rpc::TRANSITION_TEXT)
+        .map(|(_, params)| params)
+        .collect()
+}
+
+pub(super) fn card_text(app: &App) -> Value {
+    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(app)).unwrap();
+    state["card_back"]["transition_text"].clone()
+}
+
+pub(super) fn texted_card(app: &mut App, text: Option<&str>) -> String {
+    let (key, _) = open_drawing_card(app);
+    app.adopt_drawing_status(wall_proto::drawing::Status {
+        key: key.clone(),
+        text: text.map(str::to_string),
+        ..Default::default()
+    });
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    key
+}
+
+fn type_text(app: &mut App, text: &str) {
+    let plate = text_plate(app);
+    click(app, plate);
+    drain_calls(app);
+    let _ = update(app, Message::CardTextInput(text.to_string()));
+}
+
+#[test]
+fn card_shows_text() {
+    let mut app = test_app();
+    texted_card(&mut app, None);
+    let field = card_text(&app);
+    assert_eq!((field["text"].clone(), field["placeholder"].clone()), (Value::Null, json!("a")));
+    assert_eq!(field["label"], "Transition text");
+    let mut app = test_app();
+    texted_card(&mut app, Some("Harbour"));
+    assert_eq!(card_text(&app)["text"], "Harbour");
+}
+
+#[test]
+fn enter_saves_text() {
+    let mut app = test_app();
+    let key = texted_card(&mut app, None);
+    type_text(&mut app, "Night drive");
+    assert_eq!(card_text(&app)["input"], "Night drive");
+    assert!(app.input_scopes().fields);
+    let _ = update(&mut app, Message::CardTextSubmit);
+    assert_eq!(text_calls(&app), [json!({ "key": key, "text": "Night drive" })]);
+    assert!(app.panels.card_text.is_none());
+}
+
+#[test]
+fn text_stops_at_limit() {
+    let mut app = test_app();
+    texted_card(&mut app, None);
+    type_text(&mut app, &"é".repeat(paper_control::MAX_TITLE + 5));
+    assert_eq!(card_text(&app)["input"], "é".repeat(paper_control::MAX_TITLE));
+}
+
+#[test]
+fn empty_enter_clears() {
+    let mut app = test_app();
+    let key = texted_card(&mut app, Some("Harbour"));
+    let plate = text_plate(&app);
+    click(&mut app, plate);
+    assert_eq!(card_text(&app)["input"], "Harbour");
+    let _ = update(&mut app, Message::CardTextInput(String::new()));
+    let _ = update(&mut app, Message::CardTextSubmit);
+    assert_eq!(text_calls(&app), [json!({ "key": key, "text": "" })]);
+}
+
+#[test]
+fn escape_restores_text() {
+    let mut app = test_app();
+    let key = texted_card(&mut app, Some("Harbour"));
+    type_text(&mut app, "Dusk");
+    let _ = update(&mut app, Message::Exit);
+    assert!(text_calls(&app).is_empty());
+    assert!(app.panels.card_text.is_none());
+    assert_eq!(app.flipped_pin_key(), Some(key.as_str()));
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    assert_eq!(card_text(&app)["text"], "Harbour");
+}
+
+#[test]
+fn closing_saves_text() {
+    let mut app = test_app();
+    let key = texted_card(&mut app, None);
+    type_text(&mut app, "Dusk");
+    click(&mut app, (1.0, 1.0));
+    assert_eq!(text_calls(&app), [json!({ "key": key, "text": "Dusk" })]);
+    assert!(app.flipped_pin_key().is_none());
+}
+
+#[test]
+fn unchanged_text_skips() {
+    let mut app = test_app();
+    texted_card(&mut app, Some("Harbour"));
+    type_text(&mut app, " Harbour ");
+    let _ = update(&mut app, Message::CardTextSubmit);
+    assert!(text_calls(&app).is_empty());
+}
+
+#[test]
+fn plate_click_keeps_input() {
+    let mut app = test_app();
+    texted_card(&mut app, Some("Harbour"));
+    type_text(&mut app, "Harbourev");
+    let (x, y) = text_plate(&app);
+    let task = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
+    assert!(focuses(task, &crate::app::card_text_input_id()));
+    assert_eq!(card_text(&app)["input"], "Harbourev");
+    assert!(text_calls(&app).is_empty());
+}
+
+#[test]
+fn reopen_reads_saved() {
+    let mut app = test_app();
+    texted_card(&mut app, Some("Harbour"));
+    type_text(&mut app, "Dusk");
+    let _ = update(&mut app, Message::CardTextSubmit);
+    let plate = text_plate(&app);
+    click(&mut app, plate);
+    assert_eq!(card_text(&app)["input"], "Dusk");
+}
+
+struct Probe(bool);
+
+impl iced::advanced::widget::operation::Focusable for Probe {
+    fn is_focused(&self) -> bool {
+        self.0
+    }
+
+    fn focus(&mut self) {
+        self.0 = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.0 = false;
+    }
+}
+
+pub(super) fn focuses(task: iced::Task<Message>, id: &iced::widget::Id) -> bool {
+    use iced::futures::{FutureExt, StreamExt};
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return false;
+    };
+    let other = iced::widget::Id::unique();
+    let mut focused = false;
+    while let Some(Some(action)) = stream.next().now_or_never() {
+        let iced_runtime::Action::Widget(mut operation) = action else { continue };
+        let (mut field, mut rest) = (Probe(false), Probe(true));
+        operation.focusable(Some(id), iced::Rectangle::default(), &mut field);
+        operation.focusable(Some(&other), iced::Rectangle::default(), &mut rest);
+        focused |= field.0 && !rest.0;
+    }
+    focused
+}
+
+#[test]
+fn open_focuses_field() {
+    let mut app = test_app();
+    texted_card(&mut app, None);
+    let (x, y) = text_plate(&app);
+    let task = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
+    assert!(focuses(task, &crate::app::card_text_input_id()));
+}
+
+#[test]
+#[ignore = "needs a Vulkan adapter"]
+fn typed_keys_land() {
+    let _gpu = crate::frontend::headless::share(crate::frontend::ui::UI_FONT);
+    let mut app = test_app();
+    texted_card(&mut app, None);
+    let mut live = live_ui();
+    let plate = text_plate(&app);
+    live.click(&mut app, plate);
+    for letter in ["e", "v"] {
+        live.key(&mut app, plate, keyboard::Key::Character(letter.into()));
+    }
+    assert_eq!(card_text(&app)["input"], "ev");
+    assert!(app.panels.strand.is_none());
+    live.key(&mut app, plate, keyboard::Key::Named(keyboard::key::Named::Escape));
+    assert!(app.panels.card_text.is_none());
+    assert!(text_calls(&app).is_empty());
+    assert!(app.flipped_pin_key().is_some());
+}
+
+#[test]
+fn drawing_pin_needs_pack() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
+    app.adopt_drawing_status(wall_proto::drawing::Status {
+        key: key.clone(),
+        pack: wall_proto::drawing::PackState::Missing,
+        ..Default::default()
+    });
+    planned(&mut app, &key, None);
+    click(&mut app, point);
+    drain_calls(&app);
+    let _ = update(&mut app, choose(Some(wall_proto::transitions::DRAWING)));
+    assert!(app.panels.settings.open);
+    assert!(pin_calls(&app).is_empty());
+}
+
+#[test]
+fn drawing_pin_prepares() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
     app.adopt_drawing_status(wall_proto::drawing::Status {
         key: key.clone(),
         pack: wall_proto::drawing::PackState::Available,
-        prepared: true,
+        ..Default::default()
+    });
+    planned(&mut app, &key, None);
+    click(&mut app, point);
+    drain_calls(&app);
+    let _ = update(&mut app, choose(Some(wall_proto::transitions::DRAWING)));
+    assert_eq!(pin_calls(&app), [json!({ "key": key, "transition": "drawing" })]);
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    assert_eq!(card_state(&app), Some(crate::frontend::scene::CardTransition::Preparing));
+}
+
+#[test]
+fn pin_error_refreshes() {
+    let mut app = test_app();
+    let (key, _) = open_drawing_card(&mut app);
+    app.daemon.pending.clear();
+    drain_calls(&app);
+    app.rpc_error(Pending::TransitionPin { key: key.clone(), transition: None }, "busy".into());
+    assert!(app.runtime_state.toast.as_ref().is_some_and(|toast| toast.0.contains("busy")));
+    assert!(drain_calls(&app).iter().any(|(method, params)| {
+        method == wall_proto::rpc::TRANSITION_PLAN && params["key"] == key
+    }));
+}
+
+#[test]
+fn finished_preparation_replans() {
+    let mut app = test_app();
+    let (key, _) = open_drawing_card(&mut app);
+    app.adopt_drawing_status(wall_proto::drawing::Status {
+        key: key.clone(),
+        active_key: key.clone(),
+        phase: wall_proto::drawing::Phase::Preparing,
         ..Default::default()
     });
     frame(&mut app, Instant::now() + Duration::from_secs(2), 800.0, 600.0);
-    let _ = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
-    let calls = drain_calls(&app);
-    assert!(calls.iter().any(|(method, params)| {
-        method == wall_proto::rpc::DRAWING_SET_ENABLED
-            && params["key"] == key
-            && params["enabled"] == true
-    }));
-    assert_eq!(app.flipped_drawing_key(), Some(key.as_str()));
+    assert_eq!(card_state(&app), Some(crate::frontend::scene::CardTransition::Preparing));
     app.daemon.pending.clear();
+    drain_calls(&app);
     app.adopt_drawing_status(wall_proto::drawing::Status {
         key: key.clone(),
-        enabled: true,
+        active_key: key.clone(),
+        phase: wall_proto::drawing::Phase::Ready,
         prepared: true,
         ..Default::default()
     });
-    assert_eq!(app.flipped_drawing_key(), Some(key.as_str()));
-    let now = Instant::now();
-    app.run_tick(now + Duration::from_secs(2));
-    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
-    assert_eq!(state["card_back"]["drawing"]["state"], "drawn");
-    assert_eq!(state["card_back"]["drawing"]["enabled"], true);
-    let _ = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
     assert!(drain_calls(&app).iter().any(|(method, params)| {
-        method == wall_proto::rpc::DRAWING_SET_ENABLED
-            && params["key"] == key
-            && params["enabled"] == false
+        method == wall_proto::rpc::TRANSITION_PLAN && params["key"] == key
     }));
 }
 
@@ -73,94 +416,15 @@ fn card_draw_toggle() {
 fn card_stale_status() {
     let mut app = test_app();
     let (key, _) = open_drawing_card(&mut app);
+    planned(&mut app, &key, None);
     app.adopt_drawing_status(wall_proto::drawing::Status {
         key: "static:other.png".into(),
-        enabled: true,
-        prepared: true,
-        ..Default::default()
-    });
-    assert_eq!(app.flipped_drawing_key(), Some(key.as_str()));
-    assert_eq!(
-        app.scene.render.back.as_ref().unwrap().drawing,
-        Some(crate::frontend::scene::DrawingCardState::Checking)
-    );
-    app.adopt_drawing_status(wall_proto::drawing::Status {
-        key: key.clone(),
-        active_key: key,
+        active_key: "static:other.png".into(),
         phase: wall_proto::drawing::Phase::Preparing,
         ..Default::default()
     });
     frame(&mut app, Instant::now() + Duration::from_secs(2), 800.0, 600.0);
-    assert_eq!(
-        app.scene.render.back.as_ref().unwrap().drawing,
-        Some(crate::frontend::scene::DrawingCardState::Preparing)
-    );
-}
-
-#[test]
-fn card_waits_for_status() {
-    let mut app = test_app();
-    let (key, (x, y)) = open_drawing_card(&mut app);
-    let calls = drain_calls(&app);
-    assert!(calls.iter().any(|(method, params)| {
-        method == wall_proto::rpc::DRAWING_STATUS && params["key"] == key
-    }));
-    let state: Value = serde_json::from_str(&crate::app::update::ui_state_json(&app)).unwrap();
-    assert_eq!(state["card_back"]["drawing"]["state"], "checking");
-    assert_eq!(state["card_back"]["drawing"]["enabled"], false);
-    let _ = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
-    assert!(
-        !drain_calls(&app).iter().any(|(method, _)| method == wall_proto::rpc::DRAWING_SET_ENABLED)
-    );
-    app.adopt_drawing_status(wall_proto::drawing::Status {
-        key,
-        pack: wall_proto::drawing::PackState::Missing,
-        ..Default::default()
-    });
-    frame(&mut app, Instant::now() + Duration::from_secs(2), 800.0, 600.0);
-    let _ = update(&mut app, Message::Click(x, y, crate::domain::input::MouseButton::Left));
-    assert!(app.panels.settings.open);
-    assert!(
-        !drain_calls(&app).iter().any(|(method, _)| method == wall_proto::rpc::DRAWING_SET_ENABLED)
-    );
-}
-
-#[test]
-fn card_busy_error() {
-    let mut app = test_app();
-    let (key, _) = open_drawing_card(&mut app);
-    drain_calls(&app);
-    app.scene.set_card_drawing(&key, crate::frontend::scene::DrawingCardState::Preparing);
-    app.rpc_error(Pending::DrawingCardAction { key: key.clone(), enabled: true }, "busy".into());
-    assert_eq!(app.flipped_drawing_key(), Some(key.as_str()));
-    assert!(!app.panels.settings.open);
-    app.run_tick(Instant::now() + Duration::from_secs(2));
-    assert_eq!(
-        app.scene.render.back.as_ref().unwrap().drawing,
-        Some(crate::frontend::scene::DrawingCardState::Draw)
-    );
-    assert!(drain_calls(&app).iter().any(|(method, params)| {
-        method == wall_proto::rpc::DRAWING_STATUS && params["key"] == key
-    }));
-}
-
-#[test]
-fn card_progress_event() {
-    let mut app = test_app();
-    let (key, _) = open_drawing_card(&mut app);
-    drain_calls(&app);
-    let status =
-        wall_proto::drawing::Status { key, enabled: true, prepared: true, ..Default::default() };
-    app.handle_ipc(IpcMsg::Event {
-        name: wall_proto::ev::DRAWING_STATUS.into(),
-        data: json!(status),
-    });
-    assert!(drain_calls(&app).is_empty());
-    app.run_tick(Instant::now() + Duration::from_secs(2));
-    assert_eq!(
-        app.scene.render.back.as_ref().unwrap().drawing,
-        Some(crate::frontend::scene::DrawingCardState::Drawn)
-    );
+    assert_eq!(card_state(&app), Some(crate::frontend::scene::CardTransition::Default));
 }
 
 #[test]
@@ -214,95 +478,19 @@ fn card_terminal_error() {
 }
 
 #[test]
-fn card_choice_persists() {
-    let mut app = test_app();
-    let (key, _) = open_drawing_card(&mut app);
-    app.adopt_drawing_status(wall_proto::drawing::Status {
-        key: key.clone(),
-        active_key: key.clone(),
-        pack: wall_proto::drawing::PackState::Available,
-        phase: wall_proto::drawing::Phase::Preparing,
-        ..Default::default()
-    });
-    let mut deck_config = Config::from_data(app.config.root().clone());
-    deck_config.config_path = app.config.config_path.clone();
-    deck_config.save_key(
-        &format!("{}.{}", skwd_config::keys::drawing::ROOT, skwd_config::keys::drawing::WALLPAPERS),
-        json!({key.clone(): true}),
-    );
-    app.adopt_drawing_status(wall_proto::drawing::Status {
-        key: key.clone(),
-        active_key: key.clone(),
-        pack: wall_proto::drawing::PackState::Available,
-        phase: wall_proto::drawing::Phase::Ready,
-        enabled: true,
-        prepared: true,
-        ..Default::default()
-    });
-    app.config.save_key(skwd_config::keys::drawing::DURATION_MS, json!(7000));
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
-    assert_eq!(saved["drawing"]["wallpapers"][&key], true);
-    assert_eq!(saved["drawing"]["durationMs"], 7000);
-}
-
-#[test]
-fn drawing_animated_cards() {
+fn animated_cards_choose() {
     for (name, kind, key) in [
         ("clip.mp4", "video", "video:clip.mp4"),
         ("scene", "we", "we:42"),
         ("we-video.mp4", "video", "we:43"),
     ] {
         let mut app = test_app();
-        seed(&mut app, &[drawing_wall(name, kind, key)]);
-        app.scene.viewport = (800.0, 600.0);
-        app.scene.set_visible(true);
-        let _ = update(&mut app, Message::KeyFlip);
-        let now = Instant::now();
-        for frame_no in 0..=80 {
-            frame(&mut app, now + Duration::from_millis(frame_no * 16), 800.0, 600.0);
-        }
-        assert!(app.scene.render.back.as_ref().is_some_and(|panel| panel.drawing.is_some()));
-        assert_eq!(app.flipped_drawing_key(), Some(key));
-        app.adopt_drawing_status(wall_proto::drawing::Status {
-            key: key.into(),
-            pack: wall_proto::drawing::PackState::Available,
-            prepared: true,
-            ..Default::default()
-        });
-        frame(&mut app, Instant::now() + Duration::from_secs(2), 800.0, 600.0);
-        let panel = app.scene.render.back.as_ref().unwrap();
-        let layout = crate::frontend::ui::back_layout(panel);
-        let action =
-            crate::frontend::ui::back_bounds(panel, &layout, layout.actions.drawing.unwrap());
-        drain_calls(&app);
-        let _ = update(
-            &mut app,
-            Message::Click(
-                action.0 + action.2 * 0.5,
-                action.1 + action.3 * 0.5,
-                crate::domain::input::MouseButton::Left,
-            ),
-        );
-        assert!(drain_calls(&app).iter().any(|(method, params)| {
-            method == wall_proto::rpc::DRAWING_SET_ENABLED
-                && params["key"] == key
-                && params["enabled"] == true
-        }));
+        let (opened, point) = open_card(&mut app, drawing_wall(name, kind, key));
+        assert_eq!(opened, key);
+        planned(&mut app, key, None);
+        click(&mut app, point);
+        assert!(app.panels.transition_chooser.is_some());
     }
-}
-
-#[test]
-fn drawing_requires_preparation() {
-    use crate::frontend::settings::SettingsMsg;
-
-    let mut app = test_app();
-    let _ = update(
-        &mut app,
-        Message::Settings(SettingsMsg::Toggle(skwd_config::keys::drawing::ENABLED.into(), true)),
-    );
-    assert!(!app.config.flag_default_config(skwd_config::keys::drawing::ENABLED));
-    assert!(drain_calls(&app).is_empty());
 }
 
 #[test]
@@ -321,6 +509,20 @@ fn drawing_resumes_active_key() {
     assert!(calls.iter().any(|(method, params)| {
         method == wall_proto::rpc::DRAWING_RESUME && params["key"] == "static:active"
     }));
+}
+
+#[test]
+fn drawing_resumes_library_run() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+
+    let mut app = test_app();
+    app.daemon.drawing = Some(wall_proto::drawing::Status {
+        phase: wall_proto::drawing::Phase::Paused,
+        ..Default::default()
+    });
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ResumeDrawing)));
+    let calls = drain_calls(&app);
+    assert!(calls.iter().any(|(method, _)| method == wall_proto::rpc::DRAWING_RESUME));
 }
 
 #[test]
@@ -347,20 +549,42 @@ fn drawing_preview_shows_desktop() {
 }
 
 #[test]
-fn drawing_picker_restores() {
+fn chooser_cancel_keeps_library() {
+    use crate::contracts::settings::FolderKind::{Excluded, Source};
     use crate::frontend::settings::{ActionId, SettingsMsg};
 
-    let mut app = test_app();
-    app.runtime_state.overlay = Some(iced::window::Id::unique());
-    app.panels.settings.open = true;
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ChooseDrawingPack)));
-    assert!(app.runtime_state.stashed);
-    assert!(app.panels.settings.folder_picking);
+    let profile = "temporary";
+    for result in [Ok(None), Err(String::from("chooser failed"))] {
+        for (action, response) in [
+            (
+                ActionId::ChooseFolder(Source, None),
+                Message::FolderChosen(Source, None, result.clone()),
+            ),
+            (
+                ActionId::ChooseFolder(Excluded, None),
+                Message::FolderChosen(Excluded, None, result.clone()),
+            ),
+            (ActionId::ChooseDrawingPack, Message::DrawingPackChosen(result.clone())),
+            (ActionId::ChooseLighterPack, Message::DrawingPackChosen(result)),
+        ] {
+            let mut app = test_app();
+            app.runtime_state.overlay = Some(iced::window::Id::unique());
+            app.panels.settings.open = true;
+            app.library_session.profile_override = Some(profile.to_owned());
+            app.library_session.filters.reveal = true;
 
-    let _ = update(&mut app, Message::DrawingPackChosen(Ok(None)));
-    assert!(!app.runtime_state.stashed);
-    assert!(!app.panels.settings.folder_picking);
-    assert!(app.panels.settings.open);
+            let _ = update(&mut app, Message::Settings(SettingsMsg::Run(action)));
+            assert!(app.runtime_state.stashed);
+            assert!(app.panels.settings.file_picking);
+
+            let _ = update(&mut app, response);
+            assert!(!app.runtime_state.stashed);
+            assert!(!app.panels.settings.file_picking);
+            assert!(app.panels.settings.open);
+            assert_eq!(app.library_session.profile_override.as_deref(), Some(profile));
+            assert!(app.library_session.filters.reveal);
+        }
+    }
 }
 
 #[test]
@@ -512,7 +736,7 @@ fn lockscreen_waits_for_daemon() {
     assert_eq!(changes[0].1, json!({"target":"hyprlock","enabled":true}));
     assert!(!app.config.flag_default_config(keys::HYPRLOCK));
     std::fs::write(
-        &app.config.config_path,
+        &app.config.path,
         serde_json::to_vec(&json!({"lockScreens":{"mode":"follow","hyprlock":true}})).unwrap(),
     )
     .unwrap();
@@ -571,7 +795,7 @@ fn source_keeps_targets_disabled() {
         }
         assert!(app.config.str_path(keys::SDDM_IMAGE).is_empty());
         let saved: Value =
-            serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
         assert_eq!(saved["lockScreens"]["mode"], mode);
         assert_eq!(saved["lockScreens"]["hyprlock"], false);
         assert!(
@@ -750,7 +974,7 @@ fn folder_choices_persist() {
             [json!("/walls/edited"), json!("/walls/city")]
         );
         let saved: Value =
-            serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
         let setting = kind.key().split('.').next_back().unwrap();
         assert_eq!(saved["library"][setting], json!(["/walls/edited", "/walls/city"]));
         for _ in 0..2 {
@@ -795,7 +1019,7 @@ fn draft_folders_persist() {
         app.config.set_key(kind.key(), json!(["/existing"]));
         add_draft(&mut app, kind, "  /added ");
         let saved: Value =
-            serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
         assert_eq!(skwd_config::get(&saved, kind.key()).unwrap(), &json!(["/existing", "/added"]));
         assert!(!app.panels.settings.folder_drafts.contains_key(kind.key()));
     }
@@ -874,6 +1098,102 @@ fn removed_folder_undoes() {
 }
 
 #[test]
+fn smb_choice_survives_undo() {
+    use crate::contracts::settings::FolderKind;
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.config.save_key(FolderKind::Source.key(), json!(["/share", "/local"]));
+    let toggle = ActionId::ToggleSmbFolder(0);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(toggle.clone())));
+    assert_eq!(app.config.array_values(key), [json!("/share")]);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(toggle)));
+    assert!(app.config.array_values(key).is_empty());
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ToggleSmbFolder(0))));
+    let _ = update(
+        &mut app,
+        Message::Settings(SettingsMsg::Run(ActionId::RemoveFolder(FolderKind::Source, 0))),
+    );
+    assert!(app.config.array_values(key).is_empty());
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::UndoFolderRemove)));
+    assert_eq!(app.config.array_values(key), [json!("/share")]);
+}
+
+#[test]
+fn smb_choice_follows_path() {
+    use crate::contracts::settings::FolderKind;
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.config.save_key(FolderKind::Source.key(), json!(["/share"]));
+    app.config.save_key(key, json!(["/share"]));
+    let _ = update(
+        &mut app,
+        Message::FolderChosen(FolderKind::Source, Some(0), Ok(Some("/share/".into()))),
+    );
+    assert_eq!(app.config.array_values(key), [json!("/share")]);
+    let _ = update(
+        &mut app,
+        Message::FolderChosen(FolderKind::Source, Some(0), Ok(Some("/local".into()))),
+    );
+    assert!(app.config.array_values(key).is_empty());
+}
+
+#[test]
+fn smb_choice_commits_edit() {
+    use crate::frontend::settings::SettingsMsg;
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.panels.settings.open = true;
+    app.config.save_key(key, json!(["/old"]));
+    edit_source(&mut app, "/local");
+    assert_eq!(app.config.array_values(key), [json!("/old")]);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
+    assert!(app.config.array_values(key).is_empty());
+}
+
+#[test]
+fn smb_toggle_commits_path() {
+    use crate::contracts::settings::FolderKind;
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.panels.settings.open = true;
+    app.config.save_key(key, json!(["/old"]));
+    edit_source(&mut app, "/share");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ToggleSmbFolder(0))));
+    assert!(app.panels.settings.open);
+    assert!(app.panels.settings.edit.is_none());
+    assert!(app.panels.settings.input_edit.is_none());
+    assert_eq!(app.config.array_values(FolderKind::Source.key()), [json!("/share")]);
+    assert_eq!(app.config.array_values(key), [json!("/share")]);
+}
+
+#[test]
+fn smb_keeps_legacy_paths() {
+    use crate::contracts::settings::FolderKind;
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.config.set_key(skwd_config::keys::paths::WALLPAPER, json!("/old/images"));
+    app.config.set_key(skwd_config::keys::paths::VIDEO_WALLPAPER, json!("/old/videos"));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ToggleSmbFolder(0))));
+    assert_eq!(app.config.array_values(key), [json!("/old/images")]);
+    assert!(skwd_config::get(app.config.root(), FolderKind::Source.key()).is_none());
+}
+
+#[test]
+fn smb_keeps_same_path() {
+    use crate::frontend::settings::SettingsMsg;
+    let mut app = test_app();
+    let key = skwd_config::keys::library::SMB_FOLDERS;
+    app.panels.settings.open = true;
+    app.config.save_key(key, json!(["/old"]));
+    edit_source(&mut app, "/old/");
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
+    assert_eq!(app.config.array_values(key), [json!("/old")]);
+}
+
+#[test]
 fn undo_commits_open_edit() {
     use crate::contracts::settings::FolderKind;
     use crate::frontend::settings::{ActionId, SettingsKey, SettingsMsg};
@@ -929,6 +1249,20 @@ fn resolved_folder_normalizes() {
 }
 
 #[test]
+fn home_folder_shortens() {
+    use crate::app::settings_source::home_folder;
+    for (file, shown) in [
+        ("/home/me/wallpaper/a.jpg", Some("~/wallpaper")),
+        ("/home/me/a.jpg", Some("~")),
+        ("/home/meadow/a.jpg", Some("/home/meadow")),
+        ("/walls/a.jpg", Some("/walls")),
+        ("a.jpg", None),
+    ] {
+        assert_eq!(home_folder(file, "/home/me").as_deref(), shown, "{file}");
+    }
+}
+
+#[test]
 fn section_change_drops_undo() {
     use crate::contracts::settings::FolderKind;
     use crate::frontend::settings::{ActionId, SettingsMsg};
@@ -937,7 +1271,7 @@ fn section_change_drops_undo() {
     let remove = ActionId::RemoveFolder(FolderKind::Source, 0);
     let _ = update(&mut app, Message::Settings(SettingsMsg::Run(remove)));
     assert!(app.panels.settings.folder_undo.is_some());
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(2)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(1)));
     assert!(app.panels.settings.folder_undo.is_none());
 }
 
@@ -1057,7 +1391,7 @@ fn roots_reload_menu() {
     let _ = update(&mut app, Message::SetFolder(String::new()));
     assert_eq!(filtered_names(&app), ["root.png", "/other/new.png"]);
     std::fs::write(
-        &app.config.config_path,
+        &app.config.path,
         json!({"library": {
             "folders": ["/other/../other"]
         }})
@@ -1069,7 +1403,7 @@ fn roots_reload_menu() {
     assert_eq!(filtered_names(&app), ["root.png", "/other/new.png"]);
     assert_eq!(app.library_session.folder_options, ["*", "/other"]);
     std::fs::write(
-        &app.config.config_path,
+        &app.config.path,
         json!({"library": {
             "folders": ["/wp"]
         }})
@@ -1086,11 +1420,8 @@ fn empty_roots_reload() {
     app.library_session.filters.folder = "/wp/pending".into();
     app.rebuild_folder_options();
     assert_eq!(app.library_session.filters.folder, "/wp/pending");
-    std::fs::write(
-        &app.config.config_path,
-        json!({"library": {"folders": ["/other"]}}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(&app.config.path, json!({"library": {"folders": ["/other"]}}).to_string())
+        .unwrap();
     assert!(app.adopt_external_config());
     assert_eq!(app.library_session.folder_options, ["*", "/other"]);
     assert_eq!(app.library_session.filters.folder, "*");
@@ -1105,7 +1436,6 @@ fn empty_default_shows_all() {
         &app.config,
         &[],
         &app.library_session.folder_options,
-        "",
         &[],
     );
     assert!(cards.iter().flat_map(|(_, rows)| rows).any(|row| matches!(
@@ -1293,7 +1623,7 @@ fn matugen_enable_saves_the_generator_before_retheme_and_announces_the_switch() 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.json");
         let mut config = Config::from_data(initial);
-        config.config_path.clone_from(&path);
+        config.path.clone_from(&path);
         config.set_key(keys::matugen::DEFAULT_CONFIG, json!("/existing/config.toml"));
         config.persist();
         let before = config.root().clone();
@@ -1338,10 +1668,12 @@ fn disabling_matugen_uses_iris_and_preserves_the_external_command() {
     use crate::frontend::settings::SettingsMsg;
     use skwd_config::keys;
 
-    let mut app = App::with_config(Config::from_data(json!({
+    let config = Config::from_data(json!({
         "theme": {"policy": "wallpaper", "authority": "skwd", "engine": "matugen"},
         "defaultMatugenConfig": "/existing/config.toml", "externalMatugenCommand": "custom %path%"
-    })));
+    }));
+    let mut app =
+        App::with_config_using(config, |_| crate::infrastructure::ipc::DaemonClient::recording());
     let _ = update(
         &mut app,
         Message::Settings(SettingsMsg::Toggle(keys::features::MATUGEN.into(), false)),
@@ -1393,7 +1725,7 @@ fn noctalia_mode_persists_before_retheme() {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.json");
     let mut config = Config::from_data(json!({"noctalia": {"themeMode": "follow"}}));
-    config.config_path.clone_from(&config_path);
+    config.path.clone_from(&config_path);
     config.persist();
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed_at_call = std::sync::Arc::clone(&observed);
@@ -1430,7 +1762,7 @@ fn settings_reload_sees_persisted() {
             "videoWallpaper": "/vids"
         }
     }));
-    config.config_path.clone_from(&config_path);
+    config.path.clone_from(&config_path);
     config.persist();
 
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1481,7 +1813,10 @@ fn imported_pack_registered() {
         app.config.str_path(skwd_config::keys::semantic::MANIFEST),
         "/models/preferred/semantic-pack.json"
     );
-    assert!(app.panels.settings.semantic_import_status.contains("600 MiB"));
+    let crate::contracts::settings::ModelTask::Done(done) = &app.panels.settings.model_task else {
+        panic!("done")
+    };
+    assert!(done.contains("600 MiB"));
 }
 
 #[test]
@@ -1591,7 +1926,7 @@ fn schedule_rule_toggle_keeps_rule() {
 #[test]
 fn settings_toggle_persists() {
     let mut app = test_app();
-    let cfg_path = app.config.config_path.clone();
+    let cfg_path = app.config.path.clone();
     let _ = update(&mut app, Message::ToggleSettings);
     assert!(app.panels.settings.open);
     let calls = drain_calls(&app);
@@ -1642,6 +1977,13 @@ fn workshop_settings_reload_boundary() {
     assert!(!drain_calls(&app).iter().any(|(method, _)| method == "wall.reload_we"));
     let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
     assert!(drain_calls(&app).iter().any(|(method, _)| method == "wall.reload_we"));
+
+    for key in
+        [skwd_config::keys::we_render::SCENE_CLIPS, skwd_config::keys::we_render::CLIP_THUMBNAILS]
+    {
+        let _ = update(&mut app, Message::Settings(SettingsMsg::Toggle(key.into(), true)));
+        assert!(!drain_calls(&app).iter().any(|(method, _)| method == "wall.reload_we"), "{key}");
+    }
 }
 
 #[test]
@@ -1847,7 +2189,7 @@ fn weather_review_menu_opens() {
 fn source_flip_loads_catalog() {
     let mut app = test_app();
     app.config.persist();
-    let path = app.config.config_path.clone();
+    let path = app.config.path.clone();
     drain_calls(&app);
 
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1908,8 +2250,7 @@ fn weather_review_saves_members() {
         crate::app::update::weather_review::visible_keys(&app),
         ["static:missing.png", "static:a.png"]
     );
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(
         skwd_config::get(&saved, weather::APPROVED_RAINY).unwrap(),
         &json!(["static:missing.png", "static:a.png"])
@@ -2054,15 +2395,13 @@ fn settings_invalidation_no_reentry() {
     app.scene.viewport = (1280.0, 720.0);
     app.theme.fade_t.run(0.0, 1.0);
 
-    app.invalidate_settings();
-
     assert!(app.runtime_state.last_tick.is_none());
 }
 
 #[test]
 fn overlay_flushes_pending_edits() {
     let mut app = test_app();
-    let cfg_path = app.config.config_path.clone();
+    let cfg_path = app.config.path.clone();
     let _ = update(&mut app, Message::ToggleSettings);
     let _ = update(
         &mut app,
@@ -2085,7 +2424,7 @@ fn settings_preview_tracks_latest_selection() {
     let mut app = test_app();
     seed(&mut app, &[wall("first.png", "static", 1, 0), wall("second.png", "static", 2, 0)]);
 
-    let first = app.selected_settings_preview_path().to_string();
+    let first = app.settings_preview_path().to_string();
     assert_eq!(first, "/thumbs/first.png.png");
     let _ = app.sync_settings_preview();
     assert!(app.panels.settings.preview_in_flight_path.is_empty());
@@ -2094,7 +2433,7 @@ fn settings_preview_tracks_latest_selection() {
     assert_eq!(app.panels.settings.preview_in_flight_path, first);
 
     app.scene.set_current(1, app.library_session.filtered.len());
-    let second = app.selected_settings_preview_path().to_string();
+    let second = app.settings_preview_path().to_string();
     let _ = app.sync_settings_preview();
     assert_eq!(app.panels.settings.preview_desired_path, second);
     assert_eq!(app.panels.settings.preview_in_flight_path, first);
@@ -2116,13 +2455,13 @@ fn settings_preview_tracks_latest_selection() {
 fn settings_preview_uses_bounded_thumbnail() {
     let mut app = test_app();
     seed(&mut app, &[wall("large.png", "static", 1, 0)]);
-    let original = app.config.config_path.parent().unwrap().join("large-original.png");
+    let original = app.config.path.parent().unwrap().join("large-original.png");
     std::fs::write(&original, b"full-resolution-placeholder").unwrap();
     edit_catalog(&mut app, |catalog| {
         catalog.items[0].path = original.to_string_lossy().into_owned();
     });
 
-    assert_eq!(app.selected_settings_preview_path(), "/thumbs/large.png.png");
+    assert_eq!(app.settings_preview_path(), "/thumbs/large.png.png");
 }
 
 #[test]
@@ -2132,7 +2471,7 @@ fn settings_preview_missing_video_fallback() {
     video["preview"] = json!("/definitely/missing/skwd-preview.webp");
     seed(&mut app, &[video]);
 
-    assert_eq!(app.selected_settings_preview_path(), "/thumbs/clip.mp4.png");
+    assert_eq!(app.settings_preview_path(), "/thumbs/clip.mp4.png");
 }
 
 #[test]
@@ -2199,56 +2538,6 @@ fn placement_can_return_to_the_visible_global_value() {
 }
 
 #[test]
-fn layout_studio_inset_while_live() {
-    use crate::frontend::settings::SettingsMsg;
-
-    let mut app = test_app();
-    let mut now = Instant::now();
-    app.scene.viewport = (1280.0, 720.0);
-    let _ = update(&mut app, Message::ToggleSettings);
-    assert!(app.panels.settings.open);
-    assert_eq!(app.panels.settings.tab, "layout");
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-    assert!(app.panels.settings.layout_studio);
-    assert!(app.panels.settings.inset_target > 0.0);
-    assert!(!app.scene.hidden());
-
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(4)));
-    assert!(!app.panels.settings.layout_studio);
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-    assert_eq!(app.panels.settings.section, 4);
-    assert_eq!(app.panels.settings.control_page, 0);
-
-    tick_frames(&mut app, &mut now, 60);
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
-    assert_eq!(app.panels.settings.tab, "layout");
-    assert_eq!(app.panels.settings.section, 4);
-    assert_eq!(app.panels.settings.control_page, 0);
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("library")));
-    assert_eq!(app.panels.settings.tab, "library");
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-    assert_eq!(app.panels.settings.section_anim.x, 0.0);
-
-    tick_frames(&mut app, &mut now, 60);
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("transitions")));
-    assert_eq!(app.panels.settings.tab, "wallpapers");
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-    assert_eq!(app.panels.settings.section_anim.x, 0.0);
-
-    tick_frames(&mut app, &mut now, 60);
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
-    assert_eq!(app.panels.settings.tab, "layout");
-    assert_eq!(app.panels.settings.open_section, None, "places reopen collapsed");
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-}
-
-#[test]
 fn stack_bars_toggle_only_reveal() {
     use crate::frontend::settings::SettingsMsg;
 
@@ -2267,31 +2556,6 @@ fn stack_bars_toggle_only_reveal() {
     let reveal = app.panels.settings.bar_reveals.get(&id).expect("closing bar reveal");
     assert_eq!(reveal.target, 0.0);
     assert_eq!(app.config.str_path(key), before);
-}
-
-#[test]
-fn layout_studio_returns_to_settings() {
-    use crate::frontend::settings::{SettingsFocus, SettingsMsg};
-
-    let mut app = test_app();
-    app.scene.viewport = (1280.0, 720.0);
-    let _ = update(&mut app, Message::ToggleSettings);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-    assert!(app.panels.settings.inset_target > 0.0);
-    assert!(!app.scene.hidden());
-
-    let _ = update(&mut app, Message::Settings(SettingsMsg::LeaveLayoutStudio));
-
-    assert!(app.panels.settings.open);
-    assert_eq!(app.panels.settings.tab, "layout");
-    assert_eq!(app.panels.settings.section, 0);
-    assert!(!app.panels.settings.layout_studio);
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-    let mut now = Instant::now();
-    tick_frames(&mut app, &mut now, 60);
-    assert!(app.scene.hidden());
 }
 
 #[test]
@@ -2388,7 +2652,7 @@ fn workbench_mouse_tab_owns_focus() {
     let _ =
         update(&mut app, Message::Settings(SettingsMsg::SelectTab(String::from("performance"))));
 
-    assert_eq!(app.panels.settings.tab, "system");
+    assert_eq!(app.panels.settings.tab, "system-performance");
     assert_eq!(app.panels.settings.focus, SettingsFocus::Index);
 }
 
@@ -2407,7 +2671,7 @@ fn workbench_tab_leaves_search() {
     );
 
     assert!(!app.panels.settings.search_open);
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Strip);
+    assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
 }
 
 #[test]
@@ -2416,7 +2680,7 @@ fn workbench_tab_cycles_focus() {
 
     let mut app = test_app();
     let _ = update(&mut app, Message::ToggleSettings);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(1)));
     assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
 
     let tab = |app: &mut App, backwards| {
@@ -2434,11 +2698,7 @@ fn workbench_tab_cycles_focus() {
     tab(&mut app, true);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
     tab(&mut app, true);
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Strip);
-    tab(&mut app, true);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Index);
-    tab(&mut app, false);
-    assert_eq!(app.panels.settings.focus, SettingsFocus::Strip);
     tab(&mut app, false);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
 }
@@ -2451,11 +2711,12 @@ fn workbench_ctrl_tab_cycles_pages() {
     let mut now = Instant::now();
     let _ = update(&mut app, Message::ToggleSettings);
     let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
+    tick_frames(&mut app, &mut now, 60);
     let _ = update(
         &mut app,
         Message::Settings(SettingsMsg::Key(SettingsKey::CategoryNext { backwards: false })),
     );
-    assert_eq!(app.panels.settings.tab, "bar");
+    assert_eq!(app.panels.settings.tab, "picker-find-by-description");
     assert_eq!(app.panels.settings.focus, SettingsFocus::Index);
 
     tick_frames(&mut app, &mut now, 60);
@@ -2463,7 +2724,7 @@ fn workbench_ctrl_tab_cycles_pages() {
         &mut app,
         Message::Settings(SettingsMsg::Key(SettingsKey::CategoryNext { backwards: true })),
     );
-    assert_eq!(app.panels.settings.tab, "layout");
+    assert_eq!(app.panels.settings.tab, "picker-behaviour");
 }
 
 #[test]
@@ -2473,11 +2734,11 @@ fn tab_walks_speed_rows() {
     let mut app = test_app();
     let mut now = Instant::now();
     let _ = update(&mut app, Message::ToggleSettings);
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
+    let _ = update(&mut app, Message::SetSettingsTab(String::from("performance")));
     tick_frames(&mut app, &mut now, 60);
-    let section = open_section(&mut app, "Opening and motion");
+    let section = open_section(&mut app, "Picker");
     tick_frames(&mut app, &mut now, 60);
-    let fast = skwd_config::keys::motion::FAST_MS;
+    let fast = skwd_config::keys::general::MAX_FPS;
     let row = section.rows().position(|row| row.control.path() == Some(fast)).expect("fast");
     app.panels.settings.focus = SettingsFocus::Controls;
     app.panels.settings.focused_control = row;
@@ -2508,14 +2769,14 @@ fn settings_search_opens_canonical_control() {
         .settings
         .search_results
         .iter()
-        .find(|result| result.tab == "system")
+        .find(|result| result.tab.starts_with("system-"))
         .cloned()
         .expect("app search result");
     let _ = update(
         &mut app,
         Message::Settings(SettingsMsg::OpenSearchResult(result.tab, result.section, result.row)),
     );
-    assert_eq!(app.panels.settings.tab, "system");
+    assert!(app.panels.settings.tab.starts_with("system-"));
     assert_eq!(app.panels.settings.section, result.section);
     assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
     assert!(!app.panels.settings.search_open);
@@ -2538,7 +2799,7 @@ fn settings_search_inline_keybind() {
         .settings
         .search_results
         .iter()
-        .find(|result| result.tab == "keybinds" && result.title == "Toggle playlists")
+        .find(|result| result.tab == "keybinds-all-keys" && result.title == "Toggle playlists")
         .cloned()
         .expect("shortcut search result");
 
@@ -2547,7 +2808,7 @@ fn settings_search_inline_keybind() {
         Message::Settings(SettingsMsg::OpenSearchResult(result.tab, result.section, result.row)),
     );
 
-    assert_eq!(app.panels.settings.tab, "keybinds");
+    assert_eq!(app.panels.settings.tab, "keybinds-all-keys");
     assert_eq!(app.panels.settings.section, result.section);
     assert!(app.panels.settings.bar_reveals.is_empty());
     assert_eq!(app.panels.settings.focus, SettingsFocus::Controls);
@@ -2562,7 +2823,7 @@ fn workbench_keyboard_skips_control_segments() {
     let _ = update(&mut app, Message::ToggleSettings);
     let _ = update(&mut app, Message::SetSettingsTab(String::from("keybinds")));
     tick_frames(&mut app, &mut now, 60);
-    let section = open_section(&mut app, "Controls");
+    let section = open_section(&mut app, "Every action");
     tick_frames(&mut app, &mut now, 60);
     let _ = update(
         &mut app,
@@ -2588,20 +2849,14 @@ fn workbench_enter_commits_escape_restores() {
     app.scene.viewport = (1536.0, 960.0);
     let _ = update(&mut app, Message::ToggleSettings);
     let mut now = Instant::now();
-    let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
+    let _ = update(&mut app, Message::SetSettingsTab(String::from("performance")));
     tick_frames(&mut app, &mut now, 60);
-    let _ = open_section(&mut app, "Opening and motion");
+    let section = open_section(&mut app, "Picker");
     tick_frames(&mut app, &mut now, 60);
-    let _ = update(
-        &mut app,
-        Message::Settings(SettingsMsg::Key(SettingsKey::FocusNext { backwards: false })),
-    );
-    let _ = update(
-        &mut app,
-        Message::Settings(SettingsMsg::Key(SettingsKey::FocusNext { backwards: false })),
-    );
-
-    let key = skwd_config::keys::general::UI_SCALE;
+    let key = skwd_config::keys::general::MAX_FPS;
+    let row = section.rows().position(|row| row.control.path() == Some(key)).expect("fps");
+    app.panels.settings.focus = crate::frontend::settings::SettingsFocus::Controls;
+    app.panels.settings.focused_control = row;
     let original = app.config.num_path(key);
     let original_input = app.panels.settings.inputs.get(key).cloned().unwrap();
 
@@ -2609,9 +2864,9 @@ fn workbench_enter_commits_escape_restores() {
     assert!(app.panels.settings.input_edit.is_some());
     let _ = update(
         &mut app,
-        Message::Settings(SettingsMsg::Input(key.to_string(), String::from("1.75"))),
+        Message::Settings(SettingsMsg::Input(key.to_string(), String::from("75"))),
     );
-    assert_eq!(app.config.num_path(key), 1.75);
+    assert_eq!(app.config.num_path(key), 75.0);
 
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Cancel)));
     assert!(app.panels.settings.input_edit.is_none());
@@ -2621,11 +2876,11 @@ fn workbench_enter_commits_escape_restores() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
     let _ = update(
         &mut app,
-        Message::Settings(SettingsMsg::Input(key.to_string(), String::from("1.65"))),
+        Message::Settings(SettingsMsg::Input(key.to_string(), String::from("65"))),
     );
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
     assert!(app.panels.settings.input_edit.is_none());
-    assert_eq!(app.config.num_path(key), 1.65);
+    assert_eq!(app.config.num_path(key), 65.0);
 }
 
 #[test]
@@ -2638,7 +2893,7 @@ fn workbench_escape_leaves_choice() {
     let mut now = Instant::now();
     let _ = update(&mut app, Message::SetSettingsTab(String::from("picker")));
     tick_frames(&mut app, &mut now, 60);
-    let _ = open_section(&mut app, "Opening and motion");
+    let _ = open_section(&mut app, "Opening");
     tick_frames(&mut app, &mut now, 60);
     let _ = update(
         &mut app,
@@ -2657,7 +2912,7 @@ fn workbench_escape_leaves_choice() {
 
 #[test]
 fn sync_library_search_join() {
-    let numeric = crate::domain::library::search::NumericQuery::default();
+    let numeric = crate::domain::library::search::FieldQuery::default();
     assert_eq!(super::sync_library_search(&[], &numeric), "");
     assert_eq!(super::sync_library_search(&[String::from("sunset")], &numeric), "sunset ");
     assert_eq!(
@@ -2668,56 +2923,11 @@ fn sync_library_search_join() {
 
 #[test]
 fn sync_library_search_keeps_numeric_predicates() {
-    let numeric = crate::domain::library::search::parse_numeric_query("width:>=1920 duration:<30s");
+    let numeric = crate::domain::library::search::parse_field_query("width:>=1920 duration:<30s");
     assert_eq!(
         super::sync_library_search(&[String::from("sunset")], &numeric),
         "sunset width:>=1920 duration:<30s "
     );
-}
-
-#[test]
-fn layout_studio_releases_preview() {
-    use crate::frontend::settings::SettingsMsg;
-
-    let mut app = test_app();
-    seed(&mut app, &[wall("first.png", "static", 1, 0)]);
-    let _ = update(&mut app, Message::ToggleSettings);
-    let first = app.panels.settings.preview_in_flight_path.clone();
-    assert!(!first.is_empty());
-    app.finish_settings_preview(&first, None);
-
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-
-    assert!(app.panels.settings.preview_desired_path.is_empty());
-    assert!(app.panels.settings.preview_in_flight_path.is_empty());
-    assert!(app.panels.settings.preview_allocated_path.is_empty());
-    assert!(app.panels.settings.preview_allocation.is_none());
-
-    let _ = update(&mut app, Message::Settings(SettingsMsg::LeaveLayoutStudio));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    assert_eq!(app.panels.settings.preview_in_flight_path, first);
-}
-
-#[test]
-fn hard_overlay_releases_inset() {
-    use crate::frontend::settings::SettingsMsg;
-
-    let mut app = test_app();
-    app.scene.viewport = (1280.0, 720.0);
-    let _ = update(&mut app, Message::ToggleSettings);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::ToggleSection(0)));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::EnterLayoutStudio));
-    assert!(app.panels.settings.inset_target > 0.0);
-
-    app.input.help_open = true;
-    let _ = update(&mut app, Message::Noop);
-    assert!(app.picker_obscured());
-    assert_eq!(app.panels.settings.inset_target, 0.0);
-
-    app.input.help_open = false;
-    let _ = update(&mut app, Message::Noop);
-    assert!(app.panels.settings.inset_target > 0.0);
 }
 
 #[test]
@@ -2729,7 +2939,7 @@ fn shell_follow_switches_preserve_driver_and_persist_before_retheme() {
         let mut config = Config::from_data(json!({"theme": {
             "authority": authority, "targets": ["caelestia"], "policy": "wallpaper"
         }}));
-        config.config_path.clone_from(&config_path);
+        config.path.clone_from(&config_path);
         config.persist();
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed_at_call = std::sync::Arc::clone(&observed);
@@ -2898,8 +3108,13 @@ fn failed_model_deletion_keeps_registration_and_reports_the_error() {
         ),
     );
     assert_eq!(app.config.array_len(skwd_config::keys::semantic::MODELS), 1);
-    assert!(app.panels.settings.semantic_import_status.contains("permission denied"));
-    assert!(!app.panels.settings.semantic_importing);
+    assert_eq!(
+        app.panels.settings.model_task,
+        crate::contracts::settings::ModelTask::Failed(
+            crate::contracts::settings::ModelWork::Delete,
+            "permission denied".into()
+        )
+    );
 }
 
 #[test]
@@ -2972,7 +3187,7 @@ fn drawing_colour_commits() {
     let path = skwd_config::keys::drawing::INK_COLOR;
     let mut app = test_app();
     let saved = |app: &App| {
-        std::fs::read(&app.config.config_path)
+        std::fs::read(&app.config.path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .unwrap_or_default()
@@ -3016,8 +3231,7 @@ fn wallpaper_background_retains_color_and_monitor_inheritance() {
         Message::Settings(SettingsMsg::BackgroundMode("DP-1".into(), "color".into())),
     );
     assert_eq!(BackgroundControl::new(&app.config, "DP-1").color, "#cc8844");
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap();
     assert_eq!(saved["display"]["backgroundColors"]["DP-1"], "#cc8844");
 }
 
@@ -3131,7 +3345,7 @@ fn app_profile_persists() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let mut app = test_app();
-        app.config.config_path = directory.path().join("config.json");
+        app.config.path = directory.path().join("config.json");
         app.config.set_key("integrations", json!([{"name": "custom", "enabled": enabled}]));
         app.daemon.app_themes = Some(crate::contracts::daemon::AppThemesResult {
             apps: vec![crate::contracts::daemon::AppThemeStatus {
@@ -3147,6 +3361,10 @@ fn app_profile_persists() {
                 can_enable: !enabled,
                 can_disable: enabled,
                 can_adopt: false,
+                confirmation: None,
+                conflicting_output: None,
+                review_matches: Vec::new(),
+                review_scheme: None,
                 template_path: String::new(),
                 customized: false,
                 can_disconnect: enabled,
@@ -3156,7 +3374,7 @@ fn app_profile_persists() {
         drain_calls(&app);
         let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(path.into(), "nord".into())));
         let saved = Config::from_data(
-            serde_json::from_slice(&std::fs::read(&app.config.config_path).unwrap()).unwrap(),
+            serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap(),
         );
         assert_eq!(saved.str_path(path), "nord");
         let calls = drain_calls(&app);
@@ -3263,6 +3481,10 @@ fn theme_view_reuses_previews() {
                 can_enable: false,
                 can_disable: true,
                 can_adopt: false,
+                confirmation: None,
+                conflicting_output: None,
+                review_matches: Vec::new(),
+                review_scheme: None,
                 template_path: String::new(),
                 customized: false,
                 can_disconnect: true,
@@ -3276,7 +3498,7 @@ fn theme_view_reuses_previews() {
             &config,
             &[],
             &[],
-            "",
+            &crate::contracts::settings::ModelTask::Idle,
             &[],
             RuntimeStatus { app_themes: Some(&apps), ..RuntimeStatus::default() },
         );
@@ -3309,11 +3531,10 @@ fn profile_previews_refresh_reload() {
     let saved = Candidate::from_preset("nord").unwrap();
     let mut config = Config::from_data(json!({}));
     let dir = tempfile::tempdir().unwrap();
-    config.config_path = dir.path().join("config.json");
+    config.path = dir.path().join("config.json");
     let baseline = config.palette_colors();
     let themes = crate::infrastructure::theme::upsert_saved(&[], "Reloaded", &saved);
-    std::fs::write(&config.config_path, json!({"theme": {"savedThemes": themes}}).to_string())
-        .unwrap();
+    std::fs::write(&config.path, json!({"theme": {"savedThemes": themes}}).to_string()).unwrap();
     assert!(config.reload());
     assert!(config.palette_previews.get().is_none());
     assert_eq!(config.palette_colors().len(), baseline.len() + 1);
@@ -3370,6 +3591,10 @@ fn busy_profile_unchanged() {
                 can_enable: false,
                 can_disable: false,
                 can_adopt: false,
+                confirmation: None,
+                conflicting_output: None,
+                review_matches: Vec::new(),
+                review_scheme: None,
                 template_path: String::new(),
                 customized: false,
                 can_disconnect: false,
@@ -3405,6 +3630,7 @@ fn drawing_library_toggles() {
         detail: String::new(),
         eta: String::new(),
         capabilities: TaskCapabilities::default(),
+        counts: None,
     });
     let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::PrepareAllDrawings)));
     let calls = drain_calls(&app);
@@ -3434,10 +3660,11 @@ fn drawing_library_row() {
         detail: String::new(),
         eta: String::new(),
         capabilities: TaskCapabilities::default(),
+        counts: None,
     });
     let ctx = app.settings_source_ctx();
     let row = ctx
-        .place("wallpapers")
+        .place("library")
         .sections
         .into_iter()
         .flat_map(crate::frontend::settings::Section::into_rows)
@@ -3453,90 +3680,74 @@ fn drawing_library_row() {
     );
 }
 
-fn pick_scope(app: &mut App, value: &str) {
-    use crate::frontend::settings::SettingsMsg;
-    let path = crate::frontend::settings::DRAWING_SCOPE_KEY.into();
-    let _ = update(app, Message::Settings(SettingsMsg::Pick(path, value.into())));
-}
-
-#[test]
-fn library_scope_is_transient() {
-    use skwd_config::keys::drawing::{SCOPE, SCOPE_SELECTED, SCOPE_VIEW};
-
-    let mut app = test_app();
-    app.panels.settings.open = true;
-    pick_scope(&mut app, SCOPE_VIEW);
-    assert_eq!(app.config.str_path(SCOPE), SCOPE_VIEW);
-    pick_scope(&mut app, crate::frontend::settings::DRAWING_LIBRARY_SCOPE);
-    assert!(app.panels.settings.drawing_library);
-    assert_eq!(app.config.str_path(SCOPE), SCOPE_VIEW);
-    assert!(app.settings_runtime_status().drawing_job.library);
-    pick_scope(&mut app, SCOPE_SELECTED);
-    assert!(!app.panels.settings.drawing_library);
-    assert_eq!(app.config.str_path(SCOPE), SCOPE_SELECTED);
-}
-
-#[test]
-fn library_scope_reverts() {
-    use crate::frontend::settings::{ActionId, SettingsMsg};
-
-    let mut app = test_app();
-    seed(&mut app, &[static_wall("a.png", 1)]);
-    app.daemon.drawing = Some(wall_proto::drawing::Status {
-        pack: wall_proto::drawing::PackState::Available,
-        ..Default::default()
-    });
-    app.panels.settings.open = true;
-    pick_scope(&mut app, crate::frontend::settings::DRAWING_LIBRARY_SCOPE);
-    app.close_settings();
-    assert!(!app.panels.settings.drawing_library);
-    app.panels.settings.open = true;
-    pick_scope(&mut app, crate::frontend::settings::DRAWING_LIBRARY_SCOPE);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::PrepareAllDrawings)));
-    assert!(!app.panels.settings.drawing_library);
-    let calls = drain_calls(&app);
-    assert!(calls.iter().any(|(method, params)| {
-        method == wall_proto::rpc::DRAWING_PREPARE && params["library"] == json!(true)
-    }));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::PrepareDrawing)));
-    let calls = drain_calls(&app);
-    let single: Vec<_> =
-        calls.iter().filter(|(method, _)| method == wall_proto::rpc::DRAWING_PREPARE).collect();
-    assert_eq!(single.len(), 1, "{calls:?}");
-    assert_ne!(single[0].1["library"], json!(true));
-}
-
-#[test]
-fn library_job_keeps_menu() {
+fn clip_task(app: &mut App) {
     use crate::contracts::daemon::{TaskCapabilities, TaskState, TaskStatus};
-    use crate::frontend::settings::{ActionId, SettingsMsg};
 
-    let mut app = test_app();
-    app.daemon.drawing = Some(wall_proto::drawing::Status {
-        pack: wall_proto::drawing::PackState::Available,
-        ..Default::default()
-    });
-    app.panels.settings.open = true;
-    let scope = app.config.str_path(skwd_config::keys::drawing::SCOPE);
-    let job = TaskStatus {
-        id: wall_proto::drawing::TASK.into(),
+    app.daemon.tasks.update(TaskStatus {
+        id: wall_proto::scene_clip::TASK.into(),
         kind: String::new(),
         label: String::new(),
         state: TaskState::Running,
-        progress: 1,
-        total: 9,
+        progress: 2,
+        total: 5,
         detail: String::new(),
         eta: String::new(),
         capabilities: TaskCapabilities::default(),
-    };
+        counts: None,
+    });
+}
+
+#[test]
+fn live_previews_toggle() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+
+    let mut app = test_app();
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::GenerateLivePreviews)));
+    let calls = drain_calls(&app);
+    let request =
+        calls.iter().find(|(method, _)| method == wall_proto::rpc::SCENE_CLIP_PREPARE).unwrap();
+    assert_eq!(request.1["library"], json!(true));
+
+    clip_task(&mut app);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::GenerateLivePreviews)));
+    let calls = drain_calls(&app);
+    assert!(calls.iter().any(|(method, params)| method == wall_proto::rpc::TASK_CONTROL
+        && params["id"] == json!(wall_proto::scene_clip::TASK)
+        && params["action"] == json!("stop")));
+    assert!(!calls.iter().any(|(method, _)| method == wall_proto::rpc::SCENE_CLIP_PREPARE));
+}
+
+#[test]
+fn live_previews_row() {
+    use crate::frontend::settings::{ActionId, Control};
+
+    let mut app = test_app();
+    clip_task(&mut app);
+    let ctx = app.settings_source_ctx();
+    let row = ctx
+        .place("library")
+        .sections
+        .into_iter()
+        .flat_map(crate::frontend::settings::Section::into_rows)
+        .find(|row| {
+            matches!(&row.control, Control::ActionBtn { id: ActionId::GenerateLivePreviews, .. })
+        })
+        .unwrap();
+    let Control::ActionBtn { label, .. } = &row.control else { unreachable!() };
+    assert_eq!(label, crate::i18n::tr("settings-performance-capture-we-stop"));
+    assert!(row.desc.contains("2 / 5"));
+}
+
+#[test]
+fn bulk_keeps_scope() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    use skwd_config::keys::drawing::{SCOPE, SCOPE_VIEW};
+
+    let mut app = test_app();
+    app.panels.settings.open = true;
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(SCOPE.into(), SCOPE_VIEW.into())));
     let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::PrepareAllDrawings)));
-    assert!(!app.settings_runtime_status().drawing_job.library);
-    app.daemon.tasks.update(job.clone());
-    assert!(app.settings_runtime_status().drawing_job.library);
-    assert!(!app.panels.settings.drawing_library);
-    assert_eq!(app.config.str_path(skwd_config::keys::drawing::SCOPE), scope);
-    app.daemon.tasks.update(TaskStatus { state: TaskState::Completed, ..job });
-    assert!(!app.settings_runtime_status().drawing_job.library);
+    assert_eq!(app.config.str_path(SCOPE), SCOPE_VIEW);
 }
 
 fn focus_wallpaper_row(app: &mut App, section: &str, wanted: impl Fn(&Control) -> bool) {
@@ -3550,22 +3761,6 @@ fn focus_wallpaper_row(app: &mut App, section: &str, wanted: impl Fn(&Control) -
     app.panels.settings.section = index;
     app.panels.settings.focus = SettingsFocus::Controls;
     app.panels.settings.focused_control = at;
-}
-
-#[test]
-fn colour_enter_closes_edit() {
-    use crate::frontend::settings::{SettingsKey, SettingsMsg, TokenSide, token_key};
-    let mut app = test_app();
-    let path = skwd_config::keys::drawing::PAPER_COLOR;
-    focus_wallpaper_row(
-        &mut app,
-        "settings-wallpapers-drawing",
-        |control| matches!(control, Control::Colour { path: found, .. } if found == path),
-    );
-    app.panels.settings.edit = Some(7);
-    let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
-    assert_eq!(app.panels.settings.edit, None);
-    assert_eq!(app.panels.settings.pop, Some(token_key(path, 0, TokenSide::Body)));
 }
 
 #[test]
@@ -3608,4 +3803,767 @@ fn second_display_more() {
     let _ = update(&mut app, Message::Settings(SettingsMsg::Key(SettingsKey::Activate)));
     assert_eq!(app.panels.settings.pop, Some(live_key("DP-2")));
     assert!(drain_calls(&app).is_empty());
+}
+
+#[test]
+fn transfer_dialog_restores() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+
+    let mut app = test_app();
+    app.runtime_state.overlay = Some(iced::window::Id::unique());
+    app.panels.settings.open = true;
+    let profile = String::from("temporary");
+    app.library_session.profile_override = Some(profile.clone());
+    app.library_session.filters.reveal = true;
+    for (action, done) in [
+        (ActionId::ExportConfiguration, Message::ConfigurationExportChosen(Ok(None), None)),
+        (ActionId::ImportConfiguration, Message::ConfigurationChosen(Ok(None))),
+    ] {
+        let _ = update(&mut app, Message::Settings(SettingsMsg::Run(action.clone())));
+        assert!(app.runtime_state.stashed);
+        assert!(app.panels.settings.file_picking);
+
+        crate::infrastructure::handoff::take();
+        super::functions::send(&mut app, Message::Settings(SettingsMsg::Run(action)));
+        assert!(crate::infrastructure::handoff::take().is_empty());
+
+        let _ = update(&mut app, done);
+        assert!(!app.runtime_state.stashed);
+        assert!(!app.panels.settings.file_picking);
+        assert!(app.panels.settings.open);
+        assert_eq!(app.library_session.profile_override.as_ref(), Some(&profile));
+        assert!(app.library_session.filters.reveal);
+    }
+}
+
+fn imported_mode() -> Value {
+    json!({"components": {"wallpaperSelector": {"displayMode": "hex"}}})
+}
+
+fn on_disk(app: &App) -> Value {
+    serde_json::from_slice(&std::fs::read(&app.config.path).unwrap()).unwrap()
+}
+
+#[test]
+fn import_beats_stale_persist() {
+    let mut app = test_app();
+    let mode = skwd_config::keys::selector::DISPLAY_MODE;
+    let pack = std::path::PathBuf::from("look.skwdpack");
+    let _ = update(&mut app, Message::ConfigurationChosen(Ok(Some(pack.clone()))));
+    let hold = app.config.hold_writes();
+    std::fs::write(&app.config.path, imported_mode().to_string()).unwrap();
+    app.config.save_key(mode, json!("slices"));
+    let _ = update(&mut app, Message::ConfigurationImported(Ok(pack), hold));
+    assert_eq!(app.config.str_path(mode), "hex");
+    assert_eq!(skwd_config::get(&on_disk(&app), mode), Some(&json!("hex")));
+}
+
+#[test]
+fn chooser_edits_survive() {
+    let mut app = test_app();
+    let volume = skwd_config::keys::wallpaper::VOLUME;
+    app.config.save_key(volume, json!(33));
+    let pack = std::path::PathBuf::from("look.skwdpack");
+    let _ = update(&mut app, Message::ConfigurationChosen(Ok(Some(pack))));
+    assert_eq!(skwd_config::get(&on_disk(&app), volume), Some(&json!(33)));
+}
+
+#[test]
+fn import_hold_covers_helm() {
+    let mut app = test_app();
+    let volume = skwd_config::keys::wallpaper::VOLUME;
+    let pack = std::path::PathBuf::from("look.skwdpack");
+    crate::infrastructure::handoff::take();
+    let _pending = update(&mut app, Message::ConfigurationChosen(Ok(Some(pack))));
+    let handed = crate::infrastructure::handoff::take();
+    assert_eq!(handed, [crate::infrastructure::handoff::Handoff::HelmImport]);
+    let before = crate::infrastructure::config::persisted();
+    app.config.save_key(volume, json!(44));
+    assert_eq!(crate::infrastructure::config::persisted(), before);
+}
+
+#[test]
+fn import_cancel_holds_nothing() {
+    let mut app = test_app();
+    let volume = skwd_config::keys::wallpaper::VOLUME;
+    for result in [Ok(None), Err(String::from("picker"))] {
+        let _ = update(&mut app, Message::ConfigurationChosen(result));
+        let before = crate::infrastructure::config::persisted();
+        app.config.save_key(volume, json!(44));
+        assert_eq!(crate::infrastructure::config::persisted() - before, 1);
+        app.config.save_key(volume, json!(45));
+    }
+}
+
+#[test]
+fn import_error_releases() {
+    let mut app = test_app();
+    let volume = skwd_config::keys::wallpaper::VOLUME;
+    let hold = app.config.hold_writes();
+    app.config.save_key(volume, json!(44));
+    let _ = update(&mut app, Message::ConfigurationImported(Err(String::from("helm")), hold));
+    assert_eq!(skwd_config::get(&on_disk(&app), volume), Some(&json!(44)));
+    let before = crate::infrastructure::config::persisted();
+    app.config.save_key(volume, json!(45));
+    assert_eq!(crate::infrastructure::config::persisted() - before, 1);
+}
+
+fn open_wallpapers(app: &mut App, section: &str) {
+    use crate::frontend::settings::place;
+    app.panels.settings.open = true;
+    app.panels.settings.tab = crate::frontend::settings::page::WALLPAPERS_PREPARATION.to_string();
+    let sections = app.place_source().place(place::WALLPAPERS).sections;
+    assert!(sections.iter().any(|item| item.id.key == section), "section");
+    app.init_settings_inputs();
+}
+
+fn input_for(app: &App, path: &str) -> Option<String> {
+    let place = app.place_source().place(crate::frontend::settings::place::WALLPAPERS);
+    place.sections.iter().flat_map(crate::frontend::settings::Section::rows).find_map(|row| {
+        match &row.control {
+            Control::Number { key, path: found, .. } if found == path => Some(key.clone()),
+            _ => None,
+        }
+    })
+}
+
+#[test]
+fn typed_input_survives_pins() {
+    let mut app = test_app();
+    open_wallpapers(&mut app, crate::frontend::settings::TRANSITIONS_SECTION);
+    let typed = input_for(&app, skwd_config::keys::transition::PREVIEW_FPS).expect("preview rate");
+    app.panels.settings.inputs.insert(typed.clone(), String::from("12"));
+    let pinned = |pinned| wall_proto::drawing::Status { pinned, ..Default::default() };
+    app.adopt_drawing_status(pinned(2));
+    assert_eq!(app.panels.settings.inputs.get(&typed).map(String::as_str), Some("12"));
+    app.daemon.drawing = None;
+    app.adopt_drawing_status(pinned(0));
+    assert_eq!(app.panels.settings.inputs.get(&typed).map(String::as_str), Some("12"));
+}
+
+#[test]
+fn plan_failure_unlocks_card() {
+    let mut app = test_app();
+    let (key, _) = open_drawing_card(&mut app);
+    app.rpc_error(Pending::TransitionPlan { key }, String::from("unknown transition reason"));
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    assert_eq!(card_state(&app), Some(crate::frontend::scene::CardTransition::Default));
+}
+
+#[test]
+fn coverage_failure_settles() {
+    let mut app = test_app();
+    open_wallpapers(&mut app, crate::frontend::settings::PREPARING_SECTION);
+    app.request_coverage();
+    app.daemon.pending.clear();
+    app.rpc_error(Pending::DrawingCoverage, String::from("busy"));
+    assert_eq!(app.daemon.coverage, Some(crate::frontend::settings::Counted::Unavailable));
+    assert!(!app.daemon.again.coverage);
+}
+
+fn count_calls(app: &App, wanted: &str) -> usize {
+    drain_calls(app).iter().filter(|(method, _)| method == wanted).count()
+}
+
+#[test]
+fn completed_skips_coverage() {
+    let mut app = test_app();
+    seed(&mut app, &[static_wall("a.png", 1)]);
+    open_wallpapers(&mut app, crate::frontend::settings::PREPARING_SECTION);
+    let running = |completed| wall_proto::drawing::Status {
+        phase: wall_proto::drawing::Phase::Preparing,
+        completed,
+        ..Default::default()
+    };
+    app.adopt_drawing_status(running(0));
+    drain_calls(&app);
+    let mut plans = 0;
+    for completed in 1..20 {
+        app.handle_ipc(IpcMsg::Event {
+            name: wall_proto::ev::DRAWING_STATUS.into(),
+            data: json!(running(completed)),
+        });
+        app.adopt_drawing_status(running(completed));
+        let calls = drain_calls(&app);
+        assert!(!calls.iter().any(|(method, _)| method == wall_proto::rpc::DRAWING_COVERAGE));
+        plans +=
+            calls.iter().filter(|(method, _)| method == wall_proto::rpc::TRANSITION_PLAN).count();
+    }
+    assert!(plans <= 1, "{plans} plan requests");
+}
+
+fn coverage_asks(app: &mut App, tab: &str) -> usize {
+    app.panels.settings.open = true;
+    let _ = update(app, Message::SetSettingsTab(tab.to_string()));
+    count_calls(app, wall_proto::rpc::DRAWING_COVERAGE)
+}
+
+fn crossfade_app() -> App {
+    let mut app = test_app();
+    app.config.save_key(skwd_config::keys::transition::SHADER, json!("crossfade"));
+    app
+}
+
+#[test]
+fn plain_transition_counts() {
+    let mut app = crossfade_app();
+    open_wallpapers(&mut app, crate::frontend::settings::TRANSITIONS_SECTION);
+    app.panels.settings.tab = crate::frontend::settings::place::LAYOUT.to_string();
+    drain_calls(&app);
+    let wallpapers = crate::frontend::settings::page::WALLPAPERS_PREPARATION;
+    assert_eq!(coverage_asks(&mut app, wallpapers), 1);
+}
+
+#[test]
+fn closed_sections_count() {
+    let mut app = crossfade_app();
+    drain_calls(&app);
+    let wallpapers = crate::frontend::settings::page::WALLPAPERS_PREPARATION;
+    assert_eq!(coverage_asks(&mut app, wallpapers), 1);
+}
+
+#[test]
+fn other_places_skip_count() {
+    use crate::frontend::settings::place;
+    let mut app = crossfade_app();
+    assert_eq!(coverage_asks(&mut app, crate::frontend::settings::page::WALLPAPERS_PREPARATION), 1);
+    assert_eq!(coverage_asks(&mut app, place::LAYOUT), 0);
+}
+
+#[test]
+fn queued_place_counts() {
+    use crate::frontend::settings::place;
+    let mut app = crossfade_app();
+    assert_eq!(coverage_asks(&mut app, place::COLOURS), 0);
+    let preparation = crate::frontend::settings::page::WALLPAPERS_PREPARATION;
+    let _ = update(&mut app, Message::SetSettingsTab(preparation.to_string()));
+    assert!(app.panels.settings.pending.is_some());
+    assert_eq!(count_calls(&app, wall_proto::rpc::DRAWING_COVERAGE), 0);
+    app.panels.settings.section_anim.snap(1.0);
+    let _ = update(&mut app, Message::Noop);
+    assert!(app.panels.settings.pending.is_none());
+    assert_eq!(count_calls(&app, wall_proto::rpc::DRAWING_COVERAGE), 1);
+}
+
+#[test]
+fn phase_change_counts() {
+    let mut app = test_app();
+    open_wallpapers(&mut app, crate::frontend::settings::PREPARING_SECTION);
+    let phase = |phase| wall_proto::drawing::Status { phase, ..Default::default() };
+    app.adopt_drawing_status(phase(wall_proto::drawing::Phase::Preparing));
+    app.daemon.pending.clear();
+    drain_calls(&app);
+    app.adopt_drawing_status(phase(wall_proto::drawing::Phase::Ready));
+    assert_eq!(count_calls(&app, wall_proto::rpc::DRAWING_COVERAGE), 1);
+}
+
+fn wanted_app() -> App {
+    let mut app = test_app();
+    open_wallpapers(&mut app, crate::frontend::settings::PREPARING_SECTION);
+    app.daemon.pending.clear();
+    drain_calls(&app);
+    app
+}
+
+#[test]
+fn list_recounts() {
+    let mut app = wanted_app();
+    app.on_list(crate::domain::library::catalog::Catalog::default());
+    assert_eq!(count_calls(&app, wall_proto::rpc::DRAWING_COVERAGE), 1);
+    let mut closed = test_app();
+    drain_calls(&closed);
+    closed.on_list(crate::domain::library::catalog::Catalog::default());
+    assert_eq!(count_calls(&closed, wall_proto::rpc::DRAWING_COVERAGE), 0);
+}
+
+#[test]
+fn synced_scan_recounts() {
+    let mut app = wanted_app();
+    app.on_event(wall_proto::ev::SCAN_DONE, &json!({"count": 0}));
+    assert_eq!(count_calls(&app, wall_proto::rpc::DRAWING_COVERAGE), 1);
+}
+
+#[test]
+fn scan_waits_for_list() {
+    let mut app = wanted_app();
+    app.on_event(wall_proto::ev::SCAN_DONE, &json!({"count": 5}));
+    let calls = drain_calls(&app);
+    assert!(calls.iter().any(|(method, _)| method == wall_proto::rpc::WALL_LIST));
+    assert!(calls.iter().all(|(method, _)| method != wall_proto::rpc::DRAWING_COVERAGE));
+}
+
+#[test]
+fn chooser_scrolls_to_pin() {
+    let mut app = test_app();
+    let (key, point) = open_drawing_card(&mut app);
+    planned(&mut app, &key, Some(wall_proto::transitions::NONE));
+    click(&mut app, point);
+    let chooser = app.panels.transition_chooser.as_ref().expect("chooser");
+    assert!(chooser.pinned_fraction().is_some_and(|fraction| fraction > 0.5));
+    assert!(chooser.unscrolled);
+    frame(&mut app, Instant::now() + Duration::from_secs(4), 800.0, 600.0);
+    assert!(app.panels.transition_chooser.as_ref().is_some_and(|chooser| !chooser.unscrolled));
+}
+
+fn nine_keys() -> Value {
+    json!({
+        "primary": "#070809", "primaryText": "#101112", "tertiary": "#131415",
+        "surface": "#010203", "surfaceText": "#161718", "surfaceVariant": "#040506",
+        "surfaceContainer": "#191a1b", "background": "#1c1d1e", "outline": "#1f2021"
+    })
+}
+
+fn write_palette(app: &App, palette: &Value) {
+    let cache = app.config.cache_dir();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(format!("{cache}/colors.json"), palette.to_string()).unwrap();
+}
+
+#[test]
+fn theme_done_reads_colours() {
+    let mut app = test_app();
+    write_palette(&app, &nine_keys());
+    app.on_event(wall_proto::ev::THEME_DONE, &json!({"ok": true}));
+    assert_eq!(app.theme.colors, Some(nine_keys()));
+}
+
+#[test]
+fn applied_reads_colours() {
+    let mut app = test_app();
+    write_palette(&app, &nine_keys());
+    app.on_event(wall_proto::ev::APPLIED, &json!({}));
+    assert_eq!(app.theme.colors, Some(nine_keys()));
+}
+
+#[test]
+fn palette_resolves() {
+    use paper_control::transitions::SUNLIT_ARCADE;
+
+    let mut app = test_app();
+    write_palette(&app, &nine_keys());
+    app.on_event(wall_proto::ev::THEME_DONE, &json!({"ok": true}));
+    let colours = skwd_config::transition_colours(app.config.root(), app.theme.colors.as_ref());
+    let container = paper_control::palette::container_mix([7, 8, 9], [1, 2, 3]);
+    assert_eq!(colours.0[SUNLIT_ARCADE], [[1, 2, 3], [4, 5, 6], container]);
+}
+
+#[test]
+fn picker_ends_drag() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+
+    let mut app = test_app();
+    let source = skwd_config::colour_key(PHOTO_CUTOUT, skwd_config::keys::transition::COLOR_SOURCE);
+    let slot =
+        skwd_config::colour_key(PHOTO_CUTOUT, colourable(PHOTO_CUTOUT).unwrap().slots[0].key);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(source, "custom".into())));
+    let before = crate::app::update::preview_colours(&mut app);
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Colour(slot.clone(), "#102030".into())));
+    app.panels.transition_preview.stop();
+    assert_ne!(crate::app::update::preview_colours(&mut app), before);
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Colour(slot.clone(), "#304050".into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ColourPicker(slot)));
+    assert!(!app.panels.transition_preview.dragging);
+}
+
+#[test]
+fn drag_holds_preview() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+
+    let mut app = test_app();
+    let source = skwd_config::colour_key(PHOTO_CUTOUT, skwd_config::keys::transition::COLOR_SOURCE);
+    let slot =
+        skwd_config::colour_key(PHOTO_CUTOUT, colourable(PHOTO_CUTOUT).unwrap().slots[0].key);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(source, "custom".into())));
+    let before = crate::app::update::preview_colours(&mut app);
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Colour(slot.clone(), "#102030".into())));
+    assert_eq!(crate::app::update::preview_colours(&mut app), before);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ColourCommit(slot)));
+    assert_ne!(crate::app::update::preview_colours(&mut app), before);
+}
+
+#[test]
+fn colour_slot_saved() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+
+    let mut app = test_app();
+    let slot =
+        skwd_config::colour_key(PHOTO_CUTOUT, colourable(PHOTO_CUTOUT).unwrap().slots[0].key);
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Colour(slot.clone(), "#102030".into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::ColourCommit(slot.clone())));
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&app.config.path).unwrap()).unwrap();
+    assert_eq!(skwd_config::get(&saved, &slot), Some(&json!("#102030")));
+}
+
+#[test]
+fn colour_source_saved() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::PHOTO_CUTOUT;
+
+    let mut app = test_app();
+    let path = skwd_config::colour_key(PHOTO_CUTOUT, skwd_config::keys::transition::COLOR_SOURCE);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(path.clone(), "custom".into())));
+    assert_eq!(app.config.str_path(&path), "custom");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&app.config.path).unwrap()).unwrap();
+    assert_eq!(skwd_config::get(&saved, &path), Some(&json!("custom")));
+}
+
+#[test]
+fn drag_ends_on_switch() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+
+    let mut app = test_app();
+    let source = skwd_config::colour_key(PHOTO_CUTOUT, skwd_config::keys::transition::COLOR_SOURCE);
+    let slot =
+        skwd_config::colour_key(PHOTO_CUTOUT, colourable(PHOTO_CUTOUT).unwrap().slots[0].key);
+    let shader = skwd_config::keys::transition::SHADER;
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Pick(shader.into(), PHOTO_CUTOUT.into())));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Pick(source, "custom".into())));
+    let before = crate::app::update::preview_colours(&mut app);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Colour(slot, "#102030".into())));
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::Pick(shader.into(), "crossfade".into())));
+    let expected = skwd_config::transition_colours(app.config.root(), app.theme.colors.as_ref());
+    assert_ne!(expected, before);
+    assert_eq!(crate::app::update::preview_colours(&mut app), expected);
+}
+
+#[test]
+fn invalid_otherwise_defaults() {
+    use crate::contracts::settings::SettingsSource;
+
+    let mut app = test_app();
+    app.config
+        .set_key(skwd_config::keys::transition::SHADER, json!(wall_proto::transitions::DRAWING));
+    app.config
+        .set_key(skwd_config::keys::transition::OTHERWISE, json!(wall_proto::transitions::DRAWING));
+    let played = crate::frontend::settings::played_transition(&app.config);
+    assert_eq!(played, wall_proto::transitions::CROSSFADE);
+    assert_eq!(app.config.text(skwd_config::keys::transition::OTHERWISE), played);
+}
+
+#[test]
+fn drag_ends_on_fallback() {
+    use crate::frontend::settings::SettingsMsg;
+    use paper_control::transitions::{PHOTO_CUTOUT, colourable};
+
+    let mut app = test_app();
+    let keys = (skwd_config::keys::transition::SHADER, skwd_config::keys::transition::OTHERWISE);
+    let source = skwd_config::colour_key(PHOTO_CUTOUT, skwd_config::keys::transition::COLOR_SOURCE);
+    let slot =
+        skwd_config::colour_key(PHOTO_CUTOUT, colourable(PHOTO_CUTOUT).unwrap().slots[0].key);
+    let pick =
+        |path: &str, value: &str| Message::Settings(SettingsMsg::Pick(path.into(), value.into()));
+    let _ = update(&mut app, pick(keys.0, wall_proto::transitions::DRAWING));
+    let _ = update(&mut app, pick(keys.1, PHOTO_CUTOUT));
+    let _ = update(&mut app, pick(&source, "custom"));
+    let before = crate::app::update::preview_colours(&mut app);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Colour(slot, "#102030".into())));
+    let _ = update(&mut app, pick(keys.1, "crossfade"));
+    let expected = skwd_config::transition_colours(app.config.root(), app.theme.colors.as_ref());
+    assert_ne!(expected, before);
+    assert_eq!(crate::app::update::preview_colours(&mut app), expected);
+}
+
+#[test]
+fn processor_confirm_flow() {
+    use crate::frontend::components::modal::Choice;
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    use skwd_config::keys::drawing;
+
+    let mut app = test_app();
+    app.daemon.drawing = Some(wall_proto::drawing::Status {
+        pack: wall_proto::drawing::PackState::Invalid,
+        pack_path: String::from("/packs/drawing.json"),
+        policy: wall_proto::drawing::PackPolicy {
+            issue: Some(wall_proto::drawing::PackIssue::GpuRequired),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let use_processor = Message::Settings(SettingsMsg::Run(ActionId::UseProcessor));
+    let _ = update(&mut app, use_processor.clone());
+    assert!(asked(&app).is_some());
+    answer(&mut app, Choice::Dismiss);
+    assert_eq!(asked(&app), None);
+    assert!(!app.config.flag_default_config(drawing::CPU_CONFIRMED));
+    let _ = update(&mut app, use_processor);
+    let _ = drain_calls(&app);
+    answer(&mut app, Choice::Confirm);
+    assert_eq!(asked(&app), None);
+    assert!(app.config.flag_default_config(drawing::CPU_CONFIRMED));
+    assert_eq!(app.config.str_path(drawing::DEVICE), "cpu");
+    let calls = drain_calls(&app);
+    assert!(calls.iter().any(|(method, params)| {
+        method == wall_proto::rpc::DRAWING_REGISTER
+            && params["path"] == json!("/packs/drawing.json")
+    }));
+}
+
+#[test]
+fn automatic_clears_confirmation() {
+    use crate::frontend::settings::SettingsMsg;
+    use skwd_config::keys::drawing;
+
+    let mut app = test_app();
+    app.config.set_key(drawing::CPU_CONFIRMED, json!(true));
+    app.config.set_key(drawing::DEVICE, json!("cpu"));
+    let pick = |app: &mut App, device: &str| {
+        let _ = update(
+            app,
+            Message::Settings(SettingsMsg::Pick(drawing::DEVICE.into(), device.into())),
+        );
+        app.config.flag_default_config(drawing::CPU_CONFIRMED)
+    };
+    assert!(pick(&mut app, "cpu"));
+    assert!(!pick(&mut app, "auto"));
+}
+
+fn cached_drawing(app: &mut App) {
+    app.daemon.drawing = Some(wall_proto::drawing::Status {
+        pack: wall_proto::drawing::PackState::Available,
+        cache_bytes: 1 << 20,
+        ..Default::default()
+    });
+}
+
+fn library_action(app: &App, title: &'static str) -> crate::frontend::settings::ActionId {
+    let title = crate::i18n::with_language("en-US", || crate::i18n::tr(title));
+    let row = crate::i18n::with_language("en-US", || {
+        app.settings_source_ctx()
+            .place(crate::frontend::settings::place::LIBRARY)
+            .sections
+            .into_iter()
+            .flat_map(crate::frontend::settings::Section::into_rows)
+            .find(|row| row.title == title)
+    });
+    let Some(Control::ActionBtn { id, .. }) = row.map(|row| row.control) else {
+        panic!("no {title} action");
+    };
+    id
+}
+
+fn sent(app: &App, method: &str) -> Vec<Value> {
+    drain_calls(app)
+        .into_iter()
+        .filter(|(name, _)| name == method)
+        .map(|(_, params)| params)
+        .collect()
+}
+
+fn run_setting(app: &mut App, id: crate::frontend::settings::ActionId) {
+    let _ = update(app, Message::Settings(crate::frontend::settings::SettingsMsg::Run(id)));
+}
+
+#[test]
+fn library_sends_exclude() {
+    use crate::frontend::settings::ActionId;
+    for (saved, wanted) in
+        [("", None), ("drawing", Some("drawing")), ("subject_first", Some("subject_first"))]
+    {
+        let mut app = test_app();
+        app.config.set_key(skwd_config::keys::drawing::LIBRARY_EXCLUDE, json!(saved));
+        drain_calls(&app);
+        run_setting(&mut app, ActionId::PrepareAllDrawings);
+        let params = sent(&app, wall_proto::rpc::DRAWING_PREPARE).pop().expect("prepare call");
+        assert_eq!(params["library"], json!(true));
+        assert_eq!(params.get("exclude").and_then(Value::as_str), wanted, "{saved}");
+    }
+}
+
+#[test]
+fn exclude_round_trip() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+    use skwd_config::keys::drawing::LIBRARY_EXCLUDE;
+    let mut app = test_app();
+    cached_drawing(&mut app);
+    app.panels.settings.open = true;
+    let pick = SettingsMsg::Pick(LIBRARY_EXCLUDE.into(), "subject_first".into());
+    let _ = update(&mut app, Message::Settings(pick));
+    assert_eq!(app.config.str_path(LIBRARY_EXCLUDE), "subject_first");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&app.config.path).unwrap()).unwrap();
+    assert_eq!(saved["drawing"]["libraryExclude"], json!("subject_first"));
+    let title = crate::i18n::with_language("en-US", || {
+        crate::i18n::tr("settings-drawing-library-exclude-label")
+    });
+    let row = app
+        .settings_source_ctx()
+        .place(crate::frontend::settings::place::LIBRARY)
+        .sections
+        .into_iter()
+        .flat_map(crate::frontend::settings::Section::into_rows)
+        .find(|row| row.title == title)
+        .expect("exclude row");
+    let Control::Dropdown { current, .. } = row.control else { panic!("not a menu") };
+    assert_eq!(current, "subject_first");
+    drain_calls(&app);
+    run_setting(&mut app, ActionId::PrepareAllDrawings);
+    let params = sent(&app, wall_proto::rpc::DRAWING_PREPARE).pop().expect("prepare call");
+    assert_eq!(params["exclude"], json!("subject_first"));
+}
+
+#[test]
+fn remove_asks_first() {
+    for (title, side) in [
+        ("settings-drawing-remove-drawing-label", "drawing"),
+        ("settings-drawing-remove-subject-label", "subject_first"),
+    ] {
+        let mut app = test_app();
+        cached_drawing(&mut app);
+        let id = library_action(&app, title);
+        drain_calls(&app);
+        run_setting(&mut app, id.clone());
+        assert!(sent(&app, wall_proto::rpc::DRAWING_REMOVE_CACHE).is_empty(), "{side} armed");
+        assert_eq!(app.panels.settings.armed.as_ref(), Some(&id));
+        run_setting(&mut app, id);
+        let calls = sent(&app, wall_proto::rpc::DRAWING_REMOVE_CACHE);
+        assert_eq!(calls, [json!({ "side": side })]);
+        assert!(app.panels.settings.armed.is_none());
+    }
+}
+
+#[test]
+fn remove_cancel_sends_nothing() {
+    use crate::frontend::settings::ActionId;
+    let mut app = test_app();
+    cached_drawing(&mut app);
+    let id = library_action(&app, "settings-drawing-remove-drawing-label");
+    drain_calls(&app);
+    run_setting(&mut app, id.clone());
+    run_setting(&mut app, ActionId::OpenSection(0));
+    assert!(app.panels.settings.armed.is_none());
+    run_setting(&mut app, id);
+    assert!(sent(&app, wall_proto::rpc::DRAWING_REMOVE_CACHE).is_empty());
+}
+
+#[test]
+fn stale_status_yields() {
+    let mut app = test_app();
+    let key = texted_card(&mut app, Some("Harbour"));
+    type_text(&mut app, "Dusk");
+    let _ = update(&mut app, Message::CardTextSubmit);
+    assert_eq!(app.scene.card_text(&key), Some("Dusk"));
+    let status = |text: &str| wall_proto::drawing::Status {
+        key: key.clone(),
+        text: Some(text.to_string()),
+        ..Default::default()
+    };
+    app.adopt_drawing_status(status("Harbour"));
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    assert_eq!(app.scene.card_text(&key), Some("Harbour"));
+    app.adopt_drawing_status(status("Dusk"));
+    app.run_tick(Instant::now() + Duration::from_secs(3));
+    assert_eq!(app.scene.card_text(&key), Some("Dusk"));
+    assert_eq!(card_text(&app)["text"], "Dusk");
+}
+
+#[test]
+fn steam_dir_rechecks() {
+    use crate::frontend::settings::SettingsMsg;
+    let steam = tempfile::tempdir().unwrap();
+    let assets = steam.path().join("steamapps/common/wallpaper_engine/assets/shaders");
+    std::fs::create_dir_all(assets).unwrap();
+    let mut app = test_app();
+    let mut woken = assets_channel(&mut app);
+    let _ = update(&mut app, Message::ToggleSettings);
+    settle_assets(&mut app, &mut woken);
+    assert!(app.panels.settings.we_assets_missing);
+    let key = skwd_config::keys::paths::STEAM.to_string();
+    let raw = steam.path().display().to_string();
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Input(key, raw)));
+    settle_assets(&mut app, &mut woken);
+    assert!(!app.panels.settings.we_assets_missing);
+}
+
+#[test]
+fn assets_note_refreshes() {
+    use crate::frontend::settings::SettingsMsg;
+    let assets = tempfile::tempdir().unwrap();
+    let shaders = assets.path().join("shaders");
+    std::fs::create_dir(&shaders).unwrap();
+    let mut app = test_app();
+    let mut woken = assets_channel(&mut app);
+    app.config.set_key(skwd_config::keys::paths::STEAM_WE_ASSETS, json!(assets.path()));
+    let _ = update(&mut app, Message::ToggleSettings);
+    settle_assets(&mut app, &mut woken);
+    assert!(!app.panels.settings.we_assets_missing);
+    std::fs::remove_dir(&shaders).unwrap();
+    let key = skwd_config::keys::paths::STEAM_WE_ASSETS.to_string();
+    let raw = assets.path().display().to_string();
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Input(key, raw)));
+    crate::app::update::settings_policy::flush_staged(&mut app);
+    settle_assets(&mut app, &mut woken);
+    assert!(app.panels.settings.we_assets_missing);
+}
+
+#[test]
+fn lighter_row_switches() {
+    use crate::frontend::settings::{ActionId, SettingsMsg};
+
+    let light = "/usr/share/skwd-deck/models/drawing-light/pack.json";
+    let mut app = test_app();
+    app.daemon.drawing =
+        Some(wall_proto::drawing::Status { light_path: Some(light.into()), ..Default::default() });
+    drain_calls(&app);
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::ChooseLighterPack)));
+    assert!(!app.panels.settings.file_picking);
+    let calls = drain_calls(&app);
+    let register = calls.iter().find(|(method, _)| method == wall_proto::rpc::DRAWING_REGISTER);
+    assert_eq!(register.map(|(_, params)| &params["path"]), Some(&json!(light)));
+}
+
+#[test]
+fn added_commands_listed() {
+    use crate::frontend::settings::{ActionId, COMMANDS_LIST, Section, SettingsMsg};
+    let mut app = test_app();
+    let page = crate::frontend::settings::page_key::AUTOMATION_AFTER_EACH_CHANGE;
+    let _ = update(&mut app, Message::ToggleSettings);
+    let _ = update(&mut app, Message::SetSettingsTab(String::from(page)));
+    for _ in 0..2 {
+        let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::AddPostCommand)));
+    }
+    assert_eq!(app.panels.settings.open_section, Some(COMMANDS_LIST));
+    let place = app.place_source().place(page);
+    let list = place.sections.iter().find(|section| section.id == COMMANDS_LIST).expect("list");
+    let commands: Vec<_> = list
+        .rows()
+        .filter_map(|row| match &row.control {
+            Control::TextField { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, ["postProcessing.0.command", "postProcessing.1.command"]);
+    let removes = list.rows().filter(|row| {
+        matches!(row.control, Control::ActionBtn { id: ActionId::RemovePostCommand(_), .. })
+    });
+    assert_eq!(removes.count(), 2);
+    let rest: Vec<_> = place
+        .sections
+        .iter()
+        .filter(|section| section.id != COMMANDS_LIST)
+        .flat_map(Section::rows)
+        .collect();
+    assert!(!rest.iter().any(|row| matches!(row.control, Control::TextField { .. })));
+}
+
+#[test]
+fn added_output_listed() {
+    use crate::frontend::settings::{ActionId, OUTPUTS_LIST, SettingsMsg};
+    let mut app = test_app();
+    let page = crate::frontend::settings::page_key::COLOURS_APP_THEMES;
+    let _ = update(&mut app, Message::ToggleSettings);
+    let _ = update(&mut app, Message::SetSettingsTab(String::from(page)));
+    let _ = update(&mut app, Message::Settings(SettingsMsg::Run(ActionId::AddIntegration)));
+    assert_eq!(app.panels.settings.open_section, Some(OUTPUTS_LIST));
 }

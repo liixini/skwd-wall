@@ -86,7 +86,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = Nenhuma playlist corresponde a esta busca.
 playlists-picker-hint = Escolha quais papéis de parede explorar. A reprodução continua igual.
-playlists-filter-help = Filter reference
+playlists-filter-help = Referência de filtros
 playlists-help-combine = Separe os filtros com espaços. Todo filtro precisa corresponder, exceto as regras de pasta: conta um item em qualquer uma das pastas listadas. Coloque entre aspas caminhos com espaços.
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

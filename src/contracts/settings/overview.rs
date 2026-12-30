@@ -27,12 +27,6 @@ pub struct Overview {
     pub changes: Vec<SettingChange>,
 }
 
-impl Overview {
-    pub fn count(&self, place: &str) -> usize {
-        self.changes.iter().filter(|change| change.place == place).count()
-    }
-}
-
 pub type Scan<'a> = &'a dyn Fn() -> Overview;
 
 #[derive(Default)]

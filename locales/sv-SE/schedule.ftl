@@ -183,3 +183,7 @@ schedule-weather-snowy = snöigt
 schedule-weather-stormy = stormigt
 schedule-weather-foggy = dimmigt
 schedule-weather-windy = blåsigt
+
+schedule-kind-appearance = Systemets utseende
+schedule-sentence-appearance = Systemets utseende är { $appearance }
+schedule-appearance-none = Ingen preferens

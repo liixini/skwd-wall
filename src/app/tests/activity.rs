@@ -59,6 +59,96 @@ fn activity_apply_tracks_source() {
     }));
 }
 
+fn unscoped(app: &mut App) {
+    app.panels.effects.as_mut().unwrap().activity.supported = false;
+}
+
+#[test]
+fn monitor_apply_tracked() {
+    let mut app = test_app();
+    ready_video_apply(&mut app);
+    unscoped(&mut app);
+    let _ = update(&mut app, Message::Effects(EffectsMsg::MonitorApplySelected));
+    assert!(app.daemon.pending.values().any(|kind| matches!(kind, Pending::Apply { .. })));
+}
+
+#[test]
+fn fill_click_tracked() {
+    let mut app = test_app();
+    ready_video_apply(&mut app);
+    unscoped(&mut app);
+    let _ = update(&mut app, Message::MonFill("DP-1".into(), "fit".into()));
+    assert!(app.daemon.pending.values().any(|kind| matches!(kind, Pending::Apply { .. })));
+}
+
+fn apply_scene(app: &mut App, video: &str, activity: Option<&str>) {
+    let mut item = wall("scene", "we", 1, 0);
+    item["we_id"] = json!("w1");
+    item["video_file"] = json!(video);
+    seed(app, &[item]);
+    warm_assets(app);
+    let list = open(app);
+    respond(app, list, activities());
+    let _ = update(app, Message::Effects(EffectsMsg::ActivitySelect("rest".into())));
+    let request = output_request(app);
+    respond(app, request, output("/wp/rest.png"));
+    match activity {
+        Some(activity) => {
+            let _ = update(app, Message::Effects(EffectsMsg::ActivitySelect(activity.into())));
+            let request = output_request(app);
+            respond(app, request, output("/wp/live.png"));
+        }
+        None => unscoped(app),
+    }
+    let _ = update(app, Message::Effects(EffectsMsg::MonitorToggle("DP-1".into())));
+    let _ = drain_calls(app);
+    let _ = update(app, Message::Effects(EffectsMsg::MonitorApplySelected));
+    assert!(drain_calls(app).iter().any(|(method, _)| method == "wall.apply"));
+}
+
+#[test]
+fn monitor_scene_warns() {
+    let warning = crate::i18n::tr("status-we-assets-missing");
+    for (video, activity, expected) in [
+        ("", None, Some(warning)),
+        ("", Some("work"), Some(warning)),
+        ("", Some("rest"), Some(warning)),
+        ("/wp/clip.mp4", None, None),
+        ("/wp/clip.mp4", Some("work"), None),
+    ] {
+        let mut app = test_app();
+        apply_scene(&mut app, video, activity);
+        let request = app.daemon.activity_requests.values().next().map(|request| request.id);
+        if let (Some(id), Some(activity)) = (request, activity) {
+            let visible = activity == "work";
+            respond(&mut app, id, json!({"activity": activity, "visible": visible}));
+        }
+        let toast = app.runtime_state.toast.as_ref().map(|(text, _)| text.as_str());
+        assert_eq!(toast, expected, "{video} {activity:?}");
+    }
+}
+
+#[test]
+fn monitor_stays_open() {
+    let mut app = test_app();
+    app.config.set_key(skwd_config::keys::general::CLOSE_ON_SELECTION, json!(true));
+    apply_scene(&mut app, "", None);
+    assert!(!app.runtime_state.notice_handed);
+    let toast = app.runtime_state.toast.as_ref().map(|(text, _)| text.as_str());
+    assert_eq!(toast, Some(crate::i18n::tr("status-we-assets-missing")));
+}
+
+#[test]
+fn video_after_scene() {
+    let mut app = test_app();
+    for video in ["", "/wp/clip.mp4"] {
+        apply_scene(&mut app, video, Some("rest"));
+        let id = app.daemon.activity_requests.values().next().unwrap().id;
+        respond(&mut app, id, json!({"activity": "rest", "visible": false}));
+    }
+    assert_eq!(app.runtime_state.toast.as_ref().unwrap().0, "Saved for Rest.");
+}
+
 #[test]
 fn activity_apply_missing_source() {
     let mut app = test_app();

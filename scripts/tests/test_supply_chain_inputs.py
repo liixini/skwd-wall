@@ -14,6 +14,16 @@ ROOT = Path(__file__).resolve().parents[2]
 FULL_REVISION = re.compile(r"^[0-9a-f]{40}$")
 PUBLISHER_FINGERPRINT = "A" * 40
 FIXTURE_NOW = 1_800_000_100
+LIBRARIES = "lib/skwd-paper"
+SONAMES = {
+    "libavcodec.so.63": "libavcodec.so.63.1.101",
+    "libavformat.so.63": "libavformat.so.63.1.101",
+    "libavutil.so.61": "libavutil.so.61.1.101",
+    "libswresample.so.7": "libswresample.so.7.1.101",
+    "libswscale.so.10": "libswscale.so.10.1.101",
+}
+COMPILER = "libdxcompiler.so"
+LICENSE_MOVE = 13
 
 
 class SupplyChainInputs(unittest.TestCase):
@@ -28,12 +38,15 @@ class SupplyChainInputs(unittest.TestCase):
         expired_manifest=False,
         fail_download=False,
         existing_binary=False,
-        fail_commit=False,
+        failed_move=0,
         future_manifest=False,
         inconsistent_versions=False,
         insecure_token_transport=False,
+        linked_bindir=False,
+        links=(),
         machine="x86_64",
         missing_gpgv=False,
+        missing_library=None,
         previous_version=None,
         release_repository="liixini/skwd-release",
         token=False,
@@ -67,6 +80,15 @@ class SupplyChainInputs(unittest.TestCase):
                 path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 path.chmod(0o755)
 
+            private = payloads["paper"] / "usr" / LIBRARIES
+            private.mkdir(parents=True)
+            for name in (*SONAMES.values(), COMPILER):
+                (private / name).write_text(f"fixture {name}\n", encoding="utf-8")
+            for soname, target in SONAMES.items():
+                (private / soname).symlink_to(target)
+            if missing_library:
+                (private / missing_library).unlink()
+
             lens_bin = payloads["lens"] / "usr/bin/skwd-lens"
             lens_bin.parent.mkdir(parents=True)
             lens_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -92,6 +114,11 @@ class SupplyChainInputs(unittest.TestCase):
                         member = tarfile.TarInfo("../escape")
                         member.size = len(content)
                         package.addfile(member, io.BytesIO(content))
+                    for link, target, kind in links if name == "paper" else ():
+                        member = tarfile.TarInfo(link)
+                        member.type = kind
+                        member.linkname = target
+                        package.addfile(member)
                 archives[name] = archive
             issued_at = FIXTURE_NOW + 301 if future_manifest else FIXTURE_NOW - 100
             expires_at = FIXTURE_NOW - 1 if expired_manifest else FIXTURE_NOW + 3600
@@ -248,7 +275,7 @@ exec /usr/bin/cp "$source" "$destination"
                 "[ ! -f \"$count_file\" ] || count=$(/usr/bin/cat \"$count_file\")\n"
                 "count=$((count + 1))\n"
                 "printf '%s\\n' \"$count\" > \"$count_file\"\n"
-                "if [ \"${SKWD_INSTALLER_FAIL_COMMIT:-0}\" = 1 ] && [ \"$count\" -eq 2 ]; then exit 74; fi\n"
+                "if [ \"$count\" -eq \"$SKWD_INSTALLER_FAILED_MOVE\" ]; then exit 74; fi\n"
                 "exec /usr/bin/mv \"$@\"\n",
                 encoding="utf-8",
             )
@@ -264,6 +291,12 @@ exec /usr/bin/cp "$source" "$destination"
                 )
 
             bindir = root / "bin"
+            if linked_bindir:
+                (root / "apps/bin").mkdir(parents=True)
+                bindir.symlink_to("apps/bin")
+            old_library = root / LIBRARIES / "libavcodec.so.62"
+            old_library.parent.mkdir(parents=True)
+            old_library.write_text("old library\n", encoding="utf-8")
             if existing_binary:
                 bindir.mkdir()
                 (bindir / "skwd-wall-v2").write_text(
@@ -302,7 +335,7 @@ exec /usr/bin/cp "$source" "$destination"
                         "B" * 40 if bad_fingerprint else PUBLISHER_FINGERPRINT
                     ),
                     "SKWD_INSTALLER_NOW": str(FIXTURE_NOW),
-                    "SKWD_INSTALLER_FAIL_COMMIT": "1" if fail_commit else "0",
+                    "SKWD_INSTALLER_FAILED_MOVE": str(failed_move),
                     "XDG_DATA_HOME": str(root / "data"),
                     "XDG_STATE_HOME": str(state_home),
                 }
@@ -319,6 +352,13 @@ exec /usr/bin/cp "$source" "$destination"
                 text=True,
                 check=False,
             )
+            libraries = bindir.resolve().parent / LIBRARIES
+            self.libraries = {
+                path.name: path.read_text(encoding="utf-8") for path in libraries.glob("*")
+            }
+            self.library_links = {
+                path.name: os.readlink(path) for path in libraries.glob("*") if path.is_symlink()
+            }
             installed = bindir / "skwd-wall-v2"
             content = installed.read_text(encoding="utf-8") if installed.is_file() else ""
             return result, installed.exists(), content
@@ -448,6 +488,51 @@ exec /usr/bin/cp "$source" "$destination"
         self.assertIn("unsafe path", result.stderr)
         self.assertFalse(installed)
 
+    def test_private_libraries_installed(self):
+        for linked_bindir in (False, True):
+            with self.subTest(linked_bindir=linked_bindir):
+                result, installed, _ = self.run_installer(linked_bindir=linked_bindir)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(installed)
+                self.assertEqual(self.library_links, SONAMES)
+                self.assertEqual(self.libraries.keys(), {*SONAMES, *SONAMES.values(), COMPILER})
+                for soname, target in SONAMES.items():
+                    self.assertEqual(self.libraries[soname], f"fixture {target}\n")
+
+    def test_missing_library_refused(self):
+        for library in (COMPILER, "libswscale.so.10.1.101"):
+            with self.subTest(library=library):
+                result, installed, _ = self.run_installer(missing_library=library)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(installed)
+
+    def test_hostile_links_refused(self):
+        private = f"usr/{LIBRARIES}"
+        for name, target, kind in (
+            (f"{private}/libx.so", "../../../../escape", tarfile.SYMTYPE),
+            (f"{private}/libx.so", "/etc/passwd", tarfile.SYMTYPE),
+            (f"{private}/libx.so", "..", tarfile.SYMTYPE),
+            (f"{private}/libx.so", "missing.so", tarfile.SYMTYPE),
+            (f"{private}/libx.so", f"/etc {private}/a -> {COMPILER}", tarfile.SYMTYPE),
+            (f"{private}/sub/libx.so", COMPILER, tarfile.SYMTYPE),
+            ("usr/bin/skwd-extra", "skwd-wall-vk", tarfile.SYMTYPE),
+            (f"{private}/libx.so", f"{private}/{COMPILER}", tarfile.LNKTYPE),
+            (f"{private}/libx.so", "", tarfile.FIFOTYPE),
+            (f"{private}/libx.so", "", tarfile.CHRTYPE),
+        ):
+            with self.subTest(name=name, target=target, kind=kind):
+                result, installed, _ = self.run_installer(links=[(name, target, kind)])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr, "symbolic link|non-regular entry")
+                self.assertFalse(installed)
+                self.assertEqual(self.libraries, {"libavcodec.so.62": "old library\n"})
+
+    def test_rollback_restores_libraries(self):
+        result, installed, _ = self.run_installer(failed_move=LICENSE_MOVE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(installed)
+        self.assertEqual(self.libraries, {"libavcodec.so.62": "old library\n"})
+
     def test_installer_reports_a_missing_signature_verifier(self):
         result, installed, _ = self.run_installer(missing_gpgv=True)
         self.assertNotEqual(result.returncode, 0)
@@ -464,7 +549,7 @@ exec /usr/bin/cp "$source" "$destination"
 
     def test_commit_failure_rolls_back_the_previous_install(self):
         result, installed, content = self.run_installer(
-            existing_binary=True, fail_commit=True
+            existing_binary=True, failed_move=2
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(installed)

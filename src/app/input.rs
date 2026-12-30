@@ -1,7 +1,6 @@
-use iced::{Color, Event, Subscription, event, keyboard, mouse, window};
+use iced::{Color, Event, Subscription, event, keyboard, mouse, touch, window};
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{App, Message, take_wake_receiver};
 
 pub fn subscription(_app: &App) -> Subscription<Message> {
     Subscription::batch([event::listen_with(on_event), Subscription::run(wake_stream)])
@@ -26,21 +25,24 @@ pub(crate) fn on_event(event: Event, status: event::Status, window: window::Id) 
     if let Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = event {
         return Some(Message::SetMods(mods(m)));
     }
-    if let Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) = event {
+    if let Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) = event
+    {
         return Some(Message::PointerUp);
     }
     if let Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) = event {
         return Some(Message::KeyReleased(key));
     }
     if status == event::Status::Captured
-        && let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = &event
+        && let Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, modifiers, .. }) =
+            &event
     {
         if matches!(
             key,
             keyboard::Key::Named(keyboard::key::Named::Escape | keyboard::key::Named::Tab)
         ) || reaches_bindings_from_text(key, *modifiers)
         {
-            return Some(Message::KeyPressed(key.clone(), *modifiers));
+            return Some(key_pressed(key.clone(), modified_key.clone(), *modifiers));
         }
         return None;
     } else if status == event::Status::Captured
@@ -49,11 +51,20 @@ pub(crate) fn on_event(event: Event, status: event::Status, window: window::Id) 
         return None;
     }
     match event {
-        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::KeyPressed(key, modifiers))
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, modifiers, .. }) => {
+            Some(key_pressed(key, modified_key, modifiers))
         }
         _ => None,
     }
+}
+
+fn key_pressed(
+    key: keyboard::Key,
+    modified_key: keyboard::Key,
+    modifiers: keyboard::Modifiers,
+) -> Message {
+    let modified = (modified_key != key).then_some(modified_key);
+    Message::KeyPressed(key, modifiers, modified)
 }
 
 pub(crate) fn reaches_bindings_from_text(
@@ -123,10 +134,12 @@ pub(crate) fn action_message(action: crate::domain::input::InputAction) -> Messa
         InputAction::Favourite => Message::KeyFavourite,
         InputAction::Flip => Message::KeyFlip,
         InputAction::Reveal => Message::KeyReveal,
+        InputAction::Peek => Message::Peek(true),
         InputAction::Effects => Message::KeyEffects,
         InputAction::Studio => Message::KeyStudio,
         InputAction::ColourStudio => Message::KeyColourStudio,
         InputAction::Widgets => Message::OpenWidgets,
+        InputAction::LayoutStudio => Message::Arrange(crate::frontend::arrange::ArrangeMsg::Begin),
         InputAction::SceneProperties => Message::OpenSceneProps,
         InputAction::Settings => Message::ToggleSettings,
         InputAction::Help => Message::ToggleHelp,
@@ -174,12 +187,19 @@ pub(crate) fn key_message(
     key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
     scopes: crate::domain::input::ActiveScopes,
+    held: bool,
+    modified: Option<&keyboard::Key>,
 ) -> Option<Message> {
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
         return Some(Message::Exit);
     }
-    let id = key_id(key)?;
-    map.lookup_key(&id, mods(modifiers), scopes).map(action_message)
+    let mods = mods(modifiers);
+    modified
+        .and_then(key_id)
+        .and_then(|id| map.lookup_key(&id, mods, scopes))
+        .or_else(|| map.lookup_key(&key_id(key)?, mods, scopes))
+        .filter(|action| !held || action.repeats())
+        .map(action_message)
 }
 
 pub(crate) fn mouse_button(

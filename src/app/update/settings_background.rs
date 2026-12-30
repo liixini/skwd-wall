@@ -2,9 +2,19 @@ use iced::Task;
 use serde_json::json;
 
 use crate::app::{App, Message};
+use crate::contracts::daemon::NO_TRANSITION;
 use crate::frontend::animation::MotionTier;
 use crate::frontend::settings::background::BackgroundControl;
 use skwd_config::keys;
+
+impl App {
+    pub(crate) fn output_fill(&self, output: &str) -> paper_geom::FillMode {
+        crate::infrastructure::desktop::fill_mode(&BackgroundControl::placement(
+            &self.config,
+            &BackgroundControl::fill_path(output),
+        ))
+    }
+}
 
 pub(super) fn animate_placement(app: &mut App, path: &str, old: &str, new: &str) {
     let visible = |mode: &str| if matches!(mode, "center" | "fit") { 1.0 } else { 0.0 };
@@ -63,7 +73,6 @@ pub(super) fn color(app: &mut App, output: &str, color: &str) -> Task<Message> {
     let (mode_path, color_path) = paths(output);
     app.config.set_key(&mode_path, json!("color"));
     app.config.set_key(&color_path, json!(color));
-    app.invalidate_settings();
     sync_monitors(app);
     app.retick();
     Task::none()
@@ -71,12 +80,13 @@ pub(super) fn color(app: &mut App, output: &str, color: &str) -> Task<Message> {
 
 pub(super) fn commit(app: &mut App, output: &str) -> Task<Message> {
     app.config.persist();
+    let mut applies = Vec::new();
     for status in &app.daemon.output_statuses {
         if !output.is_empty() && status.name != output {
             continue;
         }
         let mut params = json!({"type": status.kind.as_key(), "output": status.target(),
-            "mute": status.mute, "volume": status.volume, "notify": false, "no_transition": true});
+            "mute": status.mute, "volume": status.volume, "notify": false, NO_TRANSITION: true});
         if status.kind == crate::contracts::media::MediaKind::WallpaperEngine {
             params["we_id"] = json!(status.we_id);
         } else {
@@ -85,9 +95,11 @@ pub(super) fn commit(app: &mut App, output: &str) -> Task<Message> {
             }
             params["path"] = json!(status.path);
         }
-        app.daemon.client.call("wall.apply", params);
+        applies.push(params);
     }
-    app.invalidate_settings();
+    for params in applies {
+        app.call_apply(params);
+    }
     sync_monitors(app);
     app.retick();
     Task::none()
@@ -98,24 +110,14 @@ pub(in crate::app) fn sync_monitors(app: &mut App) {
         let Some(path) = id.strip_prefix(BackgroundControl::REVEAL_PREFIX) else {
             continue;
         };
-        let selected = app.config.str_path(path);
-        let selected = if selected.is_empty() {
-            app.config.str_path(keys::display::FILL_MODE)
-        } else {
-            selected
-        };
+        let selected = BackgroundControl::placement(&app.config, path);
         reveal.retarget(if matches!(selected.as_str(), "center" | "fit") { 1.0 } else { 0.0 });
     }
     if let Some(effects) = app.panels.effects.as_mut() {
         for monitor in effects.monitors_mut() {
             monitor.background = BackgroundControl::new(&app.config, &monitor.name);
-            let path = format!("{}.{}", keys::display::FILL_MODES, monitor.name);
-            let selected = app.config.str_path(&path);
-            let selected = if selected.is_empty() {
-                app.config.str_path(keys::display::FILL_MODE)
-            } else {
-                selected
-            };
+            let path = BackgroundControl::fill_path(&monitor.name);
+            let selected = BackgroundControl::placement(&app.config, &path);
             monitor.background_reveal =
                 app.panels.settings.bar_reveals.get(&BackgroundControl::reveal_id(&path)).map_or(
                     if matches!(selected.as_str(), "center" | "fit") { 1.0 } else { 0.0 },

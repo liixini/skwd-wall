@@ -18,6 +18,58 @@ fn wrap_rows_fit() {
     assert_eq!(rows.len(), 1);
 }
 
+fn wrapped(label: &str, max_width: f32) -> Vec<String> {
+    super::typography::wrap_text(label, max_width, |text| super::text_width(text, 10.0, false))
+}
+
+fn assert_lines_fit(label: &str, max_width: f32) {
+    let lines = wrapped(label, max_width);
+    for line in &lines {
+        assert!(super::text_width(line, 10.0, false) <= max_width, "{line}");
+    }
+    let kept: String = lines.concat().split_whitespace().collect();
+    let all: String = label.split_whitespace().collect();
+    assert_eq!(kept, all);
+}
+
+#[test]
+fn wrap_fits_unchanged() {
+    assert_eq!(wrapped("short title", 640.0), ["short title"]);
+}
+
+#[test]
+fn wrap_breaks_spaces() {
+    assert_eq!(wrapped("alpha beta gamma", 70.0), ["alpha beta", "gamma"]);
+    assert_lines_fit("alpha beta gamma delta epsilon", 70.0);
+}
+
+#[test]
+fn wrap_splits_long_token() {
+    let lines = wrapped("abcdefghijklmnopqrstuvwxyz", 70.0);
+    assert!(lines.len() > 1);
+    assert_lines_fit("abcdefghijklmnopqrstuvwxyz", 70.0);
+}
+
+#[test]
+fn wrap_breaks_separators() {
+    assert_eq!(wrapped("alpha_beta-gamma.delta", 72.0), ["alpha_beta-", "gamma.delta"]);
+    assert_lines_fit("one/two/three_four-five.six", 40.0);
+}
+
+#[test]
+fn wrap_breaks_cjk() {
+    let label = "美しい風景の壁紙コレクション";
+    assert!(wrapped(label, 70.0).len() > 1);
+    assert_lines_fit(label, 70.0);
+}
+
+#[test]
+fn wrap_every_line_fits() {
+    for width in [20.0, 33.0, 64.0, 100.0, 250.0] {
+        assert_lines_fit("bing-OHR.NavajoSandstone_EN-US9496261234 some words here", width);
+    }
+}
+
 #[test]
 fn ellipsize_width_budget() {
     let label = "fixing-resolution-for-red-blue-nord-black-3840x2160-v0-aznfxe7faquf1";
@@ -125,14 +177,14 @@ fn style_ratchet() {
     use std::path::Path;
 
     let allowed: HashMap<&str, [usize; 3]> = HashMap::from([
-        ("frontend/tagcloud/tagcloud.rs", [1, 0, 1]),
+        ("frontend/tagcloud/cloud.rs", [1, 0, 1]),
         ("frontend/browser/view.rs", [1, 4, 1]),
         ("app/view.rs", [2, 0, 0]),
         ("frontend/effects/presentation/controls.rs", [1, 0, 1]),
         ("frontend/effects/presentation/monitor.rs", [1, 0, 0]),
         ("frontend/effects/presentation/stage.rs", [1, 0, 0]),
         ("frontend/settings/inputs.rs", [0, 0, 1]),
-        ("frontend/settings/folio/folio.rs", [0, 2, 0]),
+        ("frontend/settings/folio/workbench.rs", [0, 2, 0]),
         ("frontend/settings/folio/control.rs", [0, 2, 0]),
         ("frontend/settings/folio/appearance.rs", [1, 0, 0]),
         ("frontend/settings/folio/diamond_toggle.rs", [0, 1, 0]),
@@ -262,13 +314,29 @@ fn folio_advance_ratchet() {
 
 #[test]
 fn folio_action_width_variants() {
-    assert_eq!(super::folio_action_width("retag", 1.0), 5.0 * 6.4 + 28.0);
+    let shaped = |label: &str, size: f32| super::measured_line_width(label, size, super::UI_FONT);
+    let label = "Filter help";
+    let (size, inset) = (super::TYPE_SMALL, super::FOLIO_BUTTON_INSET);
+    assert_eq!(super::folio_action_width(label, 1.0), shaped(label, size) + inset);
     assert_eq!(super::folio_action_width("a", 1.0), 52.0);
     assert_eq!(super::folio_action_width(&"x".repeat(80), 1.0), 190.0);
-    assert_eq!(super::folio_action_width("retag", 2.0), 2.0 * (5.0 * 6.4 + 28.0));
-    assert_eq!(super::folio_action_width_in("retag", 1.0, 52.0, 190.0), 5.0 * 6.4 + 28.0);
+    assert_eq!(super::folio_action_width(label, 2.0), shaped(label, 2.0 * size) + 2.0 * inset);
+    assert_eq!(super::folio_action_width("a", 2.0), 104.0);
     assert_eq!(super::folio_action_width_in("a", 1.0, 92.0, f32::INFINITY), 92.0);
     assert_eq!(super::folio_action_width_in(&"x".repeat(40), 1.0, 52.0, 132.0), 132.0);
+}
+
+#[test]
+fn action_fits_shaped_label() {
+    for label in ["筛选帮助", "フィルターのヘルプ", "مساعدة التصفية", "Справка по фильтрам"]
+    {
+        for scale in [0.9, 1.0, 1.5] {
+            let size = super::TYPE_SMALL * super::legible_type_scale(scale);
+            let shaped = super::measured_line_width(label, size, super::UI_FONT);
+            let width = super::folio_action_width_in(label, scale, 0.0, f32::INFINITY);
+            assert!(width >= shaped + super::FOLIO_BUTTON_INSET * scale, "{label} {scale}");
+        }
+    }
 }
 
 #[test]
@@ -313,6 +381,25 @@ fn settings_editor_and_toggle_bars_allow_content_to_set_height() {
 fn rtl_canvas_text_anchors_its_measured_width() {
     use iced::advanced::text::Alignment as TextAlignment;
     use iced::{Alignment, Color, Point};
+
+    const CHILD: &str = "SKWD_RTL_CANVAS_TEXT_TEST_CHILD";
+    const TEST: &str = "frontend::ui::misc::tests::rtl_canvas_text_anchors_its_measured_width";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run RTL canvas text test in a separate process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    crate::shell::use_bundled_fonts(crate::i18n::Script::Arabic);
+
     let latin = super::mid_text(
         "ALL",
         Point::new(100.0, 8.0),

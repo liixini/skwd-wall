@@ -9,9 +9,7 @@ pub fn try_delegate(arguments: &[String]) -> Option<i32> {
     let binary = helm_binary();
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
-
-        let error = std::process::Command::new(&binary).args(arguments).exec();
+        let error = crate::shell::exec(std::process::Command::new(&binary).args(arguments));
         eprintln!("skwd-wall: cannot delegate to {}: {error}", binary.display());
         Some(3)
     }

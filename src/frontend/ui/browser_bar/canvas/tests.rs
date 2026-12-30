@@ -9,6 +9,7 @@ use crate::frontend::ui::bar::BarItem;
 
 fn item(x: f32, w: f32, skew: f32, z: i32) -> BarItem {
     BarItem {
+        enabled: true,
         x,
         y: 0.0,
         w,

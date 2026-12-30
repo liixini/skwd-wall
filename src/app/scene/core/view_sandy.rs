@@ -81,7 +81,7 @@ impl SceneCore {
             .map_or((self.current, self.current), |(first, last)| (first.i, last.i));
 
         let cur_store = ctx.filtered[self.current] as usize;
-        let ring_quiet = self.sandy.swirl.target < 0.5 && self.sandy.swirl.x < 0.001;
+        let ring_quiet = self.sandy_ring_quiet();
         let video_live = self.preview_slot_idx() == Some(cur_store) && ring_quiet;
         let video_in = sandy_video_in(prog, video_live);
         let out_from = self
@@ -144,7 +144,7 @@ impl SceneCore {
             } else {
                 1.0
             };
-        let roll = self.flip_roll_for(store_idx, pl.x, strip_cy);
+        let roll = self.flip_roll_for(pl.x, strip_cy);
 
         let shh = params.slice_h * 0.5 * scale;
         let shw = params.slice_w * 0.5 * scale;
@@ -171,7 +171,8 @@ impl SceneCore {
                 near_ok: true,
             },
         );
-        sandy_card_border(&mut body, ctx.palette.primary, is_hover, is_current, pop, roll);
+        let borders = params.borders.fitted(shw, shh);
+        sandy_card_border(&mut body, ctx.palette.primary, borders, is_hover, is_current, pop, roll);
         self.card.filter_cache.push((body, store_idx as u32, roll));
         roll_in_cut(&mut body, roll);
         sinks.instances.push(body);
@@ -209,6 +210,7 @@ impl SceneCore {
                 self.card.flip_back_enabled,
             );
             big.flip = card_flip_shader_payload(phases.shader, self.current, self.card.flip_effect);
+            self.card.turned = self.still_turned(phases.shader).then_some(self.current);
             self.card.pending_back = Some(self.make_back_panel(
                 ctx,
                 cur_store,
@@ -235,6 +237,8 @@ impl SceneCore {
             hex_shape: HexShape::default(),
             triangle_direction: 0,
             quad: None,
+            sector: None,
+            disc: None,
         });
     }
 

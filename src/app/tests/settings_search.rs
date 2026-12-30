@@ -9,9 +9,6 @@ const ROTATE: &str = "rotate";
 const SECOND: usize = 1;
 const DESTRUCTIVE_QUERY: &str = "optimise";
 const EDITED_FPS: &str = "77";
-const HEX_QUERY: &str = "hex rows";
-const HEX: &str = "hex";
-const SLICES: &str = "slices";
 const GHOST: &str = "ghost row";
 
 fn searching(query: &str) -> App {
@@ -79,7 +76,7 @@ fn space_flips_in_place() {
     let tab = app.panels.settings.tab.clone();
     let _ = update(
         &mut app,
-        Message::KeyPressed(Key::Character(" ".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(Key::Character(" ".into()), keyboard::Modifiers::default(), None),
     );
     assert_eq!(app.config.flag(RANDOM_ROTATE), !before);
     assert!(app.panels.settings.search_open);
@@ -104,7 +101,7 @@ fn space_outside_activates() {
     app.panels.settings.focus = SettingsFocus::Index;
     let _ = update(
         &mut app,
-        Message::KeyPressed(Key::Character(" ".into()), keyboard::Modifiers::default()),
+        Message::KeyPressed(Key::Character(" ".into()), keyboard::Modifiers::default(), None),
     );
     assert_eq!(app.panels.settings.focus, SettingsFocus::Sections);
 }
@@ -208,7 +205,7 @@ fn escape_reaches_from_field() {
     let mut app = searching("fps");
     let _ = update(
         &mut app,
-        Message::KeyPressed(Key::Named(Named::Escape), keyboard::Modifiers::default()),
+        Message::KeyPressed(Key::Named(Named::Escape), keyboard::Modifiers::default(), None),
     );
     assert!(app.panels.settings.search_query.is_empty());
 }
@@ -219,7 +216,7 @@ fn control_f_opens_search() {
     let _ = update(&mut app, Message::ToggleSettings);
     let _ = update(
         &mut app,
-        Message::KeyPressed(Key::Character("f".into()), keyboard::Modifiers::CTRL),
+        Message::KeyPressed(Key::Character("f".into()), keyboard::Modifiers::CTRL, None),
     );
     assert!(app.panels.settings.search_open);
 }
@@ -378,19 +375,81 @@ fn escape_cancels_number_edit() {
 }
 
 #[test]
-fn wake_keeps_total() {
-    use skwd_config::keys::selector::DISPLAY_MODE;
+fn typing_reuses_index() {
+    use crate::frontend::settings::OLD_PLACES;
+    let mut app = searching("m");
+    let before = OLD_PLACES.with(std::cell::Cell::get);
+    for query in ["mu", "mut", "mute"] {
+        let _ = update(&mut app, Message::Settings(SettingsMsg::SearchInput(query.into())));
+    }
+    assert_eq!(OLD_PLACES.with(std::cell::Cell::get), before);
+    assert!(!app.panels.settings.search_results.is_empty());
+}
+
+#[test]
+fn display_pick_drops_index() {
+    let mut app = searching("mute");
+    assert!(app.panels.settings.search_index.is_some());
+    let _ = update(&mut app, Message::Settings(SettingsMsg::PickDisplay("DP-1".into())));
+    assert!(app.panels.settings.search_index.is_none());
+}
+
+#[test]
+fn search_view_skips_page() {
+    use crate::frontend::settings::OLD_PLACES;
+    let mut app = searching("mute");
+    app.scene.viewport = (1366.0, 768.0);
+    app.panels.settings.tab = crate::frontend::settings::page::COLOURS_PALETTE_SOURCE.into();
+    let before = OLD_PLACES.with(std::cell::Cell::get);
+    drop(crate::app::view::view_single(&app));
+    assert_eq!(OLD_PLACES.with(std::cell::Cell::get), before);
+}
+
+fn ask_state(app: &mut App) {
+    let reply = crate::infrastructure::runtime::Reply::new(Box::new(|_: &str| {}));
+    let query = crate::infrastructure::runtime::Wake::Query("state".into(), reply);
+    let _ = update(app, Message::Daemon(query));
+}
+
+#[test]
+fn state_queries_compose_once() {
+    use crate::frontend::settings::OLD_PLACES;
     let mut app = test_app();
     app.panels.settings.open = true;
-    app.config.save_key(DISPLAY_MODE, json!(SLICES));
+    app.panels.settings.tab = crate::frontend::settings::page::COLOURS_PALETTE_SOURCE.into();
+    let before = OLD_PLACES.with(std::cell::Cell::get);
+    ask_state(&mut app);
+    let first = OLD_PLACES.with(std::cell::Cell::get) - before;
+    ask_state(&mut app);
+    ask_state(&mut app);
+    assert!(first > 0);
+    assert_eq!(OLD_PLACES.with(std::cell::Cell::get) - before, first);
+}
+
+#[test]
+fn state_page_follows_changes() {
+    let mut app = test_app();
+    app.panels.settings.open = true;
+    ask_state(&mut app);
+    assert!(app.panels.settings.page_shape.is_some());
+    let _ = update(&mut app, Message::Settings(SettingsMsg::PickDisplay("DP-1".into())));
+    assert!(app.panels.settings.page_shape.is_none());
+}
+
+#[test]
+fn preview_toggle_keeps_total() {
+    use skwd_config::keys::transition::PREVIEW;
+    let mut app = test_app();
+    app.panels.settings.open = true;
+    app.config.save_key(PREVIEW, json!(false));
     let _ = update(&mut app, Message::Settings(SettingsMsg::SearchOpen));
-    let _ = update(&mut app, Message::Settings(SettingsMsg::SearchInput(HEX_QUERY.into())));
+    let _ =
+        update(&mut app, Message::Settings(SettingsMsg::SearchInput("preview frame rate".into())));
     let shown = titles(&app);
     let total = app.panels.settings.search_total;
-    assert!(app.panels.settings.search_results.iter().any(|result| result.wake.is_some()));
-    app.config.save_key(DISPLAY_MODE, json!(HEX));
+    assert!(app.panels.settings.search_results.iter().any(|result| result.live().is_some()));
+    app.config.save_key(PREVIEW, json!(true));
     let _ = update(&mut app, Message::Settings(SettingsMsg::Commit));
     assert_eq!(titles(&app), shown);
     assert_eq!(app.panels.settings.search_total, total);
-    assert!(app.panels.settings.search_results.iter().all(|result| result.wake.is_none()));
 }

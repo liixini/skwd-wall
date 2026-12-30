@@ -21,7 +21,7 @@ tags-clear-count = Rensa { $count }
 tags-search-mode-tags = Taggar
 tags-search-mode-describe = Beskriv
 tags-search-tags-placeholder = Sök bland taggar och metadata…
-tags-search-range-help = Intervall: width:1920..3840 · duration:<30s · size:>=10MiB · | betyder ELLER · - utesluter
+tags-search-range-help = Intervall: width:1920..3840 · duration:<30s · size:>=10MiB · f:"namn" · | betyder ELLER · - utesluter
 tags-search-predicates = Metadatafilter
 tags-search-describe-placeholder = Beskriv bakgrundsbilden du vill ha…
 tags-search-model-default = SigLIP2 B/16

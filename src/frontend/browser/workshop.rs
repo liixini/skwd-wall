@@ -1,3 +1,5 @@
+use crate::frontend::ui::probe::Press;
+use crate::frontend::ui::reason;
 use iced::alignment::Horizontal;
 use iced::widget::{Space, button, column, container, image, scrollable, stack, text};
 use iced::{Alignment, Element, Length, Padding, Size};
@@ -283,8 +285,11 @@ fn details_rail<'a>(
             folio_action(
                 save_label(item),
                 false,
-                (!item.downloaded && !item.downloading)
-                    .then(|| BrowserIntent::Update(BrowserMsg::Download(item.id.clone()))),
+                Press::when(
+                    !item.downloaded && !item.downloading,
+                    BrowserIntent::Update(BrowserMsg::Download(item.id.clone())),
+                    reason::UNAVAILABLE,
+                ),
                 Length::Fill,
                 scale,
                 pal,
@@ -566,15 +571,17 @@ fn media_thumbnail<'a>(
     } else {
         artwork
     };
-    button(content)
+    let thumb = button(content)
         .width(Length::Fixed(GALLERY_THUMB_WIDTH * scale))
         .height(Length::Fixed(GALLERY_THUMB_HEIGHT * scale))
         .padding(GALLERY_PADDING * scale)
-        .on_press(BrowserIntent::Update(BrowserMsg::SelectPreview(asset)))
         .style(move |_, status| {
             crate::frontend::ui::folio_button_style(selected, false, pal, status)
-        })
-        .into()
+        });
+    crate::frontend::ui::probe::pressing(
+        thumb,
+        Some(BrowserIntent::Update(BrowserMsg::SelectPreview(asset))),
+    )
 }
 
 fn media_url(item: &BrowserItem, asset: usize) -> Option<std::borrow::Cow<'_, str>> {

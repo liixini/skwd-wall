@@ -153,7 +153,7 @@ fn tags_offer_clear() {
     browser.request.steam.cycle_tag("Anime");
     browser.request.steam.cycle_tag("Anime");
     let tags = section(&browser, "browser-group-tags");
-    assert!(tags.actions.iter().any(|action| action.message.is_some()));
+    assert!(tags.actions.iter().any(|action| action.enabled));
     let anime = tags.entries.iter().find(|entry| entry.id == "Anime").expect("anime");
     assert_eq!(anime.mark, TagMark::Exclude);
     assert!(anime.title.starts_with('\u{2212}'));
@@ -200,7 +200,7 @@ fn exact_sizes_multi_select() {
     let sizes = section(&browser, "browser-group-resolution");
     assert_eq!(chosen(&sizes), ["1920x1080", "3840x2160"]);
     let modes: Vec<_> =
-        sizes.actions.iter().map(|action| (action.current, action.message.is_some())).collect();
+        sizes.actions.iter().map(|action| (action.current, action.enabled)).collect();
     assert_eq!(modes, [(false, true), (true, false)]);
 }
 

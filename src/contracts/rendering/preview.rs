@@ -11,9 +11,6 @@ pub struct PreviewRequest {
     pub shader: ShaderSpec,
 }
 
-/// Consumer-owned boundary between effect presentation and a preview renderer.
-///
-/// The associated output keeps this contract independent of any UI or GPU framework.
 pub trait PreviewRenderer<Message> {
     type Output;
 

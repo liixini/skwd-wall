@@ -1,0 +1,26 @@
+{
+  "generator": {
+    "program": "skwd-wall-draw",
+    "sha256": "42645734876c784f096c0b17f45119699d46bd385e4a1ff19b0ee2ab296d5f90",
+    "base": "cd5c644",
+    "task": "media-transitions"
+  },
+  "pack_manifest_sha256": "590026c511975134d867121f1b83d35de256b4a507794468deb57bb47429a50f",
+  "models": {
+    "lineart.onnx": "425b670481b1b48a16fe439d74a1db457656ecb3e676aaccc356c3fc2eb2369d",
+    "depth.onnx": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+    "cutout.onnx": "27cab7065f83c4be665e92d35515d5470bd02f2b3983849c851333ef27405ddc",
+    "faces.onnx": "403b5bc93b6ff789b7d183418df4a1364049bac00c24acd927604a7ff6891483",
+    "heads.onnx": "345ec7870d519841aa153f1a6383922aa6565c7cce40795e7019bdaea9b96a2a"
+  },
+  "inputs": {
+    "Tori-Jade.webp": "fe6f6716176e4de878c7a626f8cecc5191fe5e85bd7e8482970770ee8fe1c498",
+    "Flower-3.webp": "7d91c433e46df8487f207fcb6804e334483a9dd012cda9b388e5efb441eb07b9"
+  },
+  "outputs": {
+    "Tori-Jade/analysis.json": "26f4ddd26e37a35652770d0d7e232a3fd8cbf53110c17674a98d29cf3d44d7a4",
+    "Tori-Jade/maps.skm": "87456acd6383c12b42dedefb9b97d2324ce16117dac203fca279275d7fd312f7",
+    "Flower-3/analysis.json": "b5bc284e9056cfa74cdf1f40fbe72b55e098b74dd6c106485a6eb9bea468d2d1",
+    "Flower-3/maps.skm": "8bef9b8e3e04bcaca86e2d48f9afc6b1377c3b4ae0bdadafb02550d9b3536de6"
+  }
+}

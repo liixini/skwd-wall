@@ -182,3 +182,7 @@ schedule-weather-snowy = snowy
 schedule-weather-stormy = stormy
 schedule-weather-foggy = foggy
 schedule-weather-windy = windy
+
+schedule-kind-appearance = System appearance
+schedule-sentence-appearance = System appearance is { $appearance }
+schedule-appearance-none = No preference

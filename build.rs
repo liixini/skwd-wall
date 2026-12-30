@@ -8,6 +8,31 @@ use std::path::{Path, PathBuf};
 fn main() {
     generate_taxonomy_aliases();
     generate_embedded_locales();
+    compile_footage_vulkan();
+    link_private_ffmpeg();
+}
+
+fn link_private_ffmpeg() {
+    const FFMPEG_DIR: &str = "FFMPEG_DIR";
+    const PRIVATE_FFMPEG: &str = "-Wl,-rpath,$ORIGIN/../lib/skwd-paper";
+    println!("cargo:rerun-if-env-changed={FFMPEG_DIR}");
+    if env::var_os(FFMPEG_DIR).is_some() {
+        println!("cargo:rustc-link-arg-bins={PRIVATE_FFMPEG}");
+    }
+}
+
+fn compile_footage_vulkan() {
+    const SHIM: &str = "native/footage_vulkan.c";
+    const LIBRARY: &str = "skwd-wall-footage-vulkan";
+    const PAPER_HEADERS: &str = "DEP_PAPER_FFVK_INCLUDE";
+    const QUIET_DEPRECATIONS: &str = "-Wno-deprecated-declarations";
+    println!("cargo:rerun-if-changed={SHIM}");
+    let headers = env::var_os(PAPER_HEADERS).expect("paper-ffvk include paths");
+    cc::Build::new()
+        .file(SHIM)
+        .flag_if_supported(QUIET_DEPRECATIONS)
+        .includes(env::split_paths(&headers))
+        .compile(LIBRARY);
 }
 
 fn generate_taxonomy_aliases() {

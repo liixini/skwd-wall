@@ -20,7 +20,9 @@ allow = [
     "GPL-3.0-or-later",
     "ISC",
     "MIT",
+    "MPL-2.0",
     "Unicode-3.0",
+    "WTFPL",
     "Zlib",
 ]
 confidence-threshold = 0.8
@@ -43,14 +45,16 @@ skip = [
     { crate = "calloop-wayland-source@0.3.0", reason = "The pinned Iced and layershell stacks use adjacent Wayland generations." },
     { crate = "foldhash@0.1.5", reason = "The pinned wgpu graph spans adjacent hashbrown generations." },
     { crate = "getrandom@0.3.4", reason = "The test and runtime dependency graphs use adjacent getrandom generations." },
-    { crate = "hashbrown@0.14.5", reason = "The pinned Iced and wgpu graphs require different hashbrown generations." },
     { crate = "hashbrown@0.15.5", reason = "The pinned Iced and wgpu graphs require different hashbrown generations." },
     { crate = "hashbrown@0.16.1", reason = "The pinned Iced and wgpu graphs require different hashbrown generations." },
     { crate = "linux-raw-sys@0.4.15", reason = "The pinned Iced and layershell stacks use adjacent rustix generations." },
+    { crate = "nom@7.1.3", reason = "Only bindgen, the ffmpeg-sys build dependency, still uses the previous nom major." },
     { crate = "rustc-hash@1.1.0", reason = "The current compiler and shader dependency graph uses both supported major versions." },
     { crate = "rustix@0.38.44", reason = "The pinned Iced and layershell stacks use adjacent rustix generations." },
+    { crate = "shlex@1.3.0", reason = "Only bindgen, the ffmpeg-sys build dependency, still uses the previous shlex major." },
     { crate = "smithay-client-toolkit@0.19.2", reason = "The pinned Iced and layershell stacks use adjacent Wayland generations." },
     { crate = "smol_str@0.2.2", reason = "The pinned Iced and layershell stacks use adjacent string crate generations." },
+    { crate = "syn@2.0.117", reason = "The serde, Iced and ffmpeg-sys proc-macro graphs still use syn 2 while zerovec-derive and the zbus macros use syn 3." },
     { crate = "thiserror@1.0.69", reason = "The pinned Iced and layershell stacks span both supported thiserror majors." },
     { crate = "thiserror-impl@1.0.69", reason = "The pinned Iced and layershell stacks span both supported thiserror majors." },
 ]
@@ -63,6 +67,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     "https://github.com/liixini/skwd-iced-layershell.git",
     "https://github.com/liixini/skwd-iced-wgpu.git",
+    "https://github.com/liixini/skwd-cryoglyph.git",
 ]
 
 [sources.allow-org]

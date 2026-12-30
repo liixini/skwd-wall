@@ -57,13 +57,9 @@ settings-tab-note-displays = Смотрите, что показывает ка�
 settings-tab-note-sources = Выберите, где искать и откуда загружать новые обои.
 settings-tab-note-automation = Запускайте расписания и команды при смене обоев.
 settings-tab-note-theme = Выберите, как цвета обоев применяются к остальному рабочему столу.
-settings-studio-preview = Предпросмотр раскладки
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Поиск настроек
-settings-studio-title = Настройка: { $mode }
-settings-studio-intro = Выберите семейство раскладок, затем настройте всю раскладку или отдельные карточки.
-settings-studio-back = < Настройки
 settings-control-enabled = Включено
 settings-control-disabled = Выключено
 settings-control-confirm = Подтвердить: { $label }
@@ -115,14 +111,12 @@ settings-place-bar = Панель и поиск
 settings-place-wallpapers = Обои
 settings-place-keybinds = Сочетания клавиш
 settings-place-system = Система
-settings-place-note-home = Любая настройка находится в одном поиске. Изменения сохраняются сразу.
 settings-place-note-bar = Панель фильтров над выбором и то, как начинается поиск обоев.
 settings-place-note-wallpapers = Что показывает каждый экран и как он воспроизводит, звучит и отдыхает.
 settings-place-note-colours = Откуда берётся цвет, как он выглядит и куда уходит, сверху вниз.
 settings-place-note-library = Ваши папки, кто какие видит и файлы, которые хранит Skwd.
 settings-place-note-automation = Что происходит без вас: смена, расписания, запуск и ваши команды.
 settings-place-note-system = Производительность выбора, батарея, язык и справка.
-settings-place-index-home = Ищите везде или начните с того, что используете чаще всего.
 settings-place-index-layout = Форма окна выбора, его место и то, как оно открывается.
 settings-place-index-bar = Выберите фильтры, параметры поиска, семантические модели и панели, которые остаются видимыми.
 settings-place-index-library = Расположения, профили, миниатюры, кэши и восстановление.
@@ -141,3 +135,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } и { $fourth }
         [many] { $first }, { $second }, { $third } и другие
     }
+settings-studio-open = Открыть «Макет»

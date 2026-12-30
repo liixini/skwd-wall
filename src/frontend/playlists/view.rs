@@ -1,3 +1,5 @@
+use crate::frontend::ui::probe::Press;
+use crate::frontend::ui::reason;
 use iced::widget::{button, column, container, image, scrollable, text};
 use iced::{Alignment, Background, ContentFit, Element, Length, Padding};
 
@@ -87,17 +89,16 @@ fn playlist_index<'a>(
         ]
         .spacing(9.0 * scale)
         .align_y(Alignment::Center);
-        items = items.push(
-            button(content)
-                .width(Length::Fill)
-                .padding([9.0 * scale, 10.0 * scale])
-                .on_press(Message::Pl(PlMsg::Select(id)))
-                .style(move |_theme, status| {
+        items = items.push(crate::frontend::ui::probe::pressing(
+            button(content).width(Length::Fill).padding([9.0 * scale, 10.0 * scale]).style(
+                move |_theme, status| {
                     crate::frontend::ui::folio_line_button_style(
                         selected, false, palette, 1.0, status,
                     )
-                }),
-        );
+                },
+            ),
+            Some(Message::Pl(PlMsg::Select(id))),
+        ));
     }
     if playlists.lists.is_empty() {
         items = items.push(
@@ -144,7 +145,11 @@ fn playlist_index<'a>(
             crate::frontend::ui::folio_action(
                 "+",
                 !playlists.new_buf.trim().is_empty(),
-                (!playlists.new_buf.trim().is_empty()).then_some(Message::Pl(PlMsg::NewSubmit)),
+                Press::when(
+                    !playlists.new_buf.trim().is_empty(),
+                    Message::Pl(PlMsg::NewSubmit),
+                    reason::EMPTY,
+                ),
                 Length::Fixed(42.0 * scale),
                 scale,
                 palette,
@@ -224,12 +229,11 @@ fn colour_picker<'a>(
         let bucket = crate::frontend::ui::strip_bucket(index);
         let active = selected.contains(&bucket);
         let colour = crate::frontend::ui::swatch_color(index, active);
-        swatches = swatches.push(
+        swatches = swatches.push(crate::frontend::ui::probe::pressing(
             button(text(""))
                 .width(Length::Fixed(width))
                 .height(Length::Fixed(21.0 * scale.max(1.0)))
                 .padding(0)
-                .on_press(Message::Pl(PlMsg::ColorPick(id, bucket)))
                 .style(move |_theme, status| {
                     crate::frontend::ui::flat_button_style(
                         colour,
@@ -242,7 +246,8 @@ fn colour_picker<'a>(
                         status,
                     )
                 }),
-        );
+            Some(Message::Pl(PlMsg::ColorPick(id, bucket))),
+        ));
     }
     swatches.into()
 }
@@ -405,7 +410,11 @@ fn sequence_rail<'a>(
                     crate::frontend::ui::folio_action(
                         "\u{2c4}",
                         false,
-                        (index > 0).then_some(Message::Pl(PlMsg::MoveMember(id, key.clone(), -1,))),
+                        Press::when(
+                            index > 0,
+                            Message::Pl(PlMsg::MoveMember(id, key.clone(), -1)),
+                            reason::EDGE,
+                        ),
                         Length::Fixed(26.0 * scale),
                         scale * 0.78,
                         palette,
@@ -413,11 +422,11 @@ fn sequence_rail<'a>(
                     crate::frontend::ui::folio_action(
                         "\u{2c5}",
                         false,
-                        (index + 1 < total).then_some(Message::Pl(PlMsg::MoveMember(
-                            id,
-                            key.clone(),
-                            1,
-                        ))),
+                        Press::when(
+                            index + 1 < total,
+                            Message::Pl(PlMsg::MoveMember(id, key.clone(), 1)),
+                            reason::EDGE,
+                        ),
                         Length::Fixed(26.0 * scale),
                         scale * 0.78,
                         palette,

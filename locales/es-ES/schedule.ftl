@@ -182,3 +182,7 @@ schedule-weather-snowy = nevado
 schedule-weather-stormy = tormentoso
 schedule-weather-foggy = niebla
 schedule-weather-windy = ventoso
+
+schedule-kind-appearance = Apariencia del sistema
+schedule-sentence-appearance = La apariencia del sistema es { $appearance }
+schedule-appearance-none = Sin preferencia

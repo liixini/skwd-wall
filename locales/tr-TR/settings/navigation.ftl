@@ -57,13 +57,9 @@ settings-tab-note-displays = Her ekranın gösterdiği içeriği görün, yerle�
 settings-tab-note-sources = Yeni duvar kâğıtlarının nereden bulunup indirileceğini seçin.
 settings-tab-note-automation = Duvar kâğıdı değişikliklerinde zamanlamaları ve komutları çalıştırın.
 settings-tab-note-theme = Duvar kâğıdı renklerinin masaüstünün geri kalanına nasıl uygulanacağını seçin.
-settings-studio-preview = Düzeni önizle
 settings-group-playback-audio = { settings-section-audio }
 settings-nav-search-shortcut = Ctrl F
 settings-nav-search = Ayarlarda ara
-settings-studio-title = { $mode } stilini düzenle
-settings-studio-intro = Bir yerleşim grubu seçin, ardından tüm yerleşimi veya tek tek kartları ayarlayın.
-settings-studio-back = < Ayarlar
 settings-control-enabled = Etkin
 settings-control-disabled = Devre dışı
 settings-control-confirm = { $label } işlemini onayla
@@ -114,14 +110,12 @@ settings-place-bar = Çubuk ve arama
 settings-place-wallpapers = Duvar kâğıtları
 settings-place-keybinds = Kısayollar
 settings-place-system = Sistem
-settings-place-note-home = Her ayar bir arama uzağında. Değişiklikler yaptıkça kaydedilir.
 settings-place-note-bar = Seçicinin üstündeki filtre çubuğu ve duvar kâğıdı aramasının nasıl başladığı.
 settings-place-note-wallpapers = Her ekranın ne gösterdiği ve nasıl oynattığı, ses verdiği ve dinlendiği.
 settings-place-note-colours = Rengin nereden geldiği, nasıl göründüğü ve nereye gittiği, yukarıdan aşağıya.
 settings-place-note-library = Klasörleriniz, hangilerini kimin gördüğü ve Skwd'nin tuttuğu dosyalar.
 settings-place-note-automation = Siz olmadan olanlar: döndürme, zamanlamalar, başlangıç ve kendi komutlarınız.
 settings-place-note-system = Seçici performansı, pil, dil ve yardım.
-settings-place-index-home = Her şeyde arayın ya da en çok kullandığınızdan başlayın.
 settings-place-index-layout = Seçicinin biçimi, yeri ve nasıl açıldığı.
 settings-place-index-bar = Filtreleri, arama seçeneklerini, anlamsal modelleri ve görünür kalan panelleri seçin.
 settings-place-index-library = Konumlar, profiller, küçük resimler, önbellekler ve kurtarma.
@@ -140,3 +134,4 @@ settings-list = { $count ->
        *[four] { $first }, { $second }, { $third } ve { $fourth }
         [many] { $first }, { $second }, { $third } ve diğerleri
     }
+settings-studio-open = Düzen'i aç

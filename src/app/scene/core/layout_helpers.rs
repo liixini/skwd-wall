@@ -1,4 +1,6 @@
+use crate::frontend::animation::lerp;
 use crate::frontend::scene::InstanceRaw;
+use crate::frontend::scene::layout::CardBorders;
 
 pub(super) const EDITORIAL_CARDS: usize = 5;
 pub(super) const EDITORIAL_HERO_COLUMNS: usize = 2;
@@ -12,6 +14,13 @@ pub(super) const TOP_BAR: f32 = 50.0;
 pub(super) const STORM_CUTOFF: f32 = 15.0;
 pub(super) const NEAR_MIN_DISPLAY_W: f32 = crate::rendering::scene::atlas::FAR_W as f32;
 pub(super) const SCROLL_DECAY: f32 = 8.0;
+pub(super) const REST_BORDER: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
+pub(super) const SCRIM: iced::Color = iced::Color::BLACK;
+pub(super) const SLICE_HOVER_BORDER: f32 = 1.0;
+pub(super) const HEX_HOVER_BORDER: f32 = 2.0;
+pub(super) const HAND_HOVER_BORDER: f32 = 1.0;
+const SANDY_HOVER_BORDER: f32 = 2.0;
+const SANDY_FRAME_POP: f32 = 1.5625;
 
 pub(super) fn near_qualifies(
     is_current: bool,
@@ -95,24 +104,34 @@ pub(super) fn slice_scroll_steps(accumulator: &mut f32, amount: f32) -> i64 {
     }
 }
 
-pub(super) fn color4(color: iced::Color, alpha: f32) -> [f32; 4] {
-    [color.r, color.g, color.b, alpha]
+pub(super) fn linear4(color: iced::Color, alpha: f32) -> [f32; 4] {
+    let [r, g, b, _] = color.into_linear();
+    [r, g, b, alpha]
+}
+
+pub(super) fn blend(from: [f32; 4], to: [f32; 4], amount: f32) -> [f32; 4] {
+    std::array::from_fn(|at| from[at] + (to[at] - from[at]) * amount)
 }
 
 pub(super) fn sandy_card_border(
     body: &mut InstanceRaw,
     primary: iced::Color,
+    borders: CardBorders,
     is_hover: bool,
     is_current: bool,
     pop: f32,
     unfold: f32,
 ) {
-    if is_hover || is_current {
-        body.border = color4(primary, if is_hover { 1.0 } else { (0.7 + 0.3 * pop) * unfold });
-        body.params[1] = if is_hover { 2.0 } else { 1.6 + 0.9 * pop };
+    if is_hover {
+        let hover = borders.hover(SANDY_HOVER_BORDER);
+        body.border = linear4(primary, 1.0);
+        body.params[1] = if is_current { hover.max(borders.selected) } else { hover };
+    } else if is_current {
+        body.border = linear4(primary, (0.7 + 0.3 * pop) * unfold);
+        body.params[1] = borders.selected * lerp(1.0, SANDY_FRAME_POP, pop);
     } else {
         body.border = [0.0, 0.0, 0.0, 0.5 * unfold];
-        body.params[1] = 1.1;
+        body.params[1] = borders.card;
     }
 }
 

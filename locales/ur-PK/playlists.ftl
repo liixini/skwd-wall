@@ -86,7 +86,7 @@ playlists-edit = Edit playlists
 playlists-picker-search = Search by name or ID
 playlists-picker-no-match = اس تلاش سے کوئی پلے لسٹ میل نہیں کھاتی۔
 playlists-picker-hint = منتخب کریں کہ کون سے والپیپر دیکھنے ہیں۔ پلے بیک جیسا ہے ویسا ہی رہے گا۔
-playlists-filter-help = Filter reference
+playlists-filter-help = فلٹر حوالہ
 playlists-help-combine = فلٹرز کو خالی جگہ سے الگ کریں۔ فولڈر اصولوں کے سوا ہر فلٹر میل کھانا چاہیے؛ درج کسی بھی فولڈر کی چیز شمار ہوتی ہے۔ خالی جگہ والے راستوں کو واوین میں رکھیں۔
 playlists-help-source = all / favourites
     Start with all wallpapers or only favourites.

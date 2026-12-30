@@ -4,15 +4,21 @@ use iced::{Alignment, Point, Size};
 use crate::frontend::animation::smoothstep;
 use crate::frontend::scene::BackPanel;
 use crate::frontend::theme::Palette;
-use crate::frontend::ui::{UI_FONT, ellipsize_text, mid_text, with_alpha};
-use crate::i18n::tr;
+use crate::frontend::ui::{UI_FONT, mid_text, with_alpha};
+use crate::i18n::{capitals, tr};
 
 use super::super::super::bar::{ICON_FAV, ICON_HIDDEN};
 use super::super::super::misc::NERD_FONT;
 use super::geometry::BackGeometry;
-use super::layout::{BackLayout, TOGGLE_INSET, back_rise};
+use super::layout::{BackLayout, LABEL_TEXT, TOGGLE_INSET, VALUE_TEXT, back_rise};
 
 const ICON_FAV_OUTLINE: &str = "\u{f02d5}";
+const KICKER_TEXT: f32 = 10.0;
+pub(super) const CHIP_TEXT: f32 = 9.0;
+const REMOVE_TEXT: f32 = 11.0;
+pub(super) const CHIP_INSET: f32 = 11.0;
+const FACT_LABEL_DROP: f32 = 6.0;
+const FACT_VALUE_LIFT: f32 = 7.0;
 
 struct MastheadToggle {
     at: (f32, f32, f32),
@@ -59,7 +65,7 @@ fn draw_toggle(
     let (x, y, size) = (toggle.at.0, toggle.at.1 + delta_y, toggle.at.2);
     let alpha = fade * amount;
     let fill = toggle.fill;
-    let button_size = layout.masthead.3 - TOGGLE_INSET;
+    let button_size = layout.masthead.3 - geometry.px(TOGGLE_INSET);
     let button = geometry.path(&Path::rectangle(
         Point::new(x - button_size * 0.5, y - button_size * 0.5),
         Size::new(button_size, button_size),
@@ -96,7 +102,7 @@ pub(super) fn draw_fields(
     let kind = if panel.kind_label.is_empty() {
         tr("card-back-asset").to_string()
     } else {
-        panel.kind_label.to_uppercase()
+        capitals(panel.kind_label)
     };
     let (kicker_amount, kicker_delta_y) = back_rise(progress, 0.0);
     geometry.fill_text(
@@ -108,31 +114,28 @@ pub(super) fn draw_fields(
                 layout.kicker_cy + kicker_delta_y,
             ),
             with_alpha(palette.primary, fade * kicker_amount),
-            10.0,
+            geometry.px(KICKER_TEXT),
             UI_FONT,
             layout.lead_align(),
         ),
     );
     let (title_amount, title_delta_y) = back_rise(progress, 0.65);
-    let title_left = layout.title_left;
-    geometry.fill_text(
-        frame,
-        mid_text(
-            ellipsize_text(
-                &panel.title,
+    for (row, line) in layout.title_lines.iter().enumerate() {
+        geometry.fill_text(
+            frame,
+            mid_text(
+                line.as_str(),
+                Point::new(
+                    layout.lead(layout.title_left, layout.title_right),
+                    layout.title_cy + row as f32 * layout.title_line_height + title_delta_y,
+                ),
+                with_alpha(palette.surface_text, fade * title_amount),
                 layout.title_size,
-                (layout.title_right - title_left).max(48.0),
+                UI_FONT,
+                layout.lead_align(),
             ),
-            Point::new(
-                layout.lead(title_left, layout.title_right),
-                layout.title_cy + title_delta_y,
-            ),
-            with_alpha(palette.surface_text, fade * title_amount),
-            layout.title_size,
-            UI_FONT,
-            layout.lead_align(),
-        ),
-    );
+        );
+    }
 
     for (index, ((label, value), &fact)) in panel.fields.iter().zip(layout.facts.iter()).enumerate()
     {
@@ -141,10 +144,10 @@ pub(super) fn draw_fields(
         geometry.fill_text(
             frame,
             mid_text(
-                label.to_uppercase(),
-                Point::new(x, y + 6.0 + delta_y),
+                capitals(label),
+                Point::new(x, y + geometry.px(FACT_LABEL_DROP) + delta_y),
                 with_alpha(palette.primary, 0.72 * fade * amount),
-                8.5,
+                geometry.px(LABEL_TEXT),
                 UI_FONT,
                 layout.lead_align(),
             ),
@@ -153,9 +156,9 @@ pub(super) fn draw_fields(
             frame,
             mid_text(
                 value.clone(),
-                Point::new(x, y + height - 7.0 + delta_y),
+                Point::new(x, y + height - geometry.px(FACT_VALUE_LIFT) + delta_y),
                 with_alpha(palette.surface_text, 0.9 * fade * amount),
-                12.0,
+                geometry.px(VALUE_TEXT),
                 UI_FONT,
                 layout.lead_align(),
             ),
@@ -192,7 +195,7 @@ pub(super) fn draw_tags(
                 layout.tags_label_cy + label_delta_y,
             ),
             with_alpha(palette.surface_text, 0.52 * fade * label_amount),
-            8.5,
+            geometry.px(LABEL_TEXT),
             UI_FONT,
             layout.lead_align(),
         ),
@@ -225,10 +228,13 @@ pub(super) fn draw_tags(
         geometry.fill_text(
             frame,
             mid_text(
-                tag.to_uppercase(),
-                Point::new(layout.lead_edge((x, y, width, height), 11.0), y + height / 2.0),
+                capitals(tag),
+                Point::new(
+                    layout.lead_edge((x, y, width, height), geometry.px(CHIP_INSET)),
+                    y + height / 2.0,
+                ),
                 with_alpha(palette.surface_text, 0.84 * alpha),
-                9.0,
+                geometry.px(CHIP_TEXT),
                 UI_FONT,
                 layout.lead_align(),
             ),
@@ -237,9 +243,12 @@ pub(super) fn draw_tags(
             frame,
             mid_text(
                 String::from("×"),
-                Point::new(layout.trail_edge((x, y, width, height), 11.0), y + height / 2.0),
+                Point::new(
+                    layout.trail_edge((x, y, width, height), geometry.px(CHIP_INSET)),
+                    y + height / 2.0,
+                ),
                 with_alpha(palette.primary, 0.82 * alpha),
-                11.0,
+                geometry.px(REMOVE_TEXT),
                 UI_FONT,
                 Alignment::Center,
             ),
@@ -261,7 +270,7 @@ pub(super) fn draw_tags(
                 crate::i18n::tr_args!("card-back-more", count => hidden),
                 Point::new(x + width / 2.0, y + height / 2.0),
                 with_alpha(palette.surface_variant_text, 0.62 * alpha),
-                8.5,
+                geometry.px(LABEL_TEXT),
                 UI_FONT,
                 Alignment::Center,
             ),
@@ -298,7 +307,7 @@ pub(super) fn draw_add(
                 format!("+  {}", tr("card-back-add-tag")),
                 Point::new(x + width / 2.0, y + height / 2.0),
                 with_alpha(palette.primary, label_alpha),
-                9.0,
+                geometry.px(CHIP_TEXT),
                 UI_FONT,
                 Alignment::Center,
             ),

@@ -1,5 +1,5 @@
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{ActionId, Builder, Control, NIRI_SNIPPET, keys};
+use crate::contracts::picker::STUDIO_ENGINE;
 use crate::contracts::settings::SettingsSource;
 use crate::i18n::{tr, tr_args};
 
@@ -35,7 +35,8 @@ pub(super) fn engine_options(available: &[String], current: &str) -> Vec<(&'stat
         ("pywal", tr("settings-theme-engine-pywal")),
         ("iris", tr("settings-theme-engine-iris-external")),
     ];
-    let compatibility: [(&'static str, &'static str); 3] = [
+    let selected = [
+        (STUDIO_ENGINE, tr("theme-bar-skwd-studio")),
         ("native", tr("settings-theme-engine-native-legacy")),
         ("skwd-pywal", tr("settings-theme-engine-pywal-legacy")),
         ("skwd-wallust", tr("settings-theme-engine-wallust-legacy")),
@@ -47,7 +48,7 @@ pub(super) fn engine_options(available: &[String], current: &str) -> Vec<(&'stat
             out.push((id, label.to_string()));
         }
     }
-    for (id, label) in compatibility {
+    for (id, label) in selected {
         if current == id {
             out.push((id, label.to_string()));
         }

@@ -14,14 +14,10 @@ use super::{ActionId, Control, Form, Parked, Row, Say, Section, SectionId, Slot}
 
 pub const KEYS_SHEET: SectionId = SectionId::new(APP, CONTROLS);
 
-pub(super) const GROUPS_PER_COLUMN: usize = 2;
-pub(super) const SHEET_GROUPS: [KeyBindingGroup; 6] = [
-    KeyBindingGroup::Wallpaper,
-    KeyBindingGroup::Folders,
-    KeyBindingGroup::Filters,
-    KeyBindingGroup::Panels,
-    KeyBindingGroup::Navigation,
-    KeyBindingGroup::Downloads,
+pub(super) const SHEET_COLUMNS: [&[KeyBindingGroup]; 3] = [
+    &[KeyBindingGroup::Wallpaper, KeyBindingGroup::LayoutStudio, KeyBindingGroup::Folders],
+    &[KeyBindingGroup::Filters, KeyBindingGroup::Panels],
+    &[KeyBindingGroup::Navigation, KeyBindingGroup::Downloads],
 ];
 const NAV_ORDER: [InputAction; 4] =
     [InputAction::NavLeft, InputAction::NavRight, InputAction::NavUp, InputAction::NavDown];
@@ -56,6 +52,11 @@ pub fn second_keys_row(control: &Control) -> bool {
         if matches!(items.first(), Some((ActionId::SetNavKeys(_), _))))
 }
 
+pub(super) fn sheet_row(control: &Control) -> bool {
+    !second_keys_row(control)
+        && !matches!(control, Control::ActionBtn { id: ActionId::ResetKeybinds, .. })
+}
+
 pub fn links_control(control: &Control) -> bool {
     matches!(control, Control::ActionChips { items }
         if matches!(items.first(), Some((ActionId::LightKey(_), _))))
@@ -76,10 +77,10 @@ pub(super) fn compose(source: &PlaceSource<'_>) -> Vec<Section> {
             },
         ),
     );
-    for group in SHEET_GROUPS {
+    for group in SHEET_COLUMNS.into_iter().flatten() {
         let (title, desc) = (tr(group.title_key()), tr(group.description_key()));
         rows.push(Row::of(title.to_string(), desc.to_string(), Control::Segment));
-        for entry in KEY_BINDINGS.into_iter().filter(|entry| entry.group == group) {
+        for entry in KEY_BINDINGS.into_iter().filter(|entry| entry.group == *group) {
             rows.extend(take_control_paths(&mut pool, &[entry.path]));
         }
     }
@@ -119,6 +120,15 @@ fn links_row(map: &InputMap) -> Option<Row> {
 
 pub fn conflict_links(section: &Section, at: usize) -> bool {
     section.row(at).is_some_and(|row| links_control(&row.control))
+}
+
+pub(super) fn starts_column(group: usize) -> bool {
+    let mut start = 0;
+    SHEET_COLUMNS.iter().any(|column| {
+        let here = start == group;
+        start += column.len();
+        here
+    })
 }
 
 pub(super) fn second_keys(map: &InputMap) -> Option<NavKeys> {

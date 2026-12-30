@@ -47,6 +47,8 @@ settings-general-include-we-label = Wallpaper Engine शामिल करे�
 settings-general-include-we-desc = यादृच्छिक पूल में Wallpaper Engine आइटम शामिल करें।
 settings-general-favourites-only-label = केवल पसंदीदा
 settings-general-favourites-only-desc = यादृच्छिक पूल को पसंदीदा वॉलपेपर तक सीमित करें।
+settings-general-no-repeat-label = कोई दोहराव नहीं
+settings-general-no-repeat-desc = कोई वॉलपेपर दोबारा आने से पहले यादृच्छिक चयन पूरे पूल से होकर गुज़रता है।
 
 settings-general-apply-picker-monitor-label = केवल पिकर मॉनिटर पर लागू करें
 settings-general-apply-picker-monitor-desc = वॉलपेपर उस मॉनिटर पर लागू करें जहाँ यह पिकर खुला। डिस्प्ले चुनें से अब भी दूसरे मॉनिटर चुने जा सकते हैं।

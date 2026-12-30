@@ -1,7 +1,22 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CALL_NAMES: &[&str] = &["call_tracked", "call"];
+const CALL_NAMES: &[&str] = &["call_tracked", "call", "send"];
+const SILENT: &[&str] = &[
+    "wall.preheat",
+    "wall.shell_preview",
+    "wall.shell_preview_end",
+    "wall_proto::rpc::WALL_MIRROR",
+    "schedule.reload",
+    "wall.reload_we",
+    "wall.playlist.reload",
+    "picker.session.begin",
+    "effects.discard",
+    "rpc::WALL_RANDOM_TAKE",
+    "wall.rotation_wake",
+    "wall_proto::rpc::WIDGETS_EDIT",
+];
+const FUNNEL: &str = "src/app/helpers/application.rs";
 const CONFIG_KEY_PATH: &str = "skwd_config::keys::";
 
 #[test]
@@ -22,6 +37,29 @@ fn rpc_methods_are_literals() {
     }
 
     assert!(offenders.is_empty(), "config keys used as RPC methods:\n{}", offenders.join("\n"));
+}
+
+#[test]
+fn writes_report_unsent() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src/app"), &mut files);
+    let mut strays = Vec::new();
+    for path in files {
+        let relative = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+        if relative == FUNNEL || relative.contains("/tests") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read source");
+        let flat: String = source.split_whitespace().collect();
+        for (at, call) in flat.match_indices("client.call(") {
+            let method = first_argument(flat.as_bytes(), at + call.len());
+            if !SILENT.contains(&method.trim_matches('"')) {
+                strays.push(format!("{relative}: {method}"));
+            }
+        }
+    }
+    assert!(strays.is_empty(), "silent writes:\n{}", strays.join("\n"));
 }
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {

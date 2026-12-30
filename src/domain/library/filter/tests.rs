@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::filter::*;
+use super::filters::*;
 use crate::domain::library::catalog::{Catalog, Wallpaper, WallpaperColor, WallpaperKind};
 
 fn item(key: &str) -> Wallpaper {
@@ -257,7 +257,7 @@ fn numeric_ranges_evaluate_indexed_metadata() {
         metadata_item("unknown", 0, 0, 0, 0),
     ]);
     let filters = Filters {
-        numeric: crate::domain::library::search::parse_numeric_query(
+        fields: crate::domain::library::search::parse_field_query(
             "width:1920.. duration:<30s size:..10MiB",
         ),
         ..Default::default()
@@ -274,7 +274,7 @@ fn numeric_or_and_exclusion_compose() {
         metadata_item("still", 1920, 1080, 0, 10),
     ]);
     let filters = Filters {
-        numeric: crate::domain::library::search::parse_numeric_query(
+        fields: crate::domain::library::search::parse_field_query(
             "width:>3000 | height:>3000 -duration:>30s",
         ),
         ..Default::default()
@@ -295,7 +295,7 @@ fn numeric_predicates_are_anded_with_tag_match_modes() {
     let filters = Filters {
         tags: vec!["forest".into(), "ocean".into()],
         tags_match_any: true,
-        numeric: crate::domain::library::search::parse_numeric_query("res:>=2560x1440"),
+        fields: crate::domain::library::search::parse_field_query("res:>=2560x1440"),
         ..Default::default()
     };
     assert_eq!(keys(&catalog, &filter_sort(&catalog, &filters)), ["ocean-4k"]);
@@ -345,6 +345,32 @@ fn insert_index_parity() {
             assert_eq!(incremental, filter_sort(&grown, &filters), "sort={sort} item {index}");
         }
     }
+}
+
+#[test]
+fn next_in_order_parity() {
+    let catalog = with_items(varied_items());
+    for sort in ["color", "date", "recent", "pop", "richness", "minimalist", "res"] {
+        let filters = Filters { sort: sort.into(), ..Default::default() };
+        let full = filter_sort(&catalog, &filters);
+        let kept: Vec<u32> = full.iter().copied().filter(|store| store % 3 != 0).collect();
+        let ranked: Vec<u32> = kept.iter().rev().copied().collect();
+        for (at, &from) in full.iter().enumerate() {
+            let next =
+                full.iter().cycle().skip(at).take(full.len()).find(|store| kept.contains(store));
+            for list in [&kept, &ranked] {
+                let pos = next_in_order(&catalog, sort, from, list);
+                assert_eq!(pos.map(|pos| list[pos]), next.copied(), "sort={sort} from {from}");
+            }
+        }
+    }
+}
+
+#[test]
+fn next_in_order_misses() {
+    let catalog = with_items(varied_items());
+    assert_eq!(next_in_order(&catalog, "date", 2, &[]), None);
+    assert_eq!(next_in_order(&catalog, "date", 99, &[1, 2]), None);
 }
 
 #[test]

@@ -1,8 +1,9 @@
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::contracts::daemon::{
     LibraryWatchRootStatus, LibraryWatchStatus, ProtocolStatus, ScenePropertiesResult,
-    StatusResult, TaskCapabilities, TaskListResult, TaskState, TaskStatus,
+    StatusResult, TaskCapabilities, TaskCounts, TaskListResult, TaskState, TaskStatus,
 };
 
 use super::common::{
@@ -11,8 +12,11 @@ use super::common::{
 };
 
 const RESULT_FIELD: &str = "result";
+const COUNTS_FIELD: &str = "counts";
+const COUNTS_SHAPE: &str = "unsigned integers";
 const REMOVE_SHAPE: &str = "wall removal result";
 const BOOLEAN_SHAPE: &str = "boolean";
+const FORGOTTEN_FIELD: &str = "forgotten";
 const LOCKSCREEN_OK_FIELD: &str = "ok";
 const LOCKSCREEN_SHAPE: &str = "lockscreen result";
 const TRUE_SHAPE: &str = "true";
@@ -20,6 +24,23 @@ const DRAWING_STATUS_SHAPE: &str = "drawing status";
 
 pub fn decode_drawing_status(value: &Value) -> DecodeResult<wall_proto::drawing::Status> {
     super::common::root(wall_proto::rpc::DRAWING_STATUS, value, DRAWING_STATUS_SHAPE)
+}
+
+const TRANSITION_PLAN_SHAPE: &str = "transition plan";
+const DRAWING_COVERAGE_SHAPE: &str = "drawing coverage";
+
+pub fn decode_transition_plan(value: &Value) -> DecodeResult<wall_proto::transitions::Plan> {
+    super::common::root(wall_proto::rpc::TRANSITION_PLAN, value, TRANSITION_PLAN_SHAPE)
+}
+
+const TRANSITION_PAIR_SHAPE: &str = "transition pair";
+
+pub fn decode_transition_pair(value: &Value) -> DecodeResult<wall_proto::transitions::Pair> {
+    super::common::root(wall_proto::rpc::TRANSITION_PAIR, value, TRANSITION_PAIR_SHAPE)
+}
+
+pub fn decode_drawing_coverage(value: &Value) -> DecodeResult<wall_proto::drawing::Coverage> {
+    super::common::root(wall_proto::rpc::DRAWING_COVERAGE, value, DRAWING_COVERAGE_SHAPE)
 }
 
 const WIDGET_DESK_SHAPE: &str = "widget desk";
@@ -92,10 +113,33 @@ pub fn decode_scene_properties(value: &Value) -> DecodeResult<ScenePropertiesRes
     })
 }
 
+const PRESETS_FIELD: &str = "local";
+const PRESETS_SHAPE: &str = "preset listing";
+
+pub fn decode_scene_presets(
+    value: &Value,
+) -> DecodeResult<crate::domain::scene_properties::ScenePresets> {
+    let family = wall_proto::rpc::WALL_WE_PRESETS;
+    let object = envelope(family, value)?;
+    let presets: wall_proto::WePresets = serde_json::from_value(Value::Object(object.clone()))
+        .map_err(|_| super::common::DecodeError::InvalidField {
+            family,
+            field: PRESETS_FIELD,
+            expected: PRESETS_SHAPE,
+        })?;
+    Ok(crate::infrastructure::scene_properties::decode_presets(presets))
+}
+
 pub fn decode_thumbnail_reset(value: &Value) -> DecodeResult<bool> {
     let family = "wall.reset_thumbnail";
     let object = envelope(family, value)?;
     required_typed(family, object, "scheduled", "boolean")
+}
+
+pub fn decode_forgotten(value: &Value) -> DecodeResult<bool> {
+    let family = wall_proto::rpc::WALL_FORGET_MONITOR;
+    let object = envelope(family, value)?;
+    required_typed(family, object, FORGOTTEN_FIELD, BOOLEAN_SHAPE)
 }
 
 pub fn decode_wall_remove(value: &Value) -> DecodeResult<wall_proto::WallRemoveResult> {
@@ -137,6 +181,14 @@ pub fn decode_task_status(value: &Value) -> DecodeResult<TaskStatus> {
             .transpose()
             .map(Option::unwrap_or_default)
     };
+    let counts = wall_proto::TaskCounts::deserialize(value)
+        .map_err(|_| invalid(family, COUNTS_FIELD, COUNTS_SHAPE))?;
+    let unavailable = counts.unavailable.unwrap_or_default();
+    let counts = counts.ready.zip(counts.failed).map(|(ready, failed)| TaskCounts {
+        ready,
+        failed,
+        unavailable,
+    });
     let state = match string(family, object, "state")?.as_deref().unwrap_or("running") {
         "running" => TaskState::Running,
         "paused" => TaskState::Paused,
@@ -159,6 +211,7 @@ pub fn decode_task_status(value: &Value) -> DecodeResult<TaskStatus> {
         detail: optional("detail")?,
         eta: optional("eta")?,
         capabilities,
+        counts,
     })
 }
 

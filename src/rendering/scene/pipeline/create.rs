@@ -1,10 +1,18 @@
 use iced::widget::shader::Pipeline;
 
 use super::super::atlas;
+use super::bindings::{Bindings, SCENE_SLOTS};
+use super::cards::{CardPipeline, Recipe};
+use super::flips::Flips;
+use super::frame_resources::{LABEL as FRAME_LABEL, STAGED, footage_uniform, plane_textures};
 use super::model::{BrowserScenePipeline, Globals, ScenePipeline, ThumbFormat};
-use super::sandy_resources::{make_sandy_blit_layout, make_sandy_layout, make_sandy_uniform};
-use super::textures::{make_array_texture, make_near_texture, make_preview_texture};
-use super::transition_resources::{make_transition_layout, make_transition_uniform};
+use super::sandy_resources::{BLIT_SLOTS, SANDY_SLOTS, make_sandy_uniform};
+use super::still_arrays::idle_arrays;
+use super::textures::{
+    PREVIEW_USAGE, SHARP_IDLE, make_array_texture, make_near_texture, make_preview_texture,
+    make_sharp_planes, make_sharp_rgba, make_sharp_slots,
+};
+use super::transition_resources::{TRANSITION_SLOTS, make_transition_uniform};
 use crate::contracts::rendering::InstanceRaw;
 
 const INITIAL_INSTANCES: usize = 128;
@@ -17,11 +25,6 @@ impl Pipeline for ScenePipeline {
 
 impl ScenePipeline {
     fn create(device: &wgpu::Device, format: wgpu::TextureFormat, thumbs: ThumbFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("skwd item"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../../../shaders/item.wgsl").into()),
-        });
-
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("skwd globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -29,58 +32,7 @@ impl ScenePipeline {
             mapped_at_creation: false,
         });
 
-        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("skwd scene layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
+        let bind_layout = SCENE_SLOTS.layout(device);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("skwd sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -119,82 +71,32 @@ impl ScenePipeline {
         let near_tex = make_near_texture(device, near_format, near_layers);
         let far_tex =
             make_array_texture(device, far_layers, "skwd far atlas", far_format, atlas_size);
-        let preview_tex = make_preview_texture(
-            device,
-            "skwd preview",
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-        );
-        let preview_out_tex = make_preview_texture(
-            device,
-            "skwd preview out",
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
+        let preview_tex = make_preview_texture(device, "skwd preview", PREVIEW_USAGE);
 
+        let sharp_planes = make_sharp_planes(device, SHARP_IDLE, 1);
+        let sharp_rgba = make_sharp_rgba(device, SHARP_IDLE, 1);
+        let sharp_blocks = idle_arrays(device);
+        let sharp_slots = make_sharp_slots(device);
+        let footage = footage_uniform(device);
+        let blank = plane_textures(device, FRAME_LABEL, SHARP_IDLE, 1, STAGED);
         let bind_group = Self::build_bind_group(
             device,
-            &bind_layout,
-            &globals,
-            &near_tex,
-            &far_tex,
-            &preview_tex,
-            &sampler,
-        );
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skwd pipeline layout"),
-            bind_group_layouts: &[&bind_layout],
-            push_constant_ranges: &[],
-        });
-
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<InstanceRaw>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x4,
-                1 => Float32x4,
-                2 => Float32x4,
-                3 => Float32x4,
-                4 => Float32x4,
-                5 => Float32x4,
-                6 => Float32x4,
-                7 => Float32x4,
-                8 => Uint32x4,
-                9 => Float32x4,
-                10 => Float32x4,
-                11 => Float32x4,
-                12 => Float32x4,
-                13 => Float32x4,
-                14 => Float32x4,
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("skwd item pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[instance_layout],
+            &Bindings {
+                layout: &bind_layout,
+                globals: &globals,
+                near: &near_tex,
+                far: &far_tex,
+                preview: &preview_tex,
+                sharp: sharp_planes.each_ref(),
+                rgba: &sharp_rgba,
+                blocks: &sharp_blocks,
+                slots: &sharp_slots,
+                sampler: &sampler,
+                footage: &footage,
+                planes: blank.each_ref(),
+                blur: &near_tex,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        );
 
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("skwd instances"),
@@ -211,13 +113,15 @@ impl ScenePipeline {
         });
         let old_capacity = old_instances.size();
 
-        let trans_layout = make_transition_layout(device);
+        let trans_layout = TRANSITION_SLOTS.layout(device);
         let trans_uniform = make_transition_uniform(device);
-        let sandy_layout = make_sandy_layout(device);
+        let sandy_layout = SANDY_SLOTS.layout(device);
         let sandy_uniform = make_sandy_uniform(device);
-        let sandy_blit_layout = make_sandy_blit_layout(device);
+        let blit_layout = BLIT_SLOTS.layout(device);
         Self {
-            pipeline,
+            cards: CardPipeline::Waiting(Recipe { device: device.clone(), format }),
+            flips: Flips::Idle,
+            flipping: false,
             globals,
             bind_layout,
             bind_group,
@@ -225,7 +129,22 @@ impl ScenePipeline {
             near_tex,
             far_tex,
             preview_tex,
-            preview_out_tex,
+            sharp_planes,
+            sharp_rgba,
+            sharp_blocks,
+            sharp_extent: SHARP_IDLE,
+            sharp_slots,
+            slots: bytemuck::Zeroable::zeroed(),
+            sharp_ids: Vec::new(),
+            sharp_missed: std::collections::HashSet::new(),
+            frames: None,
+            staging: None,
+            footage,
+            showing: [None, None],
+            spare: Vec::new(),
+            live: None,
+            fed: false,
+            blank,
             out_copy: false,
             near_format,
             far_format,
@@ -233,6 +152,10 @@ impl ScenePipeline {
             near_cap: budget.near_cap,
             near_grow_chunk: budget.near_grow_chunk,
             near_layers,
+            near_writes: vec![0; near_layers as usize],
+            blur: None,
+            blur_pipeline: None,
+            blur_mask: [0; 2],
             far_layers,
             instances,
             instance_capacity,
@@ -250,13 +173,14 @@ impl ScenePipeline {
             sandy_pipeline: None,
             sandy_bind: None,
             sandy_target: None,
-            sandy_blit_layout,
+            blit_layout,
             sandy_blit_pipeline: None,
             sandy_blit_bind: None,
             trans_bind: None,
             last_main: None,
             last_old: None,
             embedded_origin: [0.0, 0.0],
+            view: [0.0, 0.0, 0.0, 0.0],
         }
     }
 }

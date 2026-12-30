@@ -1,4 +1,4 @@
-use super::layout::{CardCorners, feq, lerp, slice_midline_width};
+use super::layout::{CardBorders, CardCorners, feq, lerp, slice_midline_width};
 
 pub const STRIP_MARGIN: f32 = 26.0;
 pub const BAR_ZONE: f32 = 48.0;
@@ -53,6 +53,7 @@ pub struct SandyParams {
     pub swap_style: f32,
     pub skew: f32,
     pub corners: CardCorners,
+    pub borders: CardBorders,
     pub edge_speed: f32,
     pub ring_size: f32,
     pub ring_spin: f32,
@@ -86,6 +87,7 @@ impl SandyParams {
         self.swap_style = target.swap_style;
         self.skew = lerp(self.skew, target.skew, amount);
         self.corners.morph_toward(&target.corners, amount);
+        self.borders.morph_toward(target.borders, amount);
         self.edge_speed = target.edge_speed;
         self.ring_size = lerp(self.ring_size, target.ring_size, amount);
         self.ring_spin = lerp(self.ring_spin, target.ring_spin, amount);
@@ -118,6 +120,7 @@ impl SandyParams {
             && self.swap_style == target.swap_style
             && feq(self.skew, target.skew)
             && self.corners.settled_to(&target.corners)
+            && self.borders.settled_to(target.borders)
             && self.edge_speed == target.edge_speed
             && feq(self.ring_size, target.ring_size)
             && feq(self.ring_spin, target.ring_spin)

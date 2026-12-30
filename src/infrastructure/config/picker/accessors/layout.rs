@@ -107,6 +107,13 @@ impl Config {
         keys.read(self.root())
     }
 
+    pub fn borders(
+        &self,
+        keys: &skwd_config::borders::BorderKeys,
+    ) -> skwd_config::borders::Borders {
+        keys.read(self.root())
+    }
+
     pub fn stored(&self, path: &str) -> Option<serde_json::Value> {
         self.get(path).cloned()
     }
@@ -152,10 +159,6 @@ impl Config {
 
     pub fn grid_gap_y(&self) -> f32 {
         skwd_config::schema::setting::selector::GRID_GAP_Y.read(self.root()) as f32
-    }
-
-    pub fn grid_border_width(&self) -> f32 {
-        skwd_config::schema::setting::selector::GRID_BORDER_WIDTH.read(self.root()) as f32
     }
 
     pub fn hex_rows(&self) -> usize {
