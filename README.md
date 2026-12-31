@@ -38,21 +38,9 @@
 </div>
 
 > [!IMPORTANT]
-> Version 1.0.1 dropping tomorrow 21/12, ran out of time this weekend :) Why 1.0.1 and not 1.0.0? Because of AUR versioning.
->
-> There is now a wiki! https://wiki.liixini.com/
-> It opened 5/12 so it is very rough, but it is active work in progress to better document the extremely vast functionality of Skwd-wall.
->
-> Skwd-wall v2 beta is here! It is fully functional and extremely performant - but in beta due to me still adding large features. Keep tuned!
-> Join us on [Discord](https://discord.gg/cgxy8EEVmz) if you want to be part of the steering the direction of the beta, report bugs or just chat :)
->
-> Known issues: The drawing transition has issues with some videos, on NixOS & symlinks.
->
-> Currently I am very busy with work and life in general, but aim to have the next version out before Christmas.
-> Sneak peak of the new functionality (subject-aware transitions, animated Wallpaper Engine previews and a new view mode):
+> CachyOS user and trying to update using the cachy app and getting an error? simply run `yay -Syu` or `paru -Syu` in your terminal and it will fix itself until I fix this permanently with 1.0.2 
 > 
-
-https://github.com/user-attachments/assets/e1cf3ac7-558e-4124-8228-2ec876c15f8a
+> Join us on [Discord](https://discord.gg/cgxy8EEVmz) if you want to be part of the steering the direction of the beta, report bugs or just chat :)
 
 
 
